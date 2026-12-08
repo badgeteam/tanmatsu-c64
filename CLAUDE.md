@@ -90,12 +90,14 @@ replaced by the result -- `$01` ok, `$02` header not found, `$03` no sync,
 Two ways a value in `sdkconfigs/` silently fails to reach the build, both of
 which have cost real debugging time:
 
-**A stale `sdkconfig` in the working directory wins.** ESP-IDF only applies
-`SDKCONFIG_DEFAULTS` for symbols the existing `sdkconfig` does not already
-mention, so a leftover from another branch pins whatever it happens to hold.
-It is untracked here and survives a branch switch. Delete it and rebuild
-before trusting any config value, and check `build/config/sdkconfig.h` for
-what was actually compiled rather than the template.
+**A stale `sdkconfig_tanmatsu` in the working directory wins.** ESP-IDF only
+applies `SDKCONFIG_DEFAULTS` for symbols the existing generated config does not
+already mention, so a leftover from another branch pins whatever it happens to
+hold. It is untracked here and survives a branch switch. `make clean` deletes
+it with `build/tanmatsu/`; do that before trusting any config value, and check
+`build/tanmatsu/config/sdkconfig.h` for what was actually compiled rather than
+the template. (Before the Makefile gave each device its own, this file was
+plain `sdkconfig` and the build went to `build/`.)
 
 **An invisible Kconfig symbol cannot be set at all.** A `config` with no
 prompt always takes its `default`, whatever the defaults file says, and the
@@ -124,7 +126,11 @@ does not, and there are several plausible-looking ones that are irrelevant.
 
 ## Flashing
 
-Over badgelink (USB `16d0:0f9a`), not serial. Two identical
+Over badgelink (USB `16d0:0f9a`), not serial: `make badgelink` once, then
+`make install` and `make run`. `make flash` refuses for `DEVICE=tanmatsu`,
+because it writes over the launcher. The badge is shared with other projects,
+and AppFS is often nearly full: an upload that does not fit fails *after* the
+old copy of the app is deleted, so check `appfs usage` first. Two identical
 `303a:1001` JTAG devices enumerate and **which one is `ttyACM0` is not
 stable**, so tell them apart by what they print: the radio coprocessor says
 `Project name: tanmatsu-radio`, the P4 says `transport: Slave chip Id[12]`.
