@@ -363,14 +363,20 @@ void hid_host_interface_callback(hid_host_device_handle_t hid_device_handle,
     uint8_t data[64] = { 0 };
     size_t data_length = 0;
     hid_host_dev_params_t dev_params;
-    ESP_ERROR_CHECK(hid_host_device_get_params(hid_device_handle, &dev_params));
+    // A USB call that fails here is logged and skipped. ESP_ERROR_CHECK would
+    // abort the whole emulator over one bad report or one odd device.
+    if (ESP_ERROR_CHECK_WITHOUT_ABORT(hid_host_device_get_params(hid_device_handle, &dev_params)) != ESP_OK) {
+        return;
+    }
 
     switch (event) {
     case HID_HOST_INTERFACE_EVENT_INPUT_REPORT:
-        ESP_ERROR_CHECK(hid_host_device_get_raw_input_report_data(hid_device_handle,
-                                                                  data,
-                                                                  64,
-                                                                  &data_length));
+        if (ESP_ERROR_CHECK_WITHOUT_ABORT(hid_host_device_get_raw_input_report_data(hid_device_handle,
+                                                                                    data,
+                                                                                    64,
+                                                                                    &data_length)) != ESP_OK) {
+            break;
+        }
 
         if (HID_PROTOCOL_KEYBOARD == dev_params.proto) {
             // The keyboard parser expects boot protocol reports
@@ -396,7 +402,7 @@ void hid_host_interface_callback(hid_host_device_handle_t hid_device_handle,
                    HID_SUBCLASS_BOOT_INTERFACE == dev_params.sub_class) {
             hid_host_keyboard_release_all();
         }
-        ESP_ERROR_CHECK(hid_host_device_close(hid_device_handle));
+        ESP_ERROR_CHECK_WITHOUT_ABORT(hid_host_device_close(hid_device_handle));
         break;
     case HID_HOST_INTERFACE_EVENT_TRANSFER_ERROR:
         ESP_LOGI(TAG, "HID Device, protocol '%s' TRANSFER_ERROR",
@@ -422,7 +428,9 @@ void hid_host_device_event(hid_host_device_handle_t hid_device_handle,
                            void *arg)
 {
     hid_host_dev_params_t dev_params;
-    ESP_ERROR_CHECK(hid_host_device_get_params(hid_device_handle, &dev_params));
+    if (ESP_ERROR_CHECK_WITHOUT_ABORT(hid_host_device_get_params(hid_device_handle, &dev_params)) != ESP_OK) {
+        return;
+    }
 
     switch (event) {
     case HID_HOST_DRIVER_EVENT_CONNECTED:
@@ -434,11 +442,15 @@ void hid_host_device_event(hid_host_device_handle_t hid_device_handle,
             .callback_arg = NULL
         };
 
-        ESP_ERROR_CHECK(hid_host_device_open(hid_device_handle, &dev_config));
+        if (ESP_ERROR_CHECK_WITHOUT_ABORT(hid_host_device_open(hid_device_handle, &dev_config)) != ESP_OK) {
+            break;
+        }
         if (HID_SUBCLASS_BOOT_INTERFACE == dev_params.sub_class) {
-            ESP_ERROR_CHECK(hid_class_request_set_protocol(hid_device_handle, HID_REPORT_PROTOCOL_BOOT));
+            // Some devices refuse these requests and work regardless, so a
+            // failure is logged and the device is started anyway
+            ESP_ERROR_CHECK_WITHOUT_ABORT(hid_class_request_set_protocol(hid_device_handle, HID_REPORT_PROTOCOL_BOOT));
             if (HID_PROTOCOL_KEYBOARD == dev_params.proto) {
-                ESP_ERROR_CHECK(hid_class_request_set_idle(hid_device_handle, 0, 0));
+                ESP_ERROR_CHECK_WITHOUT_ABORT(hid_class_request_set_idle(hid_device_handle, 0, 0));
             }
         }
         if (HID_PROTOCOL_NONE == dev_params.proto) {
@@ -452,7 +464,7 @@ void hid_host_device_event(hid_host_device_handle_t hid_device_handle,
             hid_gamepad_connect(report_desc, report_desc_len, info.VID, info.PID);
             hid_host_gamepad_start_reporting(hid_device_handle, hid_gamepad_find_quirk(info.VID, info.PID));
         }
-        ESP_ERROR_CHECK(hid_host_device_start(hid_device_handle));
+        ESP_ERROR_CHECK_WITHOUT_ABORT(hid_host_device_start(hid_device_handle));
         break;
     default:
         break;
@@ -556,10 +568,12 @@ esp_err_t hid_kbd_init(void)
         .callback_arg = NULL
     };
 
-    ESP_ERROR_CHECK(hid_host_install(&hid_host_driver_config));
-
-    // Create queue
+    // Create the queue before the driver can report a device into it; until
+    // it exists hid_host_device_callback() drops the event, and a device
+    // dropped that way is never opened
     app_event_queue = xQueueCreate(10, sizeof(app_event_queue_t));
+
+    ESP_ERROR_CHECK(hid_host_install(&hid_host_driver_config));
 
     ESP_LOGI(TAG, "Waiting for HID Device to be connected");
 
