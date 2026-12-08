@@ -305,6 +305,20 @@ static void hid_host_keyboard_report_callback(const uint8_t *const data, const i
 }
 
 /**
+ * @brief Release every key and modifier a keyboard still holds
+ *
+ * A keyboard pulled out with a key down sends no report releasing it, so
+ * the key would stay down on the C64 until another keyboard reported.
+ * An empty report releases everything and clears the remembered state.
+ */
+static void hid_host_keyboard_release_all(void)
+{
+    hid_keyboard_input_report_boot_t empty;
+    memset(&empty, 0, sizeof(empty));
+    hid_host_keyboard_report_callback((const uint8_t *)&empty, sizeof(empty));
+}
+
+/**
  * @brief USB HID Host Mouse Interface report callback handler
  *
  * @param[in] data    Pointer to input report data buffer
@@ -378,6 +392,9 @@ void hid_host_interface_callback(hid_host_device_handle_t hid_device_handle,
                  hid_proto_name_str[dev_params.proto]);
         if (HID_PROTOCOL_NONE == dev_params.proto) {
             hid_gamepad_disconnect();
+        } else if (HID_PROTOCOL_KEYBOARD == dev_params.proto &&
+                   HID_SUBCLASS_BOOT_INTERFACE == dev_params.sub_class) {
+            hid_host_keyboard_release_all();
         }
         ESP_ERROR_CHECK(hid_host_device_close(hid_device_handle));
         break;
