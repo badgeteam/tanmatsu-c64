@@ -13,11 +13,31 @@
 #include "VIC.hpp"
 #include "HeadlessDisplay.hpp"
 #include "HostC64Emu.hpp"
-#include "roms/charset.h"
 #include "sid/sid.hpp"
 #include "drive/D64Disk.hpp"
 
 uint32_t hostRandomState = 0x12345678u;
+
+// The C64's own ROMs are copyrighted and no longer in the repo; the badge reads
+// them from its FAT partition (main/main.cpp). Here they come from a directory,
+// by default a VICE install's.
+unsigned char* kernal_rom  = nullptr;
+unsigned char* basic_rom   = nullptr;
+unsigned char* charset_rom = nullptr;
+
+static unsigned char* loadRom(const std::string& path, size_t size)
+{
+    FILE* f = fopen(path.c_str(), "rb");
+    if (f == nullptr) return nullptr;
+    unsigned char* buf = static_cast<unsigned char*>(malloc(size));
+    size_t         got = fread(buf, 1, size, f);
+    fclose(f);
+    if (got != size) {
+        free(buf);
+        return nullptr;
+    }
+    return buf;
+}
 
 // The sixteen C64 colours as RGB565, matching the board driver's table.
 static uint8_t  ram[65536];
@@ -133,6 +153,7 @@ int main(int argc, char** argv)
     uint16_t    sysAddr   = 0;
     bool        autostart = false;
     const char* memDump   = nullptr;
+    std::string romDir    = "/usr/share/vice/C64";
 
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
@@ -161,6 +182,7 @@ int main(int argc, char** argv)
         else if (a == "--sys" && i + 1 < argc) sysAddr = (uint16_t)strtol(argv[++i], nullptr, 0);
         else if (a == "--autostart") autostart = true;
         else if (a == "--dumpmem" && i + 1 < argc) memDump = argv[++i];
+        else if (a == "--rom-dir" && i + 1 < argc) romDir = argv[++i];
         else {
             fprintf(stderr,
                     "usage: %s [--frames N] [--screenshot out.ppm] [--seed N]\n"
@@ -168,6 +190,8 @@ int main(int argc, char** argv)
                     "          [--disk2 next.d64 --swap-at N] ...\n"
                     "          [--prg p.prg] [--type \"LOAD*,8,1\\rRUN\\r\"]\n"
                     "          [--sys addr] [--autostart] [--dumpmem out.bin]\n"
+                    "          [--rom-dir dir]   (kernal-901227-03.bin, basic-901226-01.bin,\n"
+                    "                             chargen-901225-01.bin; default /usr/share/vice/C64)\n"
                     "\n"
                     "  --disk2/--swap-at may be repeated up to %d times; the n'th\n"
                     "  --disk2 goes in at the n'th --swap-at. A swap needs about 70\n"
@@ -175,6 +199,15 @@ int main(int argc, char** argv)
                     argv[0], MAX_SWAPS);
             return 2;
         }
+    }
+
+    kernal_rom  = loadRom(romDir + "/kernal-901227-03.bin", 8192);
+    basic_rom   = loadRom(romDir + "/basic-901226-01.bin", 8192);
+    charset_rom = loadRom(romDir + "/chargen-901225-01.bin", 4096);
+    if (kernal_rom == nullptr || basic_rom == nullptr || charset_rom == nullptr) {
+        fprintf(stderr, "cannot read the kernal, basic and chargen ROMs from %s (see --rom-dir)\n",
+                romDir.c_str());
+        return 2;
     }
 
     memset(ram, 0, sizeof(ram));
