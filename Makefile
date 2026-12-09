@@ -3,7 +3,7 @@ DEVICE ?= tanmatsu
 PORT ?= /dev/ttyACM0
 
 # App parameters, as the launcher and the app repository know it
-APP_SLUG ?= nl.ranzbak.c64
+APP_SLUG ?= team.badge.c64
 APP_TITLE ?= Commodore 64 emulator
 APP_REVISION ?= 0
 

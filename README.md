@@ -160,9 +160,11 @@ the log.
 Without the ROM the menu option turns itself back off and the Kernal traps stay
 in charge, which is a perfectly good way to run most software.
 
-The rest of the emulator needs nothing on the card: the C64's own KERNAL, BASIC
-and character ROMs are compiled into the firmware, in `main/src/roms/`. The
-1541 DOS ROM is the only one read at runtime.
+The C64's own KERNAL, BASIC and character ROMs are not compiled in either. The
+app repository installs them with the app, into `/int/apps/team.badge.c64/` as
+`kernal.bin`, `basic.bin` and `charset.bin`, and the emulator reads them from
+there (or from `/sd/apps/team.badge.c64/`). The app used to be
+`nl.ranzbak.c64`, and those folders are still searched, after the new ones.
 
 ### What it does
 
@@ -299,7 +301,7 @@ Put the badge in BadgeLink mode from the launcher, then:
 
 ```bash
 make badgelink    # once: fetches the badgelink tool
-make install      # builds, then uploads into AppFS as nl.ranzbak.c64
+make install      # builds, then uploads into AppFS as team.badge.c64
 make run          # starts it
 ```
 

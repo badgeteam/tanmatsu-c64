@@ -329,10 +329,17 @@ extern "C" void app_main(void)
 
     sd_mount();
 
-    static const char* const kernalPaths[]  = {"/sd/apps/nl.ranzbak.c64/kernal.bin", "/int/apps/nl.ranzbak.c64/kernal.bin", NULL};
-    static const char* const basicPaths[]   = {"/sd/apps/nl.ranzbak.c64/basic.bin", "/int/apps/nl.ranzbak.c64/basic.bin", NULL};
-    static const char* const charsetPaths[] = {"/sd/apps/nl.ranzbak.c64/charset.bin", "/int/apps/nl.ranzbak.c64/charset.bin", NULL};
-    static const char* const diskPaths[]    = {"/sd/c64prg/1541.rom", "/sd/apps/nl.ranzbak.c64/1541.bin", "/int/apps/nl.ranzbak.c64/1541.bin", NULL};
+    // The app moved from nl.ranzbak.c64 to team.badge.c64 in the app
+    // repository. The launcher installs the ROMs under the new slug; the old
+    // one is still searched, last, for a badge that has only the old install.
+#define C64_ROM_PATHS(file)                                                                       \
+    "/sd/apps/team.badge.c64/" file, "/int/apps/team.badge.c64/" file, "/sd/apps/nl.ranzbak.c64/" file, \
+        "/int/apps/nl.ranzbak.c64/" file
+    static const char* const kernalPaths[]  = {C64_ROM_PATHS("kernal.bin"), NULL};
+    static const char* const basicPaths[]   = {C64_ROM_PATHS("basic.bin"), NULL};
+    static const char* const charsetPaths[] = {C64_ROM_PATHS("charset.bin"), NULL};
+    static const char* const diskPaths[]    = {"/sd/c64prg/1541.rom", C64_ROM_PATHS("1541.bin"), NULL};
+#undef C64_ROM_PATHS
 
     struct RomToLoad {
         const char*        name;
