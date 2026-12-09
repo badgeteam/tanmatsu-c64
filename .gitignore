@@ -15,6 +15,8 @@ managed_components
 .IDF_TOOLS_PATH
 shell.nix
 sdkconfig
+sdkconfig_*
+badgelink
 .submodules_update_done
 env
 

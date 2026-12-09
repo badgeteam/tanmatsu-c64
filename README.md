@@ -256,15 +256,23 @@ make prepare
 make build
 ```
 
+The build goes to `build/<device>/`, with its configuration in
+`sdkconfig_<device>`. ESP-IDF is found through the `.IDF_PATH` and
+`.IDF_TOOLS_PATH` files, then `./esp-idf`, then an install made with the
+Espressif installation manager (`make eim-sdk`). `make print-sdk` shows which
+one is used.
+
 ## Running the tests
 
 The image readers and the drive emulation depend on nothing but POSIX file
 calls, so they can be built and run on a normal machine without ESP-IDF:
 
 ```bash
+make test                           # all of the suites below
 make -C main/src/images/test run    # .t64 and .d64 parsing
 make -C main/src/drive/test run     # CBM DOS, GCR and the 1541 hardware
 make -C main/src/test run           # the 6502 itself
+make -C components/hidhost/test_native test   # what a gamepad becomes as a joystick
 ```
 
 The first builds synthetic images, including ones carrying the malformed
@@ -287,11 +295,20 @@ Dormann under the GPL version 3, the same licence as this project.
 
 ## Upload to the Tanmatsu
 
-Fast and easiest way to upload the build
+Put the badge in BadgeLink mode from the launcher, then:
 
 ```bash
-tools/badgelink.py appfs upload "c64-emu" "C64 Emulator" 0 <project_root>/build/application.bin
+make badgelink    # once: fetches the badgelink tool
+make install      # builds, then uploads into AppFS as nl.ranzbak.c64
+make run          # starts it
 ```
+
+Do not flash a Tanmatsu over its serial port: that writes over the launcher.
+`make flash` refuses to for `DEVICE=tanmatsu`.
+
+The app takes about 1.1 MB of the badge's 8 MB AppFS. If there is not
+enough room, the upload fails, and the C64 app already on the badge is
+gone by then. Check with `badgelink/tools/badgelink.sh appfs usage` first.
 
 ## Configure clangd
 
