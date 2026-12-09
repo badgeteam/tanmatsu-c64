@@ -398,6 +398,22 @@ static void testUndocumented()
     CHECK(cpu.getA() == 0x00 && cpu.getX() == 0x00, "LAX $1234 did not load zero into both");
     CHECK(cpu.getZ(), "LAX did not set Z on zero");
 
+    // LAX zp,Y indexes by Y, not X, and wraps in page zero. The Lab's Sparkle
+    // drivecode reads its header table with LAX $B1,Y at Y=$52, which has to
+    // land on $03; indexed by X it read the wrong byte, every sector header
+    // failed its check, and the drive hunted for ever.
+    cpu.begin(0x4000);
+    cpu.setX(0x07);
+    cpu.setY(0x52);
+    cpu.mem[0x0003] = 0x30;  // $b1 + $52, wrapped
+    cpu.mem[0x00b8] = 0x99;  // $b1 + X
+    cpu.mem[0x0103] = 0x77;  // $b1 + $52, unwrapped
+    cpu.mem[0x4000] = 0xb7;  // LAX $B1,Y
+    cpu.mem[0x4001] = 0xb1;
+    cpu.stepOne();
+    CHECK(cpu.getA() == 0x30 && cpu.getX() == 0x30, "LAX $B1,Y at Y=$52 loaded $%02x, expected $30 from $03",
+          cpu.getA());
+
     // LAX (zp),Y.
     cpu.begin(0x4000);
     cpu.setY(0x04);

@@ -1110,7 +1110,7 @@ void CPU6502::cmd6502ldaZeropageX() {
 }
 
 void CPU6502::cmd6502laxZeropageY() {
-    modeZeropageX();
+    modeZeropageY();
     a = getMem(z);
     x = a;
     atestandsetNZ();

@@ -47,8 +47,10 @@ They also run in CI on every pull request.
 
 The harnesses built for this live in `~/Projects/c64-konsool-harness`, with a
 README naming each one. They are kept out of `/tmp`, which a reboot wipes, and
-out of the repo, since they are scratch. `kernal_probe.cpp` is the one to
-reach for first.
+out of the repo, since they are scratch. `lab_probe/` is the one to reach for
+first: the host build with every member public, a per-frame log of both PCs and
+the head, and a dump of drive RAM. The earlier harnesses, `kernal_probe.cpp`
+among them, were lost before 2026-12; do not look for them.
 
 **Test against real disks, not generated ones.** A sync bug hid for hours
 because the .d64 generated here contains no byte aligned `$ff` at all, so every
@@ -60,7 +62,8 @@ Anything that goes wrong between the C64 and the drive can be reproduced on a
 normal machine, which is far faster than reflashing to try an idea. Both sides
 are plain C++ with no ESP-IDF in them, so a small harness can compile
 `CPU6502`, `Drive1541`, `DiskController`, `Gcr`, `Via6522` and `D64Disk`
-natively, put the kernal from `main/src/roms/kernal.h` on one side and a real
+natively, put the C64 kernal (a VICE install has it as
+`/usr/share/vice/C64/kernal-901227-03.bin`) on one side and a real
 1541 DOS ROM on the other, and interleave the two the way `CPUC64` does:
 
 ```cpp
@@ -200,6 +203,9 @@ first turning the disk and the second only gating the signal to the CPU.
 check a change without a badge, and the gate it provides is "these demos render
 byte identically before and after":
 
+The C64 ROMs are not in the repo; the host reads them from `--rom-dir`, by
+default a VICE install's `/usr/share/vice/C64`.
+
 ```bash
 make -C host -j8
 ./host/c64host --frames 400 --prg demo.prg --autostart --screenshot out.ppm
@@ -260,162 +266,39 @@ loader is made of them: Sparkle's GCR decoder, in the drive's zero page, is
 almost nothing but LAX, SAX, ALR and SBX. A wrong result there does not crash,
 it decodes to the wrong byte and the loader spins for ever.
 
-`cpu_test.cpp` now checks results and flags for eleven of them. They pass,
-which rules the opcodes out as the cause of the Sparkle demos hanging and
-leaves the disk side, where this emulation is byte granular and VICE is bit
-granular.
+`cpu_test.cpp` checks results and flags for a dozen of them. Eleven passing
+was once taken to rule the opcodes out, and that was wrong: the twelfth, `LAX
+zp,Y`, indexed by X (`cmd6502laxZeropageY()` called `modeZeropageX()`), and it
+was the whole of The Lab's hang. A test passing for one addressing mode says
+nothing about the others. Check every mode of an opcode before clearing it.
 
-## The Lab: what is actually known, and what was wrongly claimed
+## The Lab: the hang was `LAX zp,Y`, after three wrong theories
 
-Reproduces on the host build. This section has been wrong twice, so the
-corrections are kept: they are the useful part.
+The Lab (`side1.d64`, Sparkle loader) hung with the drive hunting on track 1
+for ever. It was `LAX $B1,Y` at `$05E1` in the drivecode: with Y=`$52` it must
+read `$03`, the header table, and it read `$B1+X` instead, so the header fold
+at `$05F2` never came out zero. Fixed in `CPU6502.cpp`, with a test in
+`cpu_test.cpp`. The Lab now loads part after part on the host build, and kloten
+stays byte identical.
 
-**Wrong claim 1: a bus deadlock at `$064c`.** It is not. The handshake works.
-`$3848` writes `#$37` to `$dd02`, making ATN an input, and an input pulls its
-line low, so ATN asserts and the drive moves on three instructions later:
+Three earlier explanations were each wrong, and each looked well supported:
 
-    t=3277941  ATN -> LOW  (pra=c3 ddra=37)
-    t=3277944  drive leaves the ATN wait, now at $0653
+- **A bus deadlock at `$064c`.** The handshake works; a hot-PC histogram and a
+  sampled probe hid it.
+- **The disk surface.** The GCR encoder and the track layout match VICE's byte
+  for byte (5145 headers and 65536 quads compared), and the uploaded drivecode
+  arrives intact.
+- **The head on the wrong track.** Sparkle's first bundle *is* on track 1: the
+  drive's own `$54` (wanted) and `$56` (current) both said 1. The bump out to
+  the stop was normal. The stepper was already ported to VICE's model by then.
 
-That came from a hot-PC histogram sampled at one moment, and a probe that
-logged the first thirty ATN transitions and then every two hundredth, hiding
-the working handshake in between.
-
-**Wrong claim 2: the drive never sees the `$52` it hunts for.** It does. The
-drivecode at `$05d1` waits for sync, takes the byte that was ready, waits for
-the next, and requires `$52`:
-
-```
-05CF  A0 52     LDY #$52
-05D1  2C 00 1C  BIT $1C00
-05D4  30 FB     BMI $05D1      ; wait for SYNC
-05D6  AD 01 1C  LDA $1C01
-05D9  B8        CLV
-05DA  50 FE     BVC $05DA      ; wait for the next byte
-05DC  CC 01 1C  CPY $1C01
-05DF  D0 EB     BNE $05CC
-```
-
-Logging the bytes it is handed:
-
-    pc=$05d9 sync=1 headPos=6155 byte=$ff
-    pc=$05df sync=0 headPos=6160 byte=$52     <- matches
-    pc=$05df sync=0 headPos=6184 byte=$55
-    pc=$05df sync=0 headPos=6522 byte=$52     <- matches
-
-So it matches about half the time and falls through. The five byte gap between
-the two reads is also correct, not a fault: BYTE READY is suppressed while the
-head is on sync, so V fires on the first byte past a five byte sync run.
-
-**What is actually true.** The drive spends its time at `$05d1` -- 720,917
-samples against 42,822 for the byte-ready wait under it -- but as a *retry
-loop*, not a stuck compare. It finds a header, goes on, something after
-`$05e1` fails, and it comes back to hunt again for ever.
-
-### Traced past `$05e1`: it is the header check that fails
-
-The path after the header byte matches is short and always the same:
-
-```
-05E1  B7 B1     LAX $B1,Y
-05E3  8E B0 05  STX $05B0
-05E6  69 0F     ADC #$0F
-05E8  50 FE     BVC $05E8      ; wait for one more byte
-05EA  A6 93     LDX $93
-05EC  41 57     EOR ($57,X)
-05EE  48 68     PHA / PLA
-05F0  87 B9     SAX $B9
-05F2  4B C1     ALR #$C1
-05F4  D0 D6     BNE $05CC      ; gives up, hunts again
-```
-
-Traced three times, identical each time: `$05e1 $05e3 $05e6 $05e8 x4 $05ea
-$05ec $05ee $05ef $05f0 $05f2 $05f4 $05cc`. So it takes the header mark, pulls
-one more GCR byte, folds the two together and requires the result to be zero.
-It never is.
-
-The bytes it is given:
-
-    pos=6160 byte=$52   header mark, matches
-    pos=6161 byte=$6e
-    pos=6522 byte=$52
-    pos=6523 byte=$6f
-
-`$52` is right: the header mark `$08` encodes to `01010 01001`, whose first
-byte is `$52`. The byte after it carries the checksum's high nibble, and
-decoding `$6e` gives `10111`, which is `7`, for both headers sampled.
-
-So the question is now narrow and entirely about what this encoder writes into
-a header block: whether the byte following the mark is what a real disk carries,
-and whether the checksum (`sector ^ track ^ id2 ^ id1`) and the ID bytes are
-placed and encoded the way the surface really holds them. The DOS accepts these
-headers, but the DOS decodes them through its own table and only checks the
-result; this loader folds the raw GCR and demands an exact answer, so it is a
-far stricter reader of the same bytes.
-
-### The surface is not the difference
-
-That comparison has now been made, and the encoder and the track layout are
-identical to VICE's:
-
-- `gcrConv4` against VICE's `gcr_convert_4bytes_to_GCR`, compiled side by side
-  and fed the same input: **5145 headers and 65536 arbitrary quads, zero
-  differing bytes**.
-- Header block: `[$08, sector ^ track ^ id2 ^ id1, sector, track]` then
-  `[id2, id1, $0f, $0f]`, the same order and the same checksum as
-  `gcr_convert_sector_to_GCR`.
-- Sync 5 bytes and header gap 9, matching `disk_image_sync_size` and
-  `disk_image_header_gap_size` for a D64.
-- Tail gaps `{9, 12, 17, 8}`, matching `gap_size_d64`.
-- The whole track filled with `$55` before the sectors are written, as
-  `fsimage-dxx.c` does, and the same stride: 354 plus the tail gap.
-
-So the bytes on the emulated surface are right, and the header the loader reads
-is the header VICE would give it.
-
-The upload is not the problem either. Logging the byte the C64 loads at `$3851`
-against the byte the drive stores at `$066a` shows the two sequences agreeing
-exactly -- `ff ff ff 30 f0 60 b0 20 ff 40 80 00 ...` on both sides -- so the
-`$dd02` transfer delivers the drivecode and its tables intact.
-
-### The head is on the wrong track
-
-What is actually wrong is where the head is. During the hunt:
-
-    [track] head on track 1 (halfTrack 2) pos=5971
-
-Track 1. The drivecode steps the head out from track 18 all the way to the stop
--- a bump, which is normal -- and then **never steps back in**. Counting the
-steps after the upload: `in=0`, every one of them outward. So every header it
-reads is a track 1 header, the check at `$05f2` compares it against what it
-expects for the track it means to be on, and fails for ever. That is why the
-`$52` is right and the fold still fails.
-
-### The stepper model differs from VICE, but porting it breaks kloten
-
-VICE (`src/drive/iecieee/via2d.c`, `store_prb`) works out the step from the
-head's own position rather than a remembered phase, and ignores an ambiguous
-two coil jump:
-
-```c
-new_stepper_position = byte & 3;
-old_stepper_position = (current_half_track - 2) & 3;
-step_count = (new - old) & 3;          /* 3 means -1 */
-if (byte & 0x4) {                      /* only while the motor runs */
-    if (step_count == 1 || step_count == -1) drive_move_head(step_count, drv);
-}
-```
-
-`updateStepper` here keeps its own `lastStepperPhase`, has no motor check, and
-treats anything that is not a single step forward as a step outward, so a two
-coil jump moves the head where the hardware would leave it still.
-
-Porting VICE's version verbatim was tried and **regressed kloten**: the five
-.prg demos stayed byte identical but kloten stopped running, sitting at READY
-instead of taking over the screen. So something else in this drive model is
-built around the current behaviour -- the motor gate and the half track base
-are the two candidates -- and the stepper cannot simply be replaced without
-finding it. The change was reverted.
+What found it: dumping drive RAM and disassembling the loop the drive sat in,
+then working the check through by hand. It needed `$40` before the EOR, the
+byte after the `$52` header mark always starts `01`, so it had to pass, so one
+of the instructions before it computed the wrong thing. Reasoning from what the
+code requires is faster than another round of probes of what the hardware does.
+The probe build and a disassembler with the undocumented opcodes are in
+`~/Projects/c64-konsool-harness/lab_probe/`.
 
 ## VICE as an oracle, through the MCP build
 
@@ -453,15 +336,3 @@ Three traps, each of which cost a run:
 Only the C64 is exposed: `vice_memory_banks` reports cpu, ram, rom, io and cart,
 with no drive bank, so the 1541's RAM and PC cannot be read this way. Comparisons
 have to be made on the C64 side.
-
-### What it has already settled about The Lab
-
-At `$3843`, the wait for DATA to go low, VICE reports `port_a=$c3 ddr_a=$3f` --
-exactly what this emulator has there. So the C64's side of the handshake is set
-up identically in both, and the divergence is after `$3846`, not before it.
-VICE cycles through `$3843`/`$3846` repeatedly while the demo runs, and reaches
-the demo proper; this emulator gets there too and then sticks at `$3992`.
-
-The next experiment is to checkpoint `$3992` in VICE from before the autostart
-and establish whether it is ever executed at all, then trace forward from
-`$3846` in both and find the first instruction that differs.
