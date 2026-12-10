@@ -170,6 +170,11 @@ class VIC {
     LineEvent            events[MAXEVENTS];
     uint8_t              numEvents;
     bool                 lateEvent;  // a write at cycle 12 or later
+    // For writes carried over from the line before: each one's register value
+    // before it.
+    uint8_t              carriedFrom[MAXEVENTS];
+    uint8_t              carryLateEvents();
+    void                 setStartValue(uint8_t reg, uint8_t val);
     // Register values as the line began, for replaying the events in order.
     uint8_t              startd011, startd016, startd018;
     uint8_t              startbg[4];

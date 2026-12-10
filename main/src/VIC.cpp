@@ -751,8 +751,9 @@ uint8_t VIC::nextRasterline()
     }
     // The registers as the line begins, so drawRasterline() can replay the
     // writes made during it in order.
-    numEvents   = 0;
-    lateEvent   = false;
+    uint8_t carried = carryLateEvents();
+    numEvents   = carried;
+    lateEvent   = carried > 0;
     startd011   = vicreg[0x11];
     startd016   = vicreg[0x16];
     startd018   = vicreg[0x18];
@@ -761,6 +762,18 @@ uint8_t VIC::nextRasterline()
     startbg[2]  = vicreg[0x23];
     startbg[3]  = vicreg[0x24];
     startvicmem = vicmem;
+    // A carried write has already reached vicreg, but this line only sees it
+    // from its cycle on, so it starts from the value before.
+    for (uint8_t i = 0; i < carried; i++) {
+        uint8_t reg = events[i].reg;
+        bool    first = true;
+        for (uint8_t j = 0; j < i; j++) {
+            first = first && (events[j].reg != reg);
+        }
+        if (first) {
+            setStartValue(reg, carriedFrom[i]);
+        }
+    }
     startd017      = vicreg[0x17];
     dmaCheckKept   = false;
     numSpEvents    = 0;
@@ -768,6 +781,72 @@ uint8_t VIC::nextRasterline()
     // The CPU decides on its own when the bad line takes the bus; see
     // CPUC64::run().
     return 0;
+}
+
+// A write the CPU made past cycle 63 of the line that just ended: an
+// instruction the VIC held up with sprite or bad line DMA until after the end
+// of the line, so the write really lands in this one. The CPU books it to the
+// line it started in, with a cycle above 63, and the line's own drawing never
+// reaches it. Edge of Disgrace's hand part writes $d011 like that in cycle 11
+// of every line, so the old YSCROLL still matches for the first ten cycles:
+// long enough to put the VIC in the display state, too early to reset RC.
+//
+// Moves those to the front of events[] with their cycle in this line, keeps in
+// carriedFrom[] the value each register had before, and returns how many.
+uint8_t VIC::carryLateEvents()
+{
+    uint8_t d011 = startd011, d016 = startd016, d018 = startd018, bank = startvicmem >> 8;
+    uint8_t bg[4] = {startbg[0], startbg[1], startbg[2], startbg[3]};
+    uint8_t n     = 0;
+    for (uint8_t i = 0; i < numEvents; i++) {
+        LineEvent e = events[i];
+        uint8_t*  cur;
+        switch (e.reg) {
+            case 0x11:
+                cur = &d011;
+                break;
+            case 0x16:
+                cur = &d016;
+                break;
+            case 0x18:
+                cur = &d018;
+                break;
+            case 0x40:
+                cur = &bank;
+                break;
+            default:
+                cur = &bg[e.reg - 0x21];
+                break;
+        }
+        if (e.cycle > 63) {
+            carriedFrom[n] = *cur;
+            e.cycle -= 63;
+            events[n++] = e;
+        }
+        *cur = e.val;
+    }
+    return n;
+}
+
+void VIC::setStartValue(uint8_t reg, uint8_t val)
+{
+    switch (reg) {
+        case 0x11:
+            startd011 = val;
+            break;
+        case 0x16:
+            startd016 = val;
+            break;
+        case 0x18:
+            startd018 = val;
+            break;
+        case 0x40:
+            startvicmem = val << 8;
+            break;
+        default:
+            startbg[reg - 0x21] = val;
+            break;
+    }
 }
 
 bool VIC::badLineCondition() const
