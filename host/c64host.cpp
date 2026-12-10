@@ -289,11 +289,17 @@ int main(int argc, char** argv)
 
         // Give the machine a moment to reach the READY prompt before typing,
         // and let an injected program be started the same way a person would.
-        if (i == 100 && prgPath != nullptr) {
+        // The kernal is through its memory test and taking the CIA's
+        // interrupts by frame 150. Starting a program before then, as frame
+        // 105 once did, starts it with the I flag set and a timer interrupt
+        // still pending from the boot; a demo that only masks the CIA
+        // without reading $dc0d then takes that interrupt for ever once it
+        // clears I. A real machine is at READY long before anyone types RUN.
+        if (i == 150 && prgPath != nullptr) {
             injectPrg(prgPath);
             if (autostart && sysAddr == 0) sysAddr = findSysAddress();
         }
-        if (i == 105 && sysAddr != 0) {
+        if (i == 155 && sysAddr != 0) {
             fprintf(stderr, "starting at $%04x\n", sysAddr);
             cpu.setPC(sysAddr);
         }

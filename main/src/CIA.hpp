@@ -20,25 +20,55 @@
 #include <atomic>
 #include <cstdint>
 
-// register dc0d:
-// - Interrupt Control Register when written to
-// - is an Interrupt Latch Register when read from
-// - read the clear-on-read register $dc0d will ACK all pending CIA 1 interrupts
+// The timers and the interrupt logic are cycle exact, after Frodo's single
+// cycle 6526 (src/CIA_SC.cpp, Frodo Copyright (C) Christian Bauer, GPL v2 or
+// later). Frodo calls its EmulateCycle() for every cycle; here the CIA is
+// brought up to date only when something needs it, a register access or the
+// CPU asking about the interrupt line, and the stretches in which a timer
+// just counts down are skipped in one step. Demos depend on this: a stable
+// NMI that jumps through the timer registers ($fffa pointing at $dd04) takes
+// the timer's value on one exact cycle as its target.
 
 class CIA {
 public:
+  // Ports and data direction at 0 to 3, the TOD at 8 to 11, the control
+  // registers at $0e and $0f. The timers, the SDR and the interrupt
+  // registers are kept below.
   uint8_t ciaReg[0x10];
 
-  bool underflowTimerA;
-  uint8_t serBitNR;
-  uint8_t serBitNRNext;
-  uint8_t latchDC04;
-  uint8_t latchDC05;
-  uint8_t latchDC06;
-  uint8_t latchDC07;
-  uint8_t latchDC0D; // read latch register
-  uint16_t timerA;
-  uint16_t timerB;
+  struct Timer {
+    uint16_t counter;
+    uint16_t latch;
+    bool     pbToggle;
+    bool     idle;
+    bool     output;
+    uint8_t  countDelay;    // delay line for the count input
+    uint8_t  loadDelay;     // delay line for a load
+    uint8_t  oneshotDelay;  // delay line for one-shot mode
+  };
+  Timer ta, tb;
+
+  uint8_t sdr;
+  uint8_t sdrShiftCounter;
+  uint8_t icr;      // what $0d reads
+  uint8_t intMask;  // what $0d was written
+  uint8_t setIrDelay;
+  uint8_t clearIrDelay;
+  uint8_t irqDelay;
+  bool    triggerTbBug;
+
+  // The cycle the next tick is for: every cycle before it has been counted.
+  uint32_t clk;
+  // Up to here the timers only count down, so nothing can change the
+  // interrupt line and catching up can wait.
+  uint32_t quietUntil;
+  bool     resync;
+
+  // The interrupt output: IRQ for CIA 1, NMI for CIA 2. riseAt is the cycle
+  // it went active, and edge stays set until the CPU takes an NMI from it.
+  bool     irqLine;
+  bool     edge;
+  uint32_t riseAt;
 
   std::atomic<bool> isTODRunning;
   bool isTODFreezed;
@@ -55,9 +85,31 @@ public:
   CIA(bool isCIA1);
   void init(bool isCIA1);
   void checkAlarm();
-  void checkTimerA(uint8_t deltaT);
-  void checkTimerB(uint8_t deltaT);
+
+  // Count every cycle before `now`.
+  void runTo(uint32_t now);
+  // The same, but only where the interrupt line could have changed.
+  inline void catchUp(uint32_t now) {
+    if (static_cast<int32_t>(now - quietUntil) > 0) {
+      runTo(now);
+    }
+  }
+  // Whether the line was active by cycle `cycle`.
+  inline bool activeBy(uint32_t cycle) const {
+    return irqLine && (static_cast<int32_t>(cycle - riseAt) >= 0);
+  }
+  // Port B with the timer outputs on PB6 and PB7, if they are switched there.
+  uint8_t timerOnPB(uint8_t val) const;
+
+  // Both expect runTo() to have counted every cycle up to and including the
+  // one the access falls on.
   uint8_t getCommonCIAReg(uint8_t ciaidx);
   void setCommonCIAReg(uint8_t ciaidx, uint8_t val);
+
+private:
+  void tick();
+  void emulateTimer(Timer& t, uint8_t& cr, bool input);
+  void setQuietUntil();
+  void raise();
 };
 #endif // CIA_H

@@ -1985,7 +1985,31 @@ uint8_t CPU6502::writeCycleOffset() const {
     return offset[curopcode];
 }
 
-uint8_t CPU6502::trailingWrites() const {
+uint8_t CPU6502::baseCycles(uint8_t opcode) {
+    // The JAMs are given 2; they never finish anyway.
+    static const uint8_t cycles[256] = {
+        //    0  1  2  3  4  5  6  7  8  9  a  b  c  d  e  f
+        /*0*/ 7, 6, 2, 8, 3, 3, 5, 5, 3, 2, 2, 2, 4, 4, 6, 6,
+        /*1*/ 2, 5, 2, 8, 4, 4, 6, 6, 2, 4, 2, 7, 4, 4, 7, 7,
+        /*2*/ 6, 6, 2, 8, 3, 3, 5, 5, 4, 2, 2, 2, 4, 4, 6, 6,
+        /*3*/ 2, 5, 2, 8, 4, 4, 6, 6, 2, 4, 2, 7, 4, 4, 7, 7,
+        /*4*/ 6, 6, 2, 8, 3, 3, 5, 5, 3, 2, 2, 2, 3, 4, 6, 6,
+        /*5*/ 2, 5, 2, 8, 4, 4, 6, 6, 2, 4, 2, 7, 4, 4, 7, 7,
+        /*6*/ 6, 6, 2, 8, 3, 3, 5, 5, 4, 2, 2, 2, 5, 4, 6, 6,
+        /*7*/ 2, 5, 2, 8, 4, 4, 6, 6, 2, 4, 2, 7, 4, 4, 7, 7,
+        /*8*/ 2, 6, 2, 6, 3, 3, 3, 3, 2, 2, 2, 2, 4, 4, 4, 4,
+        /*9*/ 2, 6, 2, 6, 4, 4, 4, 4, 2, 5, 2, 5, 5, 5, 5, 5,
+        /*a*/ 2, 6, 2, 6, 3, 3, 3, 3, 2, 2, 2, 2, 4, 4, 4, 4,
+        /*b*/ 2, 5, 2, 5, 4, 4, 4, 4, 2, 4, 2, 4, 4, 4, 4, 4,
+        /*c*/ 2, 6, 2, 8, 3, 3, 5, 5, 2, 2, 2, 2, 4, 4, 6, 6,
+        /*d*/ 2, 5, 2, 8, 4, 4, 6, 6, 2, 4, 2, 7, 4, 4, 7, 7,
+        /*e*/ 2, 6, 2, 8, 3, 3, 5, 5, 2, 2, 2, 2, 4, 4, 6, 6,
+        /*f*/ 2, 5, 2, 8, 4, 4, 6, 6, 2, 4, 2, 7, 4, 4, 7, 7,
+    };
+    return cycles[opcode];
+}
+
+static uint8_t computeTrailingWrites(uint8_t curopcode) {
     uint8_t row = curopcode >> 4;
     uint8_t col = curopcode & 0x0f;
     if ((curopcode == 0x08) || (curopcode == 0x48)) {
@@ -2007,6 +2031,20 @@ uint8_t CPU6502::trailingWrites() const {
         }
     }
     return 0;
+}
+
+// Asked for every instruction, so worked out once.
+static const struct TrailingWrites {
+    uint8_t n[256];
+    TrailingWrites() {
+        for (int op = 0; op < 256; op++) {
+            n[op] = computeTrailingWrites(static_cast<uint8_t>(op));
+        }
+    }
+} trailingWritesTable;
+
+uint8_t CPU6502::trailingWritesOf(uint8_t opcode) {
+    return trailingWritesTable.n[opcode];
 }
 
 void CPU6502::setPCToIntVec(uint16_t intvect, bool intfrombrk) {

@@ -39,16 +39,26 @@ private:
   uint8_t iecTrapSavedByte[8] = {};
   bool iecTrapsActive = false;
   int  driveCycleDebt = 0;
+  // Set while an instruction runs whose wait for the VIC is already in
+  // numofcycles, so its writes do not count the wait a second time.
+  bool stallTaken = false;
   // The positions, as numofcycles counts them, at which the VIC holds BA low
   // and so stops the CPU on its next read: bad line and sprite fetches for
   // this line, followed by the start of the next one so a stall can run on
   // over the line boundary. See buildBaMask().
   static const uint8_t BA_POSITIONS = 80;
   bool    baLow[BA_POSITIONS] = {};
+  // False when nothing in baLow[] is set, which is most lines: then no
+  // instruction can stall and stalledEnd() need not look.
+  bool    baAny = false;
   void    buildBaMask();
+  // Marks where the sprites fetched at the end of the line hold BA, from the
+  // VIC's state as it is now.
+  void    markSpriteTail();
   void    setBadLineBa(uint8_t from, bool on);
   void    markBa(int first, int last);
   uint8_t stalledEnd(uint8_t start, uint8_t length, uint8_t writes) const;
+  void    syncDrive(uint8_t offset);
   bool handleIecTrap(uint16_t addr);
   void onAtnChanged();
   C64Emu *c64emu;
@@ -74,12 +84,24 @@ private:
 
   std::mutex pcMutex;
 
-  bool nmiAck;
 
   inline void adaptVICBaseAddrs(bool fromcia) __attribute__((always_inline));
   void applyCia2PortA();
   inline void decodeRegister1(uint8_t val) __attribute__((always_inline));
-  inline void checkciatimers(uint8_t cycles) __attribute__((always_inline));
+  // The cycle a CIA access falls on. lineStart counts every cycle of the
+  // lines before this one, so lineStart + numofcycles is the C64's clock;
+  // it wraps after an hour or so, which every comparison of it allows for.
+  uint32_t lineStart = 0;
+  uint16_t instrPC   = 0;
+  uint32_t ioCycle(uint16_t addr, bool write) const;
+  // Takes an NMI or IRQ that was raised two cycles before now, as the 6510
+  // does. True if one was taken.
+  bool takeInterrupt();
+  // The VIC's interrupt output: a source flagged in $d019 and enabled in
+  // $d01a. vicIrqAt is when it went up.
+  bool vicIrqLine() const { return (vic->vicreg[0x19] & vic->vicreg[0x1a] & 0x0f) != 0; }
+  bool     vicIrqWas = false;
+  uint32_t vicIrqAt  = 0;
   inline void logDebugInfo() __attribute__((always_inline));
   inline uint8_t getVirtJoyValue(bool port2) __attribute__((always_inline));
 

@@ -538,8 +538,10 @@ void VIC::advanceSprites()
     uint8_t me = vicreg[0x15];
     uint8_t y  = rasterline & 0xff;
     for (uint8_t i = 0; i < 8; i++) {
-        uint8_t m = 1 << i;
-        if ((me & m) && (vicreg[0x01 + i * 2] == y) && !(spDma & m)) {
+        uint8_t m      = 1 << i;
+        bool    starts = dmaCheckKept ? ((dmaCheckEnable & m) && (dmaCheckY[i] == y))
+                                      : ((me & m) && (vicreg[0x01 + i * 2] == y));
+        if (starts && !(spDma & m)) {
             spDma |= m;
             mcbase[i] = 0;
             spAdv |= m;
@@ -760,6 +762,7 @@ uint8_t VIC::nextRasterline()
     startbg[3]  = vicreg[0x24];
     startvicmem = vicmem;
     startd017      = vicreg[0x17];
+    dmaCheckKept   = false;
     numSpEvents    = 0;
     numSpRegWrites = 0;
     // The CPU decides on its own when the bad line takes the bus; see

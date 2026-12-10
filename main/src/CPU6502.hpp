@@ -557,7 +557,12 @@ protected:
   // store or a push, two for a read-modify-write. RDY only holds the 6510 on
   // a read, so a bus the VIC takes during these is not noticed until the next
   // instruction's opcode fetch.
-  uint8_t trailingWrites() const;
+  uint8_t trailingWrites() const { return trailingWritesOf(curopcode); }
+  static uint8_t trailingWritesOf(uint8_t opcode);
+
+  // What an opcode takes without a page crossing or a taken branch, which
+  // is enough to tell before running it whether it will meet the VIC.
+  static uint8_t baseCycles(uint8_t opcode);
 
 public:
   // number of cycles since last adjustment

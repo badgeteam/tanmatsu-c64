@@ -105,6 +105,9 @@ class VIC {
     SpriteEvent spEvents[MAXSPEVENTS];
     uint8_t     numSpEvents = 0;
     uint8_t     startd017   = 0;
+    uint8_t     dmaCheckY[8]   = {};
+    uint8_t     dmaCheckEnable = 0;
+    bool        dmaCheckKept   = false;
 
     // Writes made this line to the registers that place, size and colour a
     // sprite, with the cycle each takes effect from, and those registers as
@@ -217,6 +220,21 @@ class VIC {
     // starts, from the state the sprites are in then.
     uint8_t spriteFetchHead() const { return spDma; }
     uint8_t spriteFetchTail() const;
+    // Cycles 55 and 56 compare each sprite's Y with the line to start its
+    // DMA. A multiplexer moves the sprites while the line runs, so a write
+    // before then counts, and one after must not: call this before storing a
+    // Y register or $d015 written at `cycle`, and the values the comparison
+    // saw are kept.
+    void    noteSpriteDmaWrite(uint8_t cycle)
+    {
+        if ((cycle > 56) && !dmaCheckKept) {
+            for (uint8_t i = 0; i < 8; i++) {
+                dmaCheckY[i] = vicreg[0x01 + i * 2];
+            }
+            dmaCheckEnable = vicreg[0x15];
+            dmaCheckKept   = true;
+        }
+    }
     void    recordSpriteYExpand(uint8_t cycle, uint8_t val);
     // Call before storing val, so the value it replaces can be kept.
     void    recordSpriteReg(uint8_t cycle, uint8_t reg, uint8_t val);

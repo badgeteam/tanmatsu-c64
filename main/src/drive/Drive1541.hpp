@@ -137,6 +137,16 @@ class Drive1541 : public CPU6502 {
     // caller can interleave it against the C64.
     unsigned int stepInstruction();
 
+    // What stepInstruction() will take next, short of a page crossing or a
+    // taken branch: enough to tell whether the instruction ends by a given
+    // cycle, and with it the write a store makes on its last one.
+    unsigned int nextLength()
+    {
+        if (!romLoaded) return 1;
+        if (!iflag && (via1.irqAsserted() || via2.irqAsserted())) return 7 + 2;
+        return baseCycles(getMem(pc));
+    }
+
     // Recomputes what the drive is pulling low. Needed when ATN moves, since
     // the acknowledge gate depends on it without the drive CPU running.
     void refreshIecOutputs();
