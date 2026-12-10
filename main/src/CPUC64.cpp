@@ -325,6 +325,7 @@ void CPUC64::setMem(uint16_t addr, uint8_t val) {
             uint8_t pos = stallTaken ? (numofcycles + writeCycleOffset())
                                      : (stalledEnd(numofcycles, writeCycleOffset() + 1, trailingWrites()) - 1);
             uint8_t eff = pos + 2;
+            bool rasterWas = vic->rasterCompareMatches();
             if (vicidx == 0x11) {
                 bool wasBad = vic->badLineCondition();
                 // only bit 7 of latch register d011 is used
@@ -347,6 +348,18 @@ void CPUC64::setMem(uint16_t addr, uint8_t val) {
                 vic->recordWrite(eff, 0x11, val & 0x7f, ram[pc]);
             } else if (vicidx == 0x12) {
                 vic->latchd012 = val;
+            }
+            // The VIC compares the raster with $d012 in every cycle, and
+            // raises the interrupt when the two come to match (VICE,
+            // src/viciisc/vicii-cycle.c). A $d011 or $d012 write that makes
+            // them match in the line being drawn fires it there and then.
+            // Edge of Disgrace's NMI sets $d012 to the line it is already
+            // on; compared only at the start of the line, that interrupt was
+            // lost and every other frame of the effect with it. A write the
+            // VIC held up into the next line is left to that line's compare.
+            if (((vicidx == 0x11) || (vicidx == 0x12)) && (eff <= 63) && !rasterWas &&
+                vic->rasterCompareMatches()) {
+                vic->raiseRasterIrq();
             } else if (vicidx == 0x16) {
                 vic->vicreg[vicidx] = val;
                 adaptVICBaseAddrs(false);

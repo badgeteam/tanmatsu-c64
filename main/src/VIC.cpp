@@ -740,12 +740,8 @@ uint8_t VIC::nextRasterline()
     uint8_t raster8 = (rasterline >= 256) ? 0x80 : 0;
     uint8_t raster7 = (rasterline & 0xff);
     vicreg[0x12]    = raster7;
-    if ((latchd012 == raster7) && ((latchd011 & 0x80) == raster8)) {
-        if (vicreg[0x1a] & 1) {
-            vicreg[0x19] |= 0x81;
-        } else {
-            vicreg[0x19] |= 0x01;
-        }
+    if (rasterCompareMatches()) {
+        raiseRasterIrq();
     }
     // The registers as the line begins, so drawRasterline() can replay the
     // writes made during it in order.
@@ -844,6 +840,21 @@ void VIC::setStartValue(uint8_t reg, uint8_t val)
         default:
             startbg[reg - 0x21] = val;
             break;
+    }
+}
+
+bool VIC::rasterCompareMatches() const
+{
+    uint8_t raster8 = (rasterline >= 256) ? 0x80 : 0;
+    return (latchd012 == (rasterline & 0xff)) && ((latchd011 & 0x80) == raster8);
+}
+
+void VIC::raiseRasterIrq()
+{
+    if (vicreg[0x1a] & 1) {
+        vicreg[0x19] |= 0x81;
+    } else {
+        vicreg[0x19] |= 0x01;
     }
 }
 
