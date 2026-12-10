@@ -144,8 +144,7 @@ The C64's KERNAL, BASIC and character ROMs and the 1541 DOS ROM are not in
 this repository and not compiled into the firmware. The app repository installs
 them with the app, into `/int/apps/nl.ranzbak.c64/` as `kernal.bin`,
 `basic.bin`, `charset.bin` and `1541.bin`, and the emulator reads them from
-there. It also looks in `/sd/apps/nl.ranzbak.c64/`, and first in the same
-folders under `team.badge.c64`. An app installed from the app repository
+there, or from `/sd/apps/nl.ranzbak.c64/`. An app installed from the app repository
 therefore needs nothing more.
 
 A ROM on the SD card takes precedence for the drive. To try another DOS
@@ -370,7 +369,7 @@ Put the badge in BadgeLink mode from the launcher, then:
 
 ```bash
 make badgelink    # once: fetches the badgelink tool
-make install      # builds, then uploads into AppFS as team.badge.c64
+make install      # builds, then uploads into AppFS as nl.ranzbak.c64
 make run          # starts it
 ```
 
