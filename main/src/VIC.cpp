@@ -661,6 +661,10 @@ void VIC::initVarsAndRegs()
 
     numEvents      = 0;
     lateEvent      = false;
+    lpLow          = false;
+    lpDone         = false;
+    lpFrameStarted = false;
+    lpFramePending = false;
     verticalBorder = true;
     vBorderFF      = true;
     memset(matrixLine, 0, sizeof(matrixLine));
@@ -716,6 +720,15 @@ uint8_t VIC::nextRasterline()
     }
     if (rasterline == 0) {
         vcbase = 0;
+        // The light pen's frame starts in cycle 3: see lightPenLine().
+        if (lpFrameStarted) {
+            lpFrameStarted = false;
+        } else {
+            lpFramePending = true;
+        }
+    } else if (lpFramePending) {
+        lpFramePending = false;
+        lightPenFrameStart();
     }
     if (rasterline == 0x30) {
         // DEN is sampled in line $30, and that alone decides whether bad lines
@@ -840,6 +853,75 @@ void VIC::raiseRasterIrq()
         vicreg[0x19] |= 0x81;
     } else {
         vicreg[0x19] |= 0x01;
+    }
+}
+
+// The light pen input, the LP pin: CIA 1 PB4, which is also the fire button
+// of joystick port 1. A falling edge latches the beam position into $d013
+// and $d014, once a frame (VICE, vicii-lightpen.c). `cycle` is the cycle of
+// the VIC the change reaches, one after the write that made it.
+void VIC::lightPenLine(bool low, uint16_t line, uint8_t cycle)
+{
+    // For the light pen the first two cycles of line 0 are still the last
+    // line of the frame before, and the frame starts in the third. The
+    // light pen dumps of the testprogs (split-tests/lightpen) show it. A
+    // write at the very end of a frame can reach the VIC in the next one,
+    // before the VIC itself is there.
+    bool early = (line == 0) && (cycle < 3);
+    if (!early) {
+        if ((line == 0) && (rasterline == 311)) {
+            if (!lpFrameStarted) {
+                lpFrameStarted = true;
+                lightPenFrameStart();
+            }
+        } else if (lpFramePending) {
+            lpFramePending = false;
+            lightPenFrameStart();
+        }
+    }
+    if (low && !lpLow && !early) {
+        lightPenTrigger(line, cycle, false);
+    }
+    lpLow = low;
+}
+
+// The light pen latches once a frame. Held low into a new frame it latches
+// again at once.
+void VIC::lightPenFrameStart()
+{
+    lpDone = false;
+    if (lpLow) {
+        lightPenTrigger(0, 3, true);
+    }
+}
+
+void VIC::lightPenTrigger(uint16_t line, uint8_t cycle, bool retrigger)
+{
+    if (lpDone) {
+        return;
+    }
+    lpDone = true;
+    // Not on the last line of the frame, but for its first cycle (VICE,
+    // vicii_trigger_light_pen_internal()).
+    if ((line == 311) && (cycle > 1)) {
+        return;
+    }
+    uint8_t x;
+    if (retrigger) {
+        x = 0xd1;
+    } else {
+        // X is the sprite coordinate of the cycle, to the eight pixels
+        // ($190 for cycle 1, where the first pixel is $194), halved, plus a
+        // pixel or two of latency that differs between the chips.
+        uint16_t xpos = ((0x194 + 8 * (cycle - 1)) % 0x1f8) & ~7;
+        x             = (xpos >> 1) + (newVic ? 1 : 2);
+    }
+    vicreg[0x13] = x;
+    vicreg[0x14] = line & 0xff;
+    if (vicreg[0x1a] & 8) {
+        vicreg[0x19] |= 0x88;
+    } else {
+        vicreg[0x19] |= 0x08;
     }
 }
 

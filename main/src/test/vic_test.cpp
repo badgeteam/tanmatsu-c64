@@ -744,6 +744,38 @@ static void testSpritesCollideInASkippedFrame()
     CHECK((m.vic.vicreg[0x1e] & 0x03) == 0x03, "$d01e is %02x, expected sprites 0 and 1", m.vic.vicreg[0x1e]);
 }
 
+// The light pen: CIA 1 PB4 going low latches the beam into $d013 and $d014,
+// once a frame. The values follow the 8565 dump of the testprogs'
+// split-tests/lightpen, which this emulation matches.
+static void testLightPenLatches()
+{
+    printf("VIC: the light pen latches X and Y once a frame\n");
+    Machine m;
+    m.vic.vicreg[0x1a] = 0x08;  // light pen interrupt enabled
+    // Cycle 20 is X $30 to the eight pixels: $18, plus one for the 8565.
+    m.vic.lightPenLine(true, 0x40, 20);
+    CHECK(m.vic.vicreg[0x13] == 0x19, "$d013 is %02x, expected 19", m.vic.vicreg[0x13]);
+    CHECK(m.vic.vicreg[0x14] == 0x40, "$d014 is %02x, expected 40", m.vic.vicreg[0x14]);
+    CHECK((m.vic.vicreg[0x19] & 0x88) == 0x88, "$d019 is %02x, expected the light pen interrupt", m.vic.vicreg[0x19]);
+    m.vic.lightPenLine(false, 0x41, 10);
+    m.vic.lightPenLine(true, 0x42, 30);
+    CHECK(m.vic.vicreg[0x14] == 0x40, "a second edge in the frame latched line %02x", m.vic.vicreg[0x14]);
+}
+
+static void testLightPenLastLine()
+{
+    printf("VIC: the light pen does not latch on line 311, and latches again at a new frame\n");
+    Machine m;
+    m.vic.rasterline = 311;
+    m.vic.lightPenLine(true, 311, 5);
+    CHECK((m.vic.vicreg[0x19] & 0x08) == 0, "line 311 cycle 5 raised $d019 to %02x", m.vic.vicreg[0x19]);
+    // Still held low when the next frame begins: it latches with X $d1.
+    m.vic.nextRasterline();
+    m.vic.nextRasterline();
+    CHECK(m.vic.vicreg[0x13] == 0xd1, "$d013 is %02x after the frame began, expected d1", m.vic.vicreg[0x13]);
+    CHECK(m.vic.vicreg[0x14] == 0x00, "$d014 is %02x after the frame began, expected 00", m.vic.vicreg[0x14]);
+}
+
 int main()
 {
     fillCharset();
@@ -768,6 +800,8 @@ int main()
     testLowerBorderOpensAfterF7();
     testSpritesCollideUnderTheBorder();
     testSpritesCollideInASkippedFrame();
+    testLightPenLatches();
+    testLightPenLastLine();
     printf("\n%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

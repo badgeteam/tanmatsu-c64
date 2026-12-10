@@ -83,9 +83,15 @@ uint8_t CPUC64::getMem(uint16_t addr) {
                 // instruction that runs past the end of the line reads the next
                 // line's number. A stable raster routine relies on exactly
                 // that: LDA $D012 / CMP / BEQ *+2 soaks up one cycle of jitter.
+                // Line 0 starts a cycle late: its first cycle still reads
+                // 311 (VICE, vicii_cycle_start_of_frame() in cycle 2).
                 uint16_t line = vic->rasterline;
                 if (numofcycles + 3 >= 63) {
-                    line = (line >= 311) ? 0 : line + 1;
+                    if (line < 311) {
+                        line++;
+                    } else if (numofcycles + 3 > 63) {
+                        line = 0;
+                    }
                 }
                 if (vicidx == 0x12) {
                     return line & 0xff;
@@ -480,6 +486,8 @@ void CPUC64::setMem(uint16_t addr, uint8_t val) {
                 vic->vicreg[vicidx] = 0;
             } else if ((vicidx == 0x1e) || (vicidx == 0x1f)) {
                 vic->vicreg[vicidx] = 0;
+            } else if ((vicidx == 0x13) || (vicidx == 0x14)) {
+                // The light pen latch cannot be written.
             } else {
                 if ((vicidx <= 0x10) || ((vicidx >= 0x1b) && (vicidx <= 0x1d)) ||
                     ((vicidx >= 0x25) && (vicidx <= 0x2e))) {
@@ -522,6 +530,13 @@ void CPUC64::setMem(uint16_t addr, uint8_t val) {
             } else {
                 cia1.runTo(ioCycle(addr, true) + 1);
                 cia1.setCommonCIAReg(ciaidx, val);
+            }
+            if ((ciaidx == 0x01) || (ciaidx == 0x03)) {
+                // PB4 is the light pen line. A bit set as an input floats
+                // high.
+                uint8_t eff = vicWriteCycle();
+                bool    low = !((cia1.ciaReg[0x01] | ~cia1.ciaReg[0x03]) & 0x10);
+                vic->lightPenLine(low, vicWriteLine(eff), (eff > 63) ? eff - 63 : eff);
             }
         }
         // ** CIA 2 **

@@ -133,6 +133,12 @@ class VIC {
     static const uint8_t SRC_COLOUR = 0x10;
     void        drawColumn(uint8_t* out, bool* coll, uint8_t mode, uint8_t gfx, uint8_t ch, uint8_t col);
     void        fetchMatrixLine();
+    bool        lpLow  = false;  // the light pen line is held low
+    bool        lpDone = false;  // it has latched this frame
+    bool        lpFrameStarted = false;  // a write past line 311 began the frame
+    bool        lpFramePending = false;  // line 0 has begun, cycle 3 not yet
+    void        lightPenFrameStart();
+    void        lightPenTrigger(uint16_t line, uint8_t cycle, bool retrigger);
     bool        verticalBorder = true;  // this line, as the left border check saw it
     bool        vBorderFF      = true;  // the flip-flop, carried to the next line
     bool        verticalBorderFor(uint16_t line);
@@ -189,6 +195,7 @@ class VIC {
     bool nextLineBad() const;
     bool rasterCompareMatches(uint16_t line) const;
     void raiseRasterIrq();
+    void lightPenLine(bool low, uint16_t line, uint8_t cycle);
 
     // profiling info
     uint8_t cntRefreshs;
