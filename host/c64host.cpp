@@ -146,6 +146,7 @@ int main(int argc, char** argv)
 {
     long        frames    = 200;
     const char* shot      = "screen.ppm";
+    long        shotEvery = 0;
     const char* diskPath  = nullptr;
     const char* prgPath   = nullptr;
     const char* romPath   = nullptr;
@@ -159,6 +160,7 @@ int main(int argc, char** argv)
         std::string a = argv[i];
         if (a == "--frames" && i + 1 < argc) frames = atol(argv[++i]);
         else if (a == "--screenshot" && i + 1 < argc) shot = argv[++i];
+        else if (a == "--shot-every" && i + 1 < argc) shotEvery = atol(argv[++i]);
         else if (a == "--seed" && i + 1 < argc) hostRandomState = (uint32_t)atol(argv[++i]);
         else if (a == "--disk" && i + 1 < argc) diskPath = argv[++i];
         else if (a == "--disk2" && i + 1 < argc) {
@@ -185,7 +187,7 @@ int main(int argc, char** argv)
         else if (a == "--rom-dir" && i + 1 < argc) romDir = argv[++i];
         else {
             fprintf(stderr,
-                    "usage: %s [--frames N] [--screenshot out.ppm] [--seed N]\n"
+                    "usage: %s [--frames N] [--screenshot out.ppm] [--shot-every N] [--seed N]\n"
                     "          [--disk d.d64] [--truedrive] [--drive-rom 1541.rom]\n"
                     "          [--disk2 next.d64 --swap-at N] ...\n"
                     "          [--prg p.prg] [--type \"LOAD*,8,1\\rRUN\\r\"]\n"
@@ -318,6 +320,13 @@ int main(int argc, char** argv)
             cpu.drive.swapDisk(&swapDisks[s]);
         }
         vic.refresh(true);
+        // A film of the run: shot.NNNNNN.ppm every so many frames, for an
+        // effect that goes wrong part way through a demo.
+        if ((shotEvery > 0) && (i > 0) && ((i % shotEvery) == 0)) {
+            char name[512];
+            snprintf(name, sizeof(name), "%s.%06ld.ppm", shot, i);
+            writePPM(name, display);
+        }
         xSemaphoreGive(cpu.getFrameRateMutex());
     }
 
