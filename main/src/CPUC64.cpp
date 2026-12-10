@@ -47,6 +47,21 @@ extern unsigned char* basic_rom;
 // => use "(cia1.ciareg[0x00] | ~ddra) & input;" instead of "(cia1.ciareg[0x00]
 // & ddra) | (input & ~ddra);"
 
+// The bits of a VIC register that are not connected to anything, which read
+// back as ones whatever was written.
+static inline uint8_t unusedVicBits(uint8_t vicidx) {
+    switch (vicidx) {
+        case 0x16: return 0xc0;
+        case 0x18: return 0x01;
+        case 0x19: return 0x70;
+        case 0x1a: return 0xf0;
+        default:   break;
+    }
+    if (vicidx >= 0x2f) return 0xff;
+    if (vicidx >= 0x20) return 0xf0;
+    return 0x00;
+}
+
 uint8_t CPUC64::getMem(uint16_t addr) {
     if ((!bankARAM) && ((addr >= 0xa000) && (addr <= 0xbfff))) {
         //    basic rom
@@ -78,7 +93,12 @@ uint8_t CPUC64::getMem(uint16_t addr) {
                 uint8_t raster8 = (line >= 256) ? 0x80 : 0;
                 return (vic->vicreg[0x11] & 0x7f) | raster8;
             } else {
-                return vic->vicreg[vicidx];
+                // Bits the VIC does not have read back as ones, and so do
+                // the registers past $d02e. It shows in the carry: EoD's
+                // plasma does ASL $D016 and then ADC without a CLC, so its
+                // phase steps by two a frame, not three, only if bit 7 of
+                // $d016 reads as 1. Christian Bauer's VIC article, 3.2.
+                return vic->vicreg[vicidx] | unusedVicBits(vicidx);
             }
         }
         // ** SID resp RNG **
