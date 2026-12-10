@@ -373,6 +373,51 @@ static void testMulticolourZeroOneIsBackground()
 }
 
 
+// The foreground that hides a sprite with background priority, and that
+// $d01f collides with, is where the graphics are drawn, XSCROLL included. The
+// fast path shifted the pixels by XSCROLL but not that mask, so a sprite
+// behind the text showed through the left XSCROLL pixels of every glyph and
+// hid behind backdrop instead. The Lab's end logo has XSCROLL 7 and five
+// sprites behind it, and came out torn.
+static void testForegroundFollowsXScroll()
+{
+    printf("VIC: the foreground a sprite hides behind moves with XSCROLL\n");
+
+    for (int dx = 0; dx < 8; dx++) {
+        Machine m;
+        // Every cell is character 0, whose glyph is its leftmost pixel only,
+        // in black ink on blue.
+        for (int i = 0; i < 8; i++) ram[0x0800 + i] = 0x80;
+        for (int i = 0; i < 1000; i++) {
+            ram[0x0400 + i]   = 0x00;
+            m.vic.colormap[i] = 0x00;
+        }
+        for (int i = 0; i < 63; i++) ram[0x0a00 + i] = 0xff;
+        ram[0x0400 + 1016] = 0x28;  // sprite data at $28 * 64 = $0a00
+
+        m.vic.vicreg[0x16] = static_cast<uint8_t>(0x08 | dx);
+        m.vic.vicreg[0x18] = 0x12;  // screen $0400, charset $0800
+        m.vic.charset      = ram + 0x0800;
+        m.vic.vicreg[0x15] = 0x01;  // sprite 0 on,
+        m.vic.vicreg[0x1b] = 0x01;  // behind the foreground
+        m.vic.vicreg[0x00] = 0x50;  // screen columns 56..79
+        m.vic.vicreg[0x01] = 0x60;  // screen rows 45..65
+        m.vic.vicreg[0x27] = 0x01;  // white
+        m.drawFrame();
+
+        // Under the sprite, the ink pixel of each cell, now at column 8n+dx,
+        // stays black, and every other pixel is the white sprite.
+        const uint16_t white = HeadlessDisplay::colors[1];
+        const uint16_t black = HeadlessDisplay::colors[0];
+        int            wrong = 0;
+        for (int c = 56; c < 80; c++) {
+            uint16_t want = ((c % 8) == dx) ? black : white;
+            if (m.px(50, c) != want) wrong++;
+        }
+        CHECK(wrong == 0, "XSCROLL %d: %d of the 24 pixels under the sprite wrong", dx, wrong);
+    }
+}
+
 // Multicolour text takes its four colours from four different places, and
 // getting one of them from the wrong register is invisible until a demo uses
 // it: 00 is the background, 01 is $d022, 10 is $d023 and 11 is the low three
@@ -655,6 +700,7 @@ int main()
     testBadLineSuppressionStopsTheRow();
     testSpritesIgnoreYScroll();
     testMulticolourZeroOneIsBackground();
+    testForegroundFollowsXScroll();
     testMulticolourTextColours();
     testInvalidModeIsBlack();
     testHiresBitmapColours();

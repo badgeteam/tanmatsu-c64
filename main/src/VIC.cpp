@@ -92,6 +92,9 @@ void VIC::shiftDy(uint8_t line)
     }
 }
 
+// The fine scroll: the first dx pixels of the line are background. The
+// drawers that call this start their foreground mask index (xp) at dx too, so
+// that sprite priority and $d01f see the graphics where they are drawn.
 void VIC::shiftDx(uint8_t dx, uint16_t bgcol, uint32_t& idx)
 {
     for (uint8_t i = 0; i < dx; i++) {
@@ -163,7 +166,7 @@ void VIC::drawStdCharMode(uint8_t* screenMap, uint8_t bgColor, uint8_t line, uin
         shiftDx(dx, bgcol, idx);
         uint8_t  row    = rcline;
         uint16_t idxmap = vcline;
-        uint16_t xp     = 0;
+        uint16_t xp     = dx;
         drawStdCharModeInt(screenMap, bgcol, row, 0, xp, idxmap++, idx);
         drawOnly38ColsFrame(idx - 8 - dx);
         for (uint8_t x = 1; x < 39; x++) {
@@ -211,7 +214,7 @@ void VIC::drawMCCharMode(uint8_t* screenMap, uint8_t bgColor, uint8_t color1, ui
         tftColArr[2]    = tftColorFromC64ColorArr[color2 & 15];
         uint8_t  row    = rcline;
         uint16_t idxmap = vcline;
-        uint16_t xp     = 0;
+        uint16_t xp     = dx;
         drawMCCharModeInt(screenMap, bgcol, tftColArr, row, 0, xp, idxmap++, idx);
         drawOnly38ColsFrame(idx - 8 - dx);
         for (uint8_t x = 1; x < 39; x++) {
@@ -252,7 +255,7 @@ void VIC::drawExtBGColCharMode(uint8_t* screenMap, uint8_t* bgColArr, uint8_t li
         shiftDx(dx, bgcol0, idx);
         uint8_t  row    = rcline;
         uint16_t idxmap = vcline;
-        uint16_t xp     = 0;
+        uint16_t xp     = dx;
         drawExtBGColCharModeInt(screenMap, bgColArr, row, 0, xp, idxmap++, idx);
         drawOnly38ColsFrame(idx - 8 - dx);
         for (uint8_t x = 1; x < 39; x++) {
@@ -295,7 +298,7 @@ void VIC::drawMCBitmapMode(uint8_t* multicolorBitmap, uint8_t* colorMap1, uint8_
         uint8_t  row   = rcline;
         uint16_t cidx  = vcline;
         uint16_t mcidx = vcline << 3;
-        uint16_t xp    = 0;
+        uint16_t xp    = dx;
         drawMCBitmapModeInt(multicolorBitmap, colorMap1, tftColArr, cidx++, mcidx, row, 0, xp, idx);
         mcidx += 8;
         drawOnly38ColsFrame(idx - 8 - dx);
@@ -339,7 +342,7 @@ void VIC::drawStdBitmapMode(uint8_t* hiresBitmap, uint8_t* colorMap, uint8_t lin
         uint8_t  row    = rcline;
         uint16_t colidx = vcline;
         uint16_t hiidx  = vcline << 3;
-        uint16_t xp     = 0;
+        uint16_t xp     = dx;
         drawStdBitmapModeInt(hiresBitmap, colorMap, hiidx, colidx, row, 0, xp, idx);
         hiidx += 8;
         drawOnly38ColsFrame(idx - 8 - dx);
@@ -395,7 +398,7 @@ void VIC::drawIdleMode(uint8_t bgColor, uint8_t line, uint8_t dx, bool ecm, bool
     }
     uint32_t idx = (uint32_t)idx2;
     shiftDx(dx, bgcol, idx);
-    uint16_t xp = 0;
+    uint16_t xp = dx;
     if (stdidle) {
         uint8_t  data = ram[vicmem + (ecm ? 0x39ff : 0x3fff)];
         uint16_t col  = tftColorFromC64ColorArr[0];
