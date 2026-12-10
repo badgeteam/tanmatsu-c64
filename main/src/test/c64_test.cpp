@@ -288,6 +288,110 @@ static void testTimeOfDay()
           c.getCommonCIAReg(0x08));
 }
 
+// Runs `prog` from PROG with ROM and I/O banked in, the IRQ vector pointing
+// at $2000 and the NMI vector at $3000. Both handlers store S in $10 and $11
+// and jam. Returns the clock at the start.
+static uint32_t startInterruptProg(const uint8_t* prog, size_t len)
+{
+    cpu.setMem(0x0000, 0x2f);
+    cpu.setMem(0x0001, 0x37);
+    kernal[0x1ffa] = 0x00;
+    kernal[0x1ffb] = 0x30;
+    kernal[0x1ffe] = 0x00;
+    kernal[0x1fff] = 0x20;
+    const uint8_t irq[] = {0xba, 0x86, 0x10, 0x02};  // TSX / STX $10 / JAM
+    const uint8_t nmi[] = {0xba, 0x86, 0x11, 0x02};  // TSX / STX $11 / JAM
+    memcpy(ram + 0x2000, irq, sizeof(irq));
+    memcpy(ram + 0x3000, nmi, sizeof(nmi));
+    memcpy(ram + PROG, prog, len);
+    ram[0x10] = 0;
+    ram[0x11] = 0;
+    setLine(0x40, 0x00);
+    cpu.setPC(PROG);
+    cpu.numofcycles = 0;
+    return cpu.clock();
+}
+
+// The return address an interrupt pushed, from the S its handler saved.
+static uint16_t pushedPC(uint8_t s)
+{
+    return ram[0x0100 + static_cast<uint8_t>(s + 2)] | (ram[0x0100 + static_cast<uint8_t>(s + 3)] << 8);
+}
+
+static void raiseIrq(CIA& c, uint32_t at)
+{
+    c.irqLine = true;
+    c.edge    = true;
+    c.riseAt  = at;
+}
+
+static void dropIrq(CIA& c)
+{
+    c.irqLine = false;
+    c.edge    = false;
+}
+
+static void testBranchHoldsInterrupt()
+{
+    printf("a taken branch inside its page holds an IRQ that came in its last cycles\n");
+    // LDA #1 / CLI / BPL +0 / NOP / NOP / JAM. The branch runs in cycles 4 to 6.
+    const uint8_t prog[] = {0xa9, 0x01, 0x58, 0x10, 0x00, 0xea, 0xea, 0x02};
+    for (int at = 4; at <= 5; at++) {
+        uint32_t base = startInterruptProg(prog, sizeof(prog));
+        raiseIrq(cpu.cia1, base + at);
+        cpu.executeUntilCycle(40);
+        dropIrq(cpu.cia1);
+        uint16_t want = (at == 4) ? PROG + 5 : PROG + 6;
+        CHECK(ram[0x10] != 0, "an IRQ from cycle %d was not taken", at);
+        CHECK(pushedPC(ram[0x10]) == want, "an IRQ from cycle %d came back to $%04x, want $%04x", at,
+              pushedPC(ram[0x10]), want);
+    }
+}
+
+static void testSeiAfterPoll()
+{
+    printf("CLI and SEI change I after the poll\n");
+    // SEI / CLI / SEI / NOP / JAM. An IRQ waiting at the end of CLI is still
+    // masked; one waiting at the end of the second SEI is not yet.
+    const uint8_t prog[] = {0x78, 0x58, 0x78, 0xea, 0x02};
+    uint32_t base = startInterruptProg(prog, sizeof(prog));
+    raiseIrq(cpu.cia1, base + 2);
+    cpu.executeUntilCycle(40);
+    dropIrq(cpu.cia1);
+    CHECK(ram[0x10] != 0, "the IRQ was not taken after SEI");
+    CHECK(pushedPC(ram[0x10]) == PROG + 3, "the IRQ came back to $%04x, want $%04x after SEI",
+          pushedPC(ram[0x10]), PROG + 3);
+    uint8_t p = ram[0x0100 + static_cast<uint8_t>(ram[0x10] + 1)];
+    CHECK(p & 0x04, "the status pushed after SEI does not have I set");
+}
+
+static void testNmiTakesOverBrk()
+{
+    printf("an NMI during BRK takes its vector, or waits for one instruction\n");
+    // BRK / padding / JAM. The status is pushed in cycle 4, the vector chosen
+    // after it.
+    const uint8_t prog[] = {0x00, 0xea, 0x02};
+    uint32_t base = startInterruptProg(prog, sizeof(prog));
+    raiseIrq(cpu.cia2, base + 3);
+    cpu.executeUntilCycle(40);
+    dropIrq(cpu.cia2);
+    CHECK(ram[0x11] != 0, "an NMI by BRK's cycle 3 did not take over its vector");
+    if (ram[0x11] != 0) {
+        CHECK(pushedPC(ram[0x11]) == PROG + 2, "the NMI pushed $%04x, want BRK's $%04x",
+              pushedPC(ram[0x11]), PROG + 2);
+        uint8_t p = ram[0x0100 + static_cast<uint8_t>(ram[0x11] + 1)];
+        CHECK(p & 0x10, "the status BRK pushed lost its B flag");
+    }
+
+    base = startInterruptProg(prog, sizeof(prog));
+    raiseIrq(cpu.cia2, base + 5);
+    cpu.executeUntilCycle(40);
+    dropIrq(cpu.cia2);
+    CHECK(ram[0x11] != 0, "an NMI in BRK's cycle 5 was lost");
+    CHECK(pushedPC(ram[0x11]) == 0x2001, "an NMI in BRK's cycle 5 came back to $%04x, want $2001: "
+          "the handler's first instruction runs first", pushedPC(ram[0x11]));
+}
+
 int main()
 {
     printf("the C64's view of the VIC registers\n\n");
@@ -302,6 +406,9 @@ int main()
     testJamStopsOnlyTheCpu();
     testCpuPort();
     testTimeOfDay();
+    testBranchHoldsInterrupt();
+    testSeiAfterPoll();
+    testNmiTakesOverBrk();
 
     printf("\n%d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;

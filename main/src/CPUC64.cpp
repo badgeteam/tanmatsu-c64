@@ -796,9 +796,21 @@ void CPUC64::executeUntilCycle(uint8_t untilCycles) {
             }
         }
         uint8_t before = numofcycles;
+        bool    iBefore = iflag;
         stallTaken     = (stall != 0);
         execute(opcode);
         stallTaken = false;
+        // A taken branch that stays in its page does not look at the
+        // interrupt lines in its third cycle, so one that came only then
+        // waits for the end of the next instruction.
+        branchHold = ((opcode & 0x1f) == 0x10) && (static_cast<uint8_t>(numofcycles - before) == 3);
+        // CLI, SEI and PLP change the I flag in their last cycle, after the
+        // lines were polled, so whether an interrupt comes right after them
+        // goes by the flag as it was before.
+        iPolled = ((opcode == 0x58) || (opcode == 0x78) || (opcode == 0x28)) ? iBefore : iflag;
+        iHeld   = true;
+        // BRK is an interrupt sequence too, and does not poll at its end.
+        entered = (opcode == 0x00);
         if ((stall == 0) && (static_cast<uint8_t>(numofcycles - before) != length)) {
             // A page crossing or a taken branch can still run into a fetch.
             numofcycles = stalledEnd(before, numofcycles - before, trailingWrites());
@@ -1006,13 +1018,54 @@ uint32_t CPUC64::ioCycle(uint16_t addr, bool write) const {
     return lineStart + numofcycles + offset;
 }
 
+// The IRQ sequence, which an NMI can take over like a BRK.
+void CPUC64::irqEntry() {
+    uint16_t vector = nmiHijacks() ? 0xfffa : 0xfffe;
+    setPCToIntVec(getMem(vector) + (getMem(vector + 1) << 8), false);
+}
+
+bool CPUC64::nmiHijacks() {
+    if (deactivateCIA2) {
+        return false;
+    }
+    // As VICE (6510core.c, BRK and DO_INTERRUPT): the vector is chosen after
+    // the status is pushed in cycle 5, and an NMI is seen there if it came
+    // two cycles before.
+    uint32_t start = lineStart + numofcycles;
+    cia2.catchUp(start + 4);
+    if (cia2.edge && (static_cast<int32_t>(start + 3 - cia2.riseAt) >= 0)) {
+        cia2.edge = false;
+        return true;
+    }
+    return false;
+}
+
 bool CPUC64::takeInterrupt() {
     uint32_t now = lineStart + numofcycles;
+    // The CPU polls the lines in the second to last cycle of an instruction,
+    // so they have to have gone active at least two cycles before its end;
+    // three after a branch that held them (see executeUntilCycle).
+    // An interrupt sequence does not poll the lines at its end: whatever
+    // came during it waits for the first instruction of the handler.
+    if (entered) {
+        entered    = false;
+        branchHold = false;
+        iHeld      = false;
+        return false;
+    }
+    uint32_t lag = branchHold ? 3 : 2;
+    branchHold   = false;
+    bool masked  = iHeld ? iPolled : iflag;
+    iHeld        = false;
     if (!deactivateCIA2) {
         cia2.catchUp(now - 1);
-        if (cia2.edge && cia2.activeBy(now - 2)) {
+        // NMI is an edge, latched inside the 6502: once the line has gone
+        // low it comes, even if reading $dd0d lets the line go again before
+        // the CPU gets to it (Lorenz's icr01).
+        if (cia2.edge && (static_cast<int32_t>(now - lag - cia2.riseAt) >= 0)) {
             cia2.edge = false;
             setPCToIntVec(getMem(0xfffa) + (getMem(0xfffb) << 8), false);
+            entered = true;
             return true;
         }
     }
@@ -1024,14 +1077,16 @@ bool CPUC64::takeInterrupt() {
         vicIrqAt = now;
     }
     vicIrqWas = vicLine;
-    if (!iflag) {
-        if (vicLine && (static_cast<int32_t>(now - 2 - vicIrqAt) >= 0)) {
-            setPCToIntVec(getMem(0xfffe) + (getMem(0xffff) << 8), false);
+    if (!masked) {
+        if (vicLine && (static_cast<int32_t>(now - lag - vicIrqAt) >= 0)) {
+            irqEntry();
+            entered = true;
             return true;
         }
         cia1.catchUp(now - 1);
-        if (cia1.activeBy(now - 2)) {
-            setPCToIntVec(getMem(0xfffe) + (getMem(0xffff) << 8), false);
+        if (cia1.activeBy(now - lag)) {
+            irqEntry();
+            entered = true;
             return true;
         }
     }

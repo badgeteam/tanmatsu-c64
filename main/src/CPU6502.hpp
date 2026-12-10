@@ -584,6 +584,10 @@ public:
   // running, the one before its write. SHA, SHX, SHY and TAS store something
   // else when it did.
   virtual bool dmaOnLastRead() const { return false; }
+  // Whether an NMI has come in time to take over the vector of a BRK or an
+  // IRQ whose entry starts on the current cycle. That happens when it came
+  // by the cycle the status is pushed; the NMI is then used up.
+  virtual bool nmiHijacks() { return false; }
 };
 
 #endif // CPU6502_H

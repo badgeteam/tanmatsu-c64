@@ -59,6 +59,7 @@ private:
   void    markBa(int first, int last);
   uint8_t stalledEnd(uint8_t start, uint8_t length, uint8_t writes) const;
   bool    dmaOnLastRead() const override;
+  bool    nmiHijacks() override;
   // numofcycles when the instruction now running began, before any wait for BA.
   uint8_t instrStart = 0;
   void    syncDrive(uint8_t offset);
@@ -109,6 +110,15 @@ private:
   // Takes an NMI or IRQ that was raised two cycles before now, as the 6510
   // does. True if one was taken.
   bool takeInterrupt();
+  void irqEntry();
+  // The last instruction was a taken branch inside its page, which delays an
+  // interrupt that came in its last cycle.
+  bool branchHold = false;
+  // The I flag the last instruction polled the lines with, if iHeld.
+  bool iPolled = false;
+  bool iHeld   = false;
+  // An interrupt sequence (or BRK) just ended.
+  bool entered = false;
   // The VIC's interrupt output: a source flagged in $d019 and enabled in
   // $d01a. vicIrqAt is when it went up.
   bool vicIrqLine() const { return (vic->vicreg[0x19] & vic->vicreg[0x1a] & 0x0f) != 0; }
@@ -131,6 +141,8 @@ public:
   uint8_t getSP();
   uint8_t getSR();
   uint16_t getPC();
+  // The C64's clock: every cycle so far.
+  uint32_t clock() const { return lineStart + numofcycles; }
   // Whether $d000-$dfff shows the I/O chips, for the host build's debug cartridge.
   bool ioVisible() const { return bankDIO; }
 

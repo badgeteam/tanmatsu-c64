@@ -296,7 +296,10 @@ void CPU6502::cmd6502halt() {
 
 void CPU6502::cmd6502brk() {
     pc++;
-    setPCToIntVec(getMem(0xfffe) + (getMem(0xffff) << 8), true);
+    // An NMI that comes while BRK pushes takes over its vector; the pushed
+    // status still has B set.
+    uint16_t vector = nmiHijacks() ? 0xfffa : 0xfffe;
+    setPCToIntVec(getMem(vector) + (getMem(vector + 1) << 8), true);
 }
 
 void CPU6502::cmd6502oraIndirectX() {
