@@ -62,16 +62,45 @@ class VIC {
                                   uint8_t rcline);
     void        drawIdleMode(uint8_t bgColor, uint8_t line, uint8_t dx, bool ecm, bool bmm, bool mcm);
     void        drawBlackLine(uint8_t line);
-    void        drawSpriteDataSC(uint8_t bitnr, int16_t xpos, uint8_t ypos, uint8_t* data, uint8_t color);
-    void        drawSpriteDataSCDS(uint8_t bitnr, int16_t xpos, uint8_t ypos, uint8_t* data, uint8_t color);
-    inline void drawSpriteDataMC2Bits(uint8_t idxc, uint16_t& idx, int16_t& xpos, uint8_t bitnr, uint16_t* tftcolor)
-        __attribute__((always_inline));
-    void drawSpriteDataMC(uint8_t bitnr, int16_t xpos, uint8_t ypos, uint8_t* data, uint8_t color10, uint8_t color01,
-                          uint8_t color11);
-    void drawSpriteDataMCDS(uint8_t bitnr, int16_t xpos, uint8_t ypos, uint8_t* data, uint8_t color10, uint8_t color01,
-                            uint8_t color11);
+    void drawSpriteLine(uint8_t bitnr, int16_t xpos, uint8_t ypos, const uint8_t* data, bool multicolour, bool wide,
+                        bool behind, uint8_t color, uint8_t color01, uint8_t color11);
 
-    void    drawSprites(uint8_t line);
+    void    drawSprites(uint8_t dline);
+    void    advanceSprites();
+
+    // Each sprite as the VIC tracks it, one bit per sprite in the masks:
+    // whether it is fetching data (DMA) and showing it, the flip-flop that
+    // decides whether MCBASE moves on in cycle 16, and the data counters.
+    // Writing $d017 part way through a line is what stretches or crunches a
+    // sprite, so its writes are kept with their cycle like the others.
+    // Frodo, src/VIC_SC.cpp; Christian Bauer's VIC article, section 3.8.1.
+    uint8_t spDma = 0, spDisp = 0, spAdv = 0;
+    uint8_t mcbase[8] = {}, mc[8] = {};
+    uint8_t spData[8][3] = {};
+    struct SpriteEvent {
+        uint8_t cycle;
+        uint8_t val;
+    };
+    static const uint8_t MAXSPEVENTS = 16;
+    SpriteEvent spEvents[MAXSPEVENTS];
+    uint8_t     numSpEvents = 0;
+    uint8_t     startd017   = 0;
+
+    // Writes made this line to the registers that place, size and colour a
+    // sprite, with the cycle each takes effect from, and those registers as
+    // they were before the first of them. A sprite is drawn with the values
+    // it had when the beam reached its X, not those left at the end of the
+    // line: a demo moves a sprite on once it has been shown.
+    struct SpriteRegWrite {
+        uint8_t cycle;
+        uint8_t reg;
+        uint8_t val;
+    };
+    static const uint8_t MAXSPREGWRITES = 32;
+    SpriteRegWrite       spRegWrites[MAXSPREGWRITES];
+    uint8_t              numSpRegWrites = 0;
+    uint8_t              startSpRegs[0x2f];
+    static uint8_t       spriteStartCycle(const uint8_t* regs, uint8_t nr);
 
     // The cycle exact path for a line on which the display registers were
     // written while the VIC was fetching. See drawRasterline().
@@ -81,6 +110,17 @@ class VIC {
                            const uint8_t* bg);
     void        fetchMatrixLine();
     bool        verticalBorder = true;
+
+    // The main border flip-flop. The right edge sets it, in cycle 56 for 38
+    // columns or 57 for 40, and the left edge of the next line clears it, in
+    // cycle 18 or 17, unless the vertical border is on. Switching to 38
+    // columns in between the two right edges means neither sets it: the side
+    // border is open. hBorderLeft and hBorderRight are what this line shows of
+    // it inside the 320 pixels. Frodo, src/VIC_SC.cpp, cycles 17, 18, 56, 57.
+    bool hBorderFF    = true;
+    bool hBorderLeft  = false;
+    bool hBorderRight = false;
+    void sideBorder(bool csel17, bool csel18, bool csel56, bool csel57);
 
     // The 40 screen codes and colours fetched on the last bad line, the VIC's
     // own line buffer. A line that is not a bad line draws from it, and so do
@@ -142,7 +182,15 @@ class VIC {
     uint16_t* bordercolors;
 
     VIC();
-    uint8_t spriteDmaSet(uint16_t line) const;
+    // The sprites whose data the VIC fetches at the start of this line (3 to
+    // 7, set up in cycle 58 of the line before) and at its end (0 to 2 now,
+    // 3 to 7 for the next line). The second is a prediction made as the line
+    // starts, from the state the sprites are in then.
+    uint8_t spriteFetchHead() const { return spDma; }
+    uint8_t spriteFetchTail() const;
+    void    recordSpriteYExpand(uint8_t cycle, uint8_t val);
+    // Call before storing val, so the value it replaces can be kept.
+    void    recordSpriteReg(uint8_t cycle, uint8_t reg, uint8_t val);
     void           initVarsAndRegs();
     void           initLCDController();
     void           init(uint8_t* ram, uint8_t* charrom, SID* sid);

@@ -48,6 +48,7 @@ private:
   void    buildBaMask();
   void    setBadLineBa(uint8_t from, bool on);
   void    markBa(int first, int last);
+  uint8_t stalledEnd(uint8_t start, uint8_t length, uint8_t writes) const;
   bool handleIecTrap(uint16_t addr);
   void onAtnChanged();
   C64Emu *c64emu;

@@ -269,7 +269,7 @@ void CPUC64::applyCia2PortA() {
             break;
     }
     adaptVICBaseAddrs(true);
-    vic->recordWrite(numofcycles + writeCycleOffset() + 2, 0x40, vic->vicmem >> 8, 0);
+    vic->recordWrite(stalledEnd(numofcycles, writeCycleOffset() + 1, trailingWrites()) + 1, 0x40, vic->vicmem >> 8, 0);
 
     // The same register drives the serial bus, through inverting buffers. A
     // line is released only by driving its bit with a zero: a one pulls the
@@ -293,8 +293,10 @@ void CPUC64::setMem(uint16_t addr, uint8_t val) {
         if (addr <= 0xd3ff) {
             uint8_t vicidx = (addr - 0xd000) % 0x40;
             // The write lands on cycle pos+1 of the line (VIC numbering), and
-            // the VIC acts on it from the cycle after.
-            uint8_t pos = numofcycles + writeCycleOffset();
+            // the VIC acts on it from the cycle after. The instruction is still
+            // running, so any wait for BA before its write is not in
+            // numofcycles yet.
+            uint8_t pos = stalledEnd(numofcycles, writeCycleOffset() + 1, trailingWrites()) - 1;
             uint8_t eff = pos + 2;
             if (vicidx == 0x11) {
                 bool wasBad = vic->badLineCondition();
@@ -326,6 +328,9 @@ void CPUC64::setMem(uint16_t addr, uint8_t val) {
                 vic->vicreg[vicidx] = val;
                 adaptVICBaseAddrs(false);
                 vic->recordWrite(eff, 0x18, val, 0);
+            } else if (vicidx == 0x17) {
+                vic->vicreg[vicidx] = val;
+                vic->recordSpriteYExpand(eff, val);
             } else if ((vicidx >= 0x21) && (vicidx <= 0x24)) {
                 vic->vicreg[vicidx] = val;
                 vic->recordWrite(eff, vicidx, val, 0);
@@ -344,6 +349,10 @@ void CPUC64::setMem(uint16_t addr, uint8_t val) {
             } else if ((vicidx == 0x1e) || (vicidx == 0x1f)) {
                 vic->vicreg[vicidx] = 0;
             } else {
+                if ((vicidx <= 0x10) || ((vicidx >= 0x1b) && (vicidx <= 0x1d)) ||
+                    ((vicidx >= 0x25) && (vicidx <= 0x2e))) {
+                    vic->recordSpriteReg(eff, vicidx, val);
+                }
                 vic->vicreg[vicidx] = val;
             }
         }
@@ -600,36 +609,37 @@ void CPUC64::executeUntilCycle(uint8_t untilCycles) {
         uint8_t before = numofcycles;
         execute(getMem(pc++));
 
-        // An instruction that reads while BA is low stops on that cycle and
-        // finishes once the VIC lets go; the writes it ends with go ahead
-        // regardless. The rest of it may run into the next fetch, so look again
-        // from where it resumed.
-        uint8_t start  = before;
-        uint8_t length = numofcycles - before;
-        uint8_t writes = trailingWrites();
-        for (uint8_t guard = 0; guard < 4; guard++) {
-            uint8_t readEnd = start + length - ((writes < length) ? writes : length);
-            uint8_t p       = start;
-            while ((p < readEnd) && (p < BA_POSITIONS) && !baLow[p]) {
-                p++;
-            }
-            if ((p >= readEnd) || (p >= BA_POSITIONS)) {
-                break;
-            }
-            uint8_t q = p;
-            while ((q < BA_POSITIONS) && baLow[q]) {
-                q++;
-            }
-            length -= p - start;
-            start = q;
-        }
-        numofcycles = start + length;
+        numofcycles = stalledEnd(before, numofcycles - before, trailingWrites());
 
         if (withDrive) {
             // The drive owes itself whatever the C64 just spent, stall included.
             driveCycleDebt += static_cast<int>(static_cast<uint8_t>(numofcycles - before));
         }
     }
+}
+
+// Where an instruction of `length` cycles that starts at position `start`
+// really ends. One that reads while BA is low stops on that cycle and goes on
+// once the VIC lets go; the `writes` it ends with go ahead regardless. What is
+// left may run into the next fetch, so look again from where it resumed.
+uint8_t CPUC64::stalledEnd(uint8_t start, uint8_t length, uint8_t writes) const {
+    for (uint8_t guard = 0; guard < 4; guard++) {
+        uint8_t readEnd = start + length - ((writes < length) ? writes : length);
+        uint8_t p       = start;
+        while ((p < readEnd) && (p < BA_POSITIONS) && !baLow[p]) {
+            p++;
+        }
+        if ((p >= readEnd) || (p >= BA_POSITIONS)) {
+            break;
+        }
+        uint8_t q = p;
+        while ((q < BA_POSITIONS) && baLow[q]) {
+            q++;
+        }
+        length -= p - start;
+        start = q;
+    }
+    return start + length;
 }
 
 // Where the VIC holds BA low in this line, so the CPU stops on its next read.
@@ -646,12 +656,12 @@ void CPUC64::buildBaMask() {
     memset(baLow, 0, sizeof(baLow));
     setBadLineBa(11, vic->badLineCondition());
 
-    uint8_t now  = vic->screenblank ? 0 : vic->spriteDmaSet(vic->rasterline);
-    uint8_t next = vic->screenblank ? 0 : vic->spriteDmaSet(vic->rasterline + 1);
+    uint8_t now  = vic->spriteFetchHead();
+    uint8_t next = vic->spriteFetchTail();
     for (uint8_t nr = 0; nr < 8; nr++) {
         uint8_t bit = 1 << nr;
         if (nr < 3) {
-            if (now & bit) {
+            if (next & bit) {
                 markBa(55 + 2 * nr, 59 + 2 * nr);
             }
         } else {
