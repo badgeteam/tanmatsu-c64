@@ -112,6 +112,20 @@ void VIC::drawOnly38ColsFrame(uint32_t tmpidx)
     }
 }
 
+// The eight pixels at each end of a 38 column line, given the window's row.
+void VIC::edges38(uint16_t* row)
+{
+    uint16_t framecol = tftColorFromC64ColorArr[vicreg[0x20] & 15];
+    for (uint8_t i = 0; i < 8; i++) {
+        if (hBorderLeft) {
+            row[i] = framecol;
+        }
+        if (hBorderRight) {
+            row[312 + i] = framecol;
+        }
+    }
+}
+
 void VIC::drawStdCharModeInt(uint8_t* screenMap, uint16_t bgcol, uint8_t row, uint8_t dx, uint16_t& xp, uint16_t idxmap,
                              uint32_t& idx)
 {
@@ -992,8 +1006,13 @@ void IRAM_ATTR VIC::drawRasterline()
     // A frame nobody will see only needs the counters, and the fast path
     // keeps those well enough: VC and VCBASE start again at line 0, so a
     // mid-line effect it gets wrong goes no further than this frame.
-    if (lateEvent && !skipDraw) {
-        drawLineByCycles(visible, dline);
+    // The cycle path also draws a line outside the window when the upper
+    // or lower border is open, so a colour split there shows.
+    bool      onScreen  = (line >= FIRST_LINE) && (line < FIRST_LINE + FRAME_H);
+    bool      cyclePath = lateEvent && !skipDraw;
+    uint16_t* winRow    = onScreen ? frame + (line - FIRST_LINE) * ROW + WIN_X : nullptr;
+    if (cyclePath) {
+        drawLineByCycles(onScreen && !verticalBorder, winRow);
     } else {
         bool csel = vicreg[0x16] & 8;
         sideBorder(csel, csel, csel, csel);
@@ -1068,7 +1087,7 @@ void IRAM_ATTR VIC::drawRasterline()
         } else {
             // Past the window but with the upper or lower border opened, the
             // VIC shows its idle picture.
-            if (!inFrame) {
+            if (!inFrame && !cyclePath) {
                 drawIdleRow(row);
             }
             // An opened side border shows the background, and the sprites.
@@ -1094,10 +1113,7 @@ void IRAM_ATTR VIC::drawRasterline()
                     full[WIN_X + 320 + i] = border;
                 }
             }
-            if (inFrame) {
-                drawOnly38ColsFrame(dline * ROW);
-                drawOnly38ColsFrame(dline * ROW + 312);
-            }
+            edges38(row);
         }
     }
     advanceSprites();
@@ -1137,57 +1153,58 @@ void VIC::fetchMatrixLine()
 // Eight pixels of one column, in any of the eight display modes, the way
 // Frodo's draw_graphics() reads them (src/VIC_SC.cpp). The invalid modes draw
 // black but keep their foreground for sprite collisions.
-void VIC::drawColumn(uint16_t* out, bool* coll, uint8_t mode, uint8_t gfx, uint8_t ch, uint8_t col, const uint8_t* bg)
+// One column as colour sources, for drawLineByCycles(): 0 to 3 for the
+// background register $d021 to $d024, resolved later against the register
+// as it was at that pixel, or SRC_COLOUR with a colour of its own.
+void VIC::drawColumn(uint8_t* out, bool* coll, uint8_t mode, uint8_t gfx, uint8_t ch, uint8_t col)
 {
-    const uint16_t* c = tftColorFromC64ColorArr;
-    uint16_t        black = c[0];
-    bool            multi;
-    uint16_t        pal[4];
+    bool    multi;
+    uint8_t pal[4];
     switch (mode) {
         case 0:  // standard text
-            pal[0] = c[bg[0] & 15];
-            pal[1] = c[col & 15];
+            pal[0] = 0;
+            pal[1] = SRC_COLOUR | (col & 15);
             multi  = false;
             break;
         case 1:  // multicolour text
-            multi = col & 8;
-            pal[0] = c[bg[0] & 15];
+            multi  = col & 8;
+            pal[0] = 0;
             if (multi) {
-                pal[1] = c[bg[1] & 15];
-                pal[2] = c[bg[2] & 15];
-                pal[3] = c[col & 7];
+                pal[1] = 1;
+                pal[2] = 2;
+                pal[3] = SRC_COLOUR | (col & 7);
             } else {
-                pal[1] = c[col & 7];
+                pal[1] = SRC_COLOUR | (col & 7);
             }
             break;
         case 2:  // standard bitmap
-            pal[0] = c[ch & 15];
-            pal[1] = c[ch >> 4];
+            pal[0] = SRC_COLOUR | (ch & 15);
+            pal[1] = SRC_COLOUR | (ch >> 4);
             multi  = false;
             break;
         case 3:  // multicolour bitmap
-            pal[0] = c[bg[0] & 15];
-            pal[1] = c[ch >> 4];
-            pal[2] = c[ch & 15];
-            pal[3] = c[col & 15];
+            pal[0] = 0;
+            pal[1] = SRC_COLOUR | (ch >> 4);
+            pal[2] = SRC_COLOUR | (ch & 15);
+            pal[3] = SRC_COLOUR | (col & 15);
             multi  = true;
             break;
         case 4:  // extended background colour text
-            pal[0] = c[bg[ch >> 6] & 15];
-            pal[1] = c[col & 15];
+            pal[0] = ch >> 6;
+            pal[1] = SRC_COLOUR | (col & 15);
             multi  = false;
             break;
         case 5:  // invalid: ECM with multicolour text
             multi  = col & 8;
-            pal[0] = pal[1] = pal[2] = pal[3] = black;
+            pal[0] = pal[1] = pal[2] = pal[3] = SRC_COLOUR;
             break;
         case 6:  // invalid: ECM with bitmap
             multi  = false;
-            pal[0] = pal[1] = black;
+            pal[0] = pal[1] = SRC_COLOUR;
             break;
         default:  // invalid: ECM with multicolour bitmap
             multi  = true;
-            pal[0] = pal[1] = pal[2] = pal[3] = black;
+            pal[0] = pal[1] = pal[2] = pal[3] = SRC_COLOUR;
             break;
     }
     if (multi) {
@@ -1208,7 +1225,7 @@ void VIC::drawColumn(uint16_t* out, bool* coll, uint8_t mode, uint8_t gfx, uint8
 // The slow path: the line replayed a cycle at a time, Frodo's EmulateCycle
 // cut down to what decides the picture. The CPU side has already taken the
 // bus away for the cycles the bad line needed.
-void VIC::drawLineByCycles(bool visible, uint8_t dline)
+void VIC::drawLineByCycles(bool visible, uint16_t* row)
 {
     uint8_t  d011 = startd011;
     uint8_t  d016 = startd016;
@@ -1224,7 +1241,10 @@ void VIC::drawLineByCycles(bool visible, uint8_t dline)
     uint8_t baSince = 0;
     uint8_t ml      = 0;
 
-    uint8_t gfx[40], chr[40], col[40], mode[40], xs[40], bgs[40][4];
+    uint8_t gfx[40], chr[40], col[40], mode[40], xs[40];
+    // The background registers in cycles 17 to 57. Pixels 8g to 8g+7 of the
+    // window take them from bgAt[g + 1], all but the first: see below.
+    uint8_t bgAt[41][4];
     bool    csel[4] = {};  // 40 columns in cycles 17, 18, 56 and 57
 
     for (uint8_t cyc = 1; cyc <= 63; cyc++) {
@@ -1334,10 +1354,9 @@ void VIC::drawLineByCycles(bool visible, uint8_t dline)
             uint8_t k = cyc - 17;
             mode[k]   = ((d011 & 0x60) | (d016 & 0x10)) >> 4;
             xs[k]     = d016 & 7;
-            bgs[k][0] = bg[0];
-            bgs[k][1] = bg[1];
-            bgs[k][2] = bg[2];
-            bgs[k][3] = bg[3];
+        }
+        if ((cyc >= 17) && (cyc <= 57)) {
+            memcpy(bgAt[cyc - 17], bg, sizeof(bg));
         }
         if (cyc == 58) {
             if (rc == 7) {
@@ -1356,21 +1375,37 @@ void VIC::drawLineByCycles(bool visible, uint8_t dline)
         return;
     }
     memset(spritedatacollBuf, false, sizeof(spritedatacollBuf));
-    uint16_t* row = bitmap + dline * ROW;
-    uint16_t  bg0 = tftColorFromC64ColorArr[bgs[0][0] & 15];
-    for (uint16_t i = 0; i < 320; i++) {
-        row[i] = bg0;
-    }
-    uint16_t px[8];
-    bool     cl[8];
+    uint8_t src[320];
+    memset(src, 0, sizeof(src));  // $d021 left of a scrolled first column
+    uint8_t s[8];
+    bool    cl[8];
     for (uint8_t k = 0; k < 40; k++) {
-        drawColumn(px, cl, mode[k], gfx[k], chr[k], col[k], bgs[k]);
+        drawColumn(s, cl, mode[k], gfx[k], chr[k], col[k]);
         uint16_t x = k * 8 + xs[k];
         for (uint8_t i = 0; (i < 8) && (x + i < 320); i++) {
-            row[x + i]            = px[i];
+            src[x + i]            = s[i];
             spritedatacoll[x + i] = cl[i];
         }
     }
-    drawOnly38ColsFrame(dline * ROW);
-    drawOnly38ColsFrame(dline * ROW + 312);
+    // A colour register written in a cycle changes the picture from the
+    // second pixel of that cycle's eight on; the first was settled a cycle
+    // earlier. On the 6569 it keeps the old colour, on the 8565 it shows
+    // light grey if it used the register just written (VICE,
+    // vicii-draw-cycle.c, draw_colors_6569() and draw_colors_8565()).
+    const uint16_t* c = tftColorFromC64ColorArr;
+    for (uint16_t x = 0; x < 320; x++) {
+        uint8_t v = src[x];
+        if (v & SRC_COLOUR) {
+            row[x] = c[v & 15];
+            continue;
+        }
+        uint8_t now    = bgAt[(x >> 3) + 1][v] & 15;
+        uint8_t before = bgAt[x >> 3][v] & 15;
+        if (((x & 7) == 0) && (now != before)) {
+            row[x] = c[newVic ? 0x0f : before];
+        } else {
+            row[x] = c[now];
+        }
+    }
+    edges38(row);
 }

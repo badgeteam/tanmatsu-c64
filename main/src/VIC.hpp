@@ -127,10 +127,11 @@ class VIC {
 
     // The cycle exact path for a line on which the display registers were
     // written while the VIC was fetching. See drawRasterline().
-    void        drawLineByCycles(bool visible, uint8_t dline);
+    void        drawLineByCycles(bool visible, uint16_t* row);
+    void        edges38(uint16_t* row);
     inline uint8_t vicRead(uint16_t bank, uint16_t addr) __attribute__((always_inline));
-    void        drawColumn(uint16_t* out, bool* coll, uint8_t mode, uint8_t gfx, uint8_t ch, uint8_t col,
-                           const uint8_t* bg);
+    static const uint8_t SRC_COLOUR = 0x10;
+    void        drawColumn(uint8_t* out, bool* coll, uint8_t mode, uint8_t gfx, uint8_t ch, uint8_t col);
     void        fetchMatrixLine();
     bool        verticalBorder = true;  // this line, as the left border check saw it
     bool        vBorderFF      = true;  // the flip-flop, carried to the next line
@@ -201,6 +202,10 @@ class VIC {
     uint8_t* chrom;
 
     uint8_t   vicreg[0x40];
+    // The 8565 of a C64C rather than the 6569: a colour register written
+    // mid-line shows a light grey pixel. The machine is a C64C, with an 8580
+    // SID, so this is the default.
+    bool      newVic = true;
     uint8_t   latchd011;
     uint8_t   latchd012;
     uint16_t  vicmem;

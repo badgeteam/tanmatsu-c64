@@ -586,7 +586,7 @@ static void testSpriteYExpansion()
 // colour that changes in cycle 37 starts at column 20.
 static void testMidLineColourSplit()
 {
-    printf("VIC: a background colour written mid-line changes the line from that column on\n");
+    printf("VIC: a background colour written mid-line changes the line from the second pixel of its cycle\n");
     Machine m;
     for (int i = 0; i < 1000; i++) {
         ram[0x0400 + i] = 0x20;  // spaces: every pixel is background
@@ -600,10 +600,18 @@ static void testMidLineColourSplit()
             v.vicreg[0x21] = 0x06;
         }
     });
+    // Recorded for cycle 37, the cycle after the write itself, it lands in
+    // the eight pixels of column 19. The first of them was settled a cycle
+    // before: the 6569 keeps the old colour there, the 8565 shows grey.
     uint16_t before = m.px(1, 0);
-    CHECK(m.px(2, 19 * 8) == before, "column 19 changed colour before the write reached it");
-    CHECK(m.px(2, 20 * 8) != before, "column 20 kept the old colour after the write in cycle 37");
-    CHECK(m.px(2, 39 * 8) == m.px(2, 20 * 8), "the new colour did not reach the end of the line");
+    uint16_t after  = m.px(2, 39 * 8);
+    uint16_t grey   = m.px(1, 0) == m.px(2, 19 * 8) ? 0 : m.px(2, 19 * 8);
+    CHECK(after != before, "the new colour did not reach the end of the line");
+    CHECK(m.px(2, 19 * 8 - 1) == before, "column 18 changed colour before the write reached it");
+    CHECK(m.px(2, 19 * 8 + 1) == after, "the second pixel of column 19 kept the old colour");
+    CHECK(m.vic.newVic ? (m.px(2, 19 * 8) != before && m.px(2, 19 * 8) != after && grey != 0)
+                       : (m.px(2, 19 * 8) == before),
+          "the first pixel of column 19 was neither the old colour on a 6569 nor grey on an 8565");
     CHECK(m.px(3, 20 * 8) == before, "the line after the split did not take the colour written back");
 }
 
