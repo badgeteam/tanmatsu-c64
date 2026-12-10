@@ -17,7 +17,6 @@
 #ifndef CIA_H
 #define CIA_H
 
-#include <atomic>
 #include <cstdint>
 
 // The timers and the interrupt logic are cycle exact, after Frodo's single
@@ -70,21 +69,22 @@ public:
   bool     edge;
   uint32_t riseAt;
 
-  std::atomic<bool> isTODRunning;
-  bool isTODFreezed;
-  std::atomic<bool> isAlarm;
-  std::atomic<uint8_t> latchRunDC08; // TOD running
-  std::atomic<uint8_t> latchRunDC09;
-  std::atomic<uint8_t> latchRunDC0A;
-  std::atomic<uint8_t> latchRunDC0B;
-  std::atomic<uint8_t> latchAlarmDC08; // set alarm
-  std::atomic<uint8_t> latchAlarmDC09;
-  std::atomic<uint8_t> latchAlarmDC0A;
-  std::atomic<uint8_t> latchAlarmDC0B;
+  // The time of day clock, after VICE (src/core/ciacore.c). It counts the
+  // mains, 50 Hz, divided down to tenths of a second; the time itself is in
+  // ciaReg[8..11]. Reading the hours freezes what reads return until the
+  // tenths are read, writing the hours stops the clock until the tenths are
+  // written, and with CRB bit 7 set the writes go to the alarm instead.
+  uint8_t  todAlarm[4];
+  uint8_t  todLatch[4];
+  bool     todLatched;
+  bool     todStopped;
+  uint8_t  todTickCounter;   // the 50/60 Hz ring divider, 0..5
+  uint32_t todNext;          // the cycle of the next mains tick
+  uint32_t todSecondStart;
+  uint8_t  todPowerCount;    // mains ticks so far this second
 
   CIA(bool isCIA1);
   void init(bool isCIA1);
-  void checkAlarm();
 
   // Count every cycle before `now`.
   void runTo(uint32_t now);
@@ -111,5 +111,7 @@ private:
   void emulateTimer(Timer& t, uint8_t& cr, bool input);
   void setQuietUntil();
   void raise();
+  void todPowerTick();
+  void todCheckAlarm();
 };
 #endif // CIA_H

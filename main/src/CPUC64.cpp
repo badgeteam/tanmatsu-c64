@@ -1080,12 +1080,9 @@ void IRAM_ATTR CPUC64::run() {
         executeUntilCycle(63);
 
         // The CIAs count every cycle, the ones the VIC took from the CPU as
-        // well; they are brought up to date when they are looked at. The TOD
-        // alarm is raised from the other core, so it is picked up here.
+        // well; they are brought up to date when they are looked at.
         cia1.runTo(lineStart + 63);
-        cia1.checkAlarm();
         cia2.runTo(lineStart + 63);
-        cia2.checkAlarm();
 
         // The drive's timers run on, whatever the C64 was doing.
         emulateDriveCycles(63);

@@ -244,6 +244,50 @@ static void testCpuPort()
     cpu.setMem(0x0001, 0x37);
 }
 
+// The time of day clock counts the mains, in emulated cycles. It used to be
+// ticked by a timer on the badge's other core, and on the host not at all.
+static void testTimeOfDay()
+{
+    printf("the CIA's time of day clock counts the mains, 50 Hz\n");
+    CIA      c(true);
+    uint32_t now = 1000;
+    c.runTo(now);
+    c.ciaReg[0x0e] = 0x80;  // 50 Hz
+    // 11:59:59.8 PM, hours first (which stops it), tenths last (which starts it).
+    c.setCommonCIAReg(0x0b, 0x91);
+    c.setCommonCIAReg(0x0a, 0x59);
+    c.setCommonCIAReg(0x09, 0x59);
+    c.setCommonCIAReg(0x08, 0x08);
+    // An alarm at 12:00:00.0 AM.
+    c.ciaReg[0x0f] = 0x80;
+    c.setCommonCIAReg(0x0b, 0x12);
+    c.setCommonCIAReg(0x0a, 0x00);
+    c.setCommonCIAReg(0x09, 0x00);
+    c.setCommonCIAReg(0x08, 0x00);
+    c.ciaReg[0x0f] = 0x00;
+
+    // A tenth of a second is five mains ticks; a little over a second later
+    // the clock has gone round midnight. (The fiftieth tick falls exactly a
+    // second on, and runTo() counts the cycles before `now`.)
+    now += 985248 + 100;
+    c.runTo(now);
+    uint8_t h = c.getCommonCIAReg(0x0b);
+    uint8_t m = c.getCommonCIAReg(0x0a);
+    uint8_t s = c.getCommonCIAReg(0x09);
+    uint8_t t = c.getCommonCIAReg(0x08);
+    CHECK((h == 0x12) && (m == 0x00) && (s == 0x00) && (t == 0x08),
+          "a second after 11:59:59.8 PM the clock reads %02x:%02x:%02x.%x, want 12:00:00.8 AM", h, m, s, t);
+    CHECK(c.getCommonCIAReg(0x0d) & 0x04, "the alarm at midnight did not set ICR bit 2");
+
+    // Reading the hours freezes what is read until the tenths are read.
+    c.getCommonCIAReg(0x0b);
+    now += 985248 / 2;
+    c.runTo(now);
+    CHECK(c.getCommonCIAReg(0x08) == 0x08, "the tenths moved while the hours held them");
+    CHECK(c.getCommonCIAReg(0x08) == 0x03, "after the hold the tenths read $%02x, want 3",
+          c.getCommonCIAReg(0x08));
+}
+
 int main()
 {
     printf("the C64's view of the VIC registers\n\n");
@@ -257,6 +301,7 @@ int main()
     testRmwFirstWrite();
     testJamStopsOnlyTheCpu();
     testCpuPort();
+    testTimeOfDay();
 
     printf("\n%d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
