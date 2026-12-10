@@ -322,7 +322,7 @@ Then POST JSON-RPC 2.0 at `/mcp`: `tools/list` enumerates 64 tools, and
 `vice_registers_get`, `vice_cia_get_state`, `vice_memory_read`,
 `vice_disassemble` and `vice_display_screenshot`.
 
-Three traps, each of which cost a run:
+Four traps, each of which cost a run:
 
 - **`sleep` is unavailable in this environment and `read -t 1 < /dev/zero`
   returns instantly**, so a wait loop built from it does not wait at all.
@@ -332,6 +332,14 @@ Three traps, each of which cost a run:
 - A checkpoint pauses the machine, and it stays paused. Poll `vice_ping` for
   `execution` and call `vice_execution_run` again, or nothing moves and every
   reading is of a halted machine.
+- **Polling `vice_memory_read` crashes VICE** sooner or later, with a SIGSEGV
+  in `mcp_tools_dispatch` called from `mcp_trap_handler`. It happens at
+  normal speed and with a pause around each read. To wait for a demo part,
+  poll `vice_display_screenshot` instead, which stays up, and test the image
+  (a colour count with `magick ... histogram:info:` is enough). Read memory
+  once you are there. Pause and run-until stop only at the end of a frame, so
+  for the raster line at which some code runs, patch a stub into RAM that
+  stores `$d012`, and read that.
 
 Only the C64 is exposed: `vice_memory_banks` reports cpu, ram, rom, io and cart,
 with no drive bank, so the 1541's RAM and PC cannot be read this way. Comparisons
