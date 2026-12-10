@@ -41,6 +41,32 @@ static unsigned char* loadRom(const std::string& path, size_t size)
 
 // The sixteen C64 colours as RGB565, matching the board driver's table.
 static uint8_t  ram[65536];
+// Screen RAM at $0400 as text, screen codes mapped to what they show.
+static void printScreen()
+{
+    printf("--- screen memory at $0400 ---\n");
+    for (int row = 0; row < 25; row++) {
+        char line[41];
+        for (int col = 0; col < 40; col++) {
+            uint8_t sc = ram[0x0400 + row * 40 + col];
+            char    ch;
+            if (sc == 0x20) ch = ' ';
+            else if (sc <= 0x1a) ch = (char)('@' + sc);       // @ and A-Z
+            else if (sc >= 0x30 && sc <= 0x39) ch = (char)sc; // digits
+            else if (sc == 0x2e) ch = '.';
+            else if (sc == 0x2c) ch = ',';
+            else if (sc == 0x2f) ch = '/';
+            else if (sc == 0x1b) ch = '[';
+            else if (sc == 0x1d) ch = ']';
+            else if (sc == 0x3a) ch = ':';
+            else ch = (sc == 0) ? ' ' : '.';
+            line[col] = ch;
+        }
+        line[40] = 0;
+        printf("|%s|\n", line);
+    }
+}
+
 // VICE's debug cartridge (-debugcart, src/c64/cart/debugcart.c): a write to
 // $d7ff ends the run, and the value written is the exit code. The VICE test
 // programs report that way, 0 for pass and $ff for fail. It is an I/O device,
@@ -52,6 +78,8 @@ class HostCPU : public CPUC64 {
     void setMem(uint16_t addr, uint8_t val) override
     {
         if (debugCart && (addr == 0xd7ff) && ioVisible()) {
+            // The test programs say what went wrong on the screen.
+            printScreen();
             printf("DBGCART: exit(%d)\n", val);
             fflush(nullptr);
             _exit(val);
@@ -380,27 +408,7 @@ int main(int argc, char** argv)
 
     // The text screen says more than the pixels do: if the machine booted, the
     // banner is sitting in screen RAM at $0400 as screen codes.
-    printf("--- screen memory at $0400 ---\n");
-    for (int row = 0; row < 25; row++) {
-        char line[41];
-        for (int col = 0; col < 40; col++) {
-            uint8_t sc = ram[0x0400 + row * 40 + col];
-            char    ch;
-            if (sc == 0x20) ch = ' ';
-            else if (sc <= 0x1a) ch = (char)('@' + sc);       // @ and A-Z
-            else if (sc >= 0x30 && sc <= 0x39) ch = (char)sc; // digits
-            else if (sc == 0x2e) ch = '.';
-            else if (sc == 0x2c) ch = ',';
-            else if (sc == 0x2f) ch = '/';
-            else if (sc == 0x1b) ch = '[';
-            else if (sc == 0x1d) ch = ']';
-            else if (sc == 0x3a) ch = ':';
-            else ch = (sc == 0) ? ' ' : '.';
-            line[col] = ch;
-        }
-        line[40] = 0;
-        printf("|%s|\n", line);
-    }
+    printScreen();
 
     if (memDump != nullptr) {
         FILE* mf = fopen(memDump, "wb");
