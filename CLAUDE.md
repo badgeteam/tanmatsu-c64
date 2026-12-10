@@ -308,21 +308,22 @@ under Xvfb, with `-default`, and with a monitor breakpoint driving `screenshot`.
 Do not spend time on it again.
 
 What does work is `~/Projects/vice-mcp`, a VICE build with an MCP server compiled
-in. The binary is `vice/build-test-with-mcp/src/x64sc` and it needs a display, so
-Xvfb is still required:
+in. Use v4.0.0 or later, built in `vice/build-main/src/x64sc` (the older
+`build-test-with-mcp` binary has the crash described below). It needs a
+display, so Xvfb is still required:
 
 ```bash
 Xvfb :99 -screen 0 1024x768x24 &
-DISPLAY=:99 x64sc -mcpserver -warp &      # serves http://127.0.0.1:6510/mcp
+DISPLAY=:99 x64sc -mcpserver -warp &      # serves http://127.0.0.1:6520/mcp
 ```
 
-Then POST JSON-RPC 2.0 at `/mcp`: `tools/list` enumerates 64 tools, and
+Then POST JSON-RPC 2.0 at `/mcp`: `tools/list` enumerates 70 tools, and
 `tools/call` runs them. The useful ones here are `vice_autostart`,
 `vice_checkpoint_add` (exec, load or store, so watchpoints too),
 `vice_registers_get`, `vice_cia_get_state`, `vice_memory_read`,
 `vice_disassemble` and `vice_display_screenshot`.
 
-Four traps, each of which cost a run:
+Traps, each of which cost a run:
 
 - **`sleep` is unavailable in this environment and `read -t 1 < /dev/zero`
   returns instantly**, so a wait loop built from it does not wait at all.
@@ -332,16 +333,17 @@ Four traps, each of which cost a run:
 - A checkpoint pauses the machine, and it stays paused. Poll `vice_ping` for
   `execution` and call `vice_execution_run` again, or nothing moves and every
   reading is of a halted machine.
-- **Polling VICE over MCP crashes it** sooner or later, with a SIGSEGV in
-  `mcp_tools_dispatch` called from `mcp_trap_handler`. It is a use-after-free
-  in vice-mcp's trap dispatch, which can hit any tool; the analysis is in
+- **The port moved from 6510 to 6520** in v4.0.0. A script still pointed at
+  6510 gets "connection refused" while VICE runs fine.
+- **Builds before vice-mcp `9753bc58ab` crash under polling**, with a SIGSEGV
+  in `mcp_tools_dispatch` called from `mcp_trap_handler`. That was a
+  use-after-free in the trap dispatch, analysed in
   `~/Projects/vice-mcp/docs/plans/2026-12-10-trap-dispatch-use-after-free.md`.
-  Until that is fixed, poll rarely: `vice_display_screenshot` once a second,
-  testing the image (a colour count with `magick ... histogram:info:` is
-  enough), survived where `vice_memory_read` did not. Read memory once you are
-  there. Pause and run-until stop only at the end of a frame, so
-  for the raster line at which some code runs, patch a stub into RAM that
-  stores `$d012`, and read that.
+  The fixed build took 49,000 back-to-back `vice_memory_read` calls in three
+  minutes while a demo loaded over the true drive, so polling is fine now.
+- Pause and run-until stop only at the end of a frame. For the raster line at
+  which some code runs, patch a stub into RAM that stores `$d012`, and read
+  that.
 
 Only the C64 is exposed: `vice_memory_banks` reports cpu, ram, rom, io and cart,
 with no drive bank, so the 1541's RAM and PC cannot be read this way. Comparisons
