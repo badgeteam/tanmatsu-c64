@@ -230,6 +230,21 @@ Indicators of joystick status and port will be added to the software in the futu
 | Left SHIFT        | FIRE button                      |
 | F5 / Blue diamond | Switch joystick between port 1/2 |
 
+### USB mouse
+
+A USB mouse can stand in for a Commodore 1351 mouse or for a KoalaPad. Set
+'USB mouse' in the main menu to '1351 mouse' for GEOS and other mouse
+programs, or to 'KoalaPad' for KoalaPaint, and set 'Mouse port' to the port
+the program expects (usually 1). It is off by default.
+
+| Device   | Left button        | Right button        |
+| -------- | ------------------ | ------------------- |
+| 1351     | Fire               | Up                  |
+| KoalaPad | Left (pad button)  | Right (pad button)  |
+
+USB hubs are enabled, so a mouse and a USB disk should work together through
+one; that has not been tried yet.
+
 ## Perquisites
 
 ### Install the build dependencies
