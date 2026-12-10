@@ -194,7 +194,8 @@ static void testInterruptEntry()
 
     CHECK(cpu.currentPc() == 0x9000, "did not jump to the vector, pc is $%04x", cpu.currentPc());
     CHECK(cpu.getI(), "the interrupt disable flag was not set on entry");
-    CHECK(!cpu.getD(), "decimal mode was not cleared on entry");
+    // The NMOS 6502 leaves decimal mode alone; only the 65C02 clears it.
+    CHECK(cpu.getD(), "decimal mode was cleared on entry, which only a 65C02 does");
 
     // The return address and status sit on the stack, high byte first.
     CHECK(cpu.getSp() == 0xfc, "three bytes should have been pushed, sp is $%02x", cpu.getSp());

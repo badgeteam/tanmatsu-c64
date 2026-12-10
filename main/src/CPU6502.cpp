@@ -2100,8 +2100,8 @@ void CPU6502::setPCToIntVec(uint16_t intvect, bool intfrombrk) {
     // push state to 6502 stack
     bflag = intfrombrk;
     php();
-    // clear d-flag
-    dflag = false;
+    // The decimal flag stays as it was: the NMOS 6502 does not clear it on an
+    // interrupt, only the CMOS 65C02 does. Lorenz's brkn checks it.
     // set interrupt disable flag
     iflag = true;
     // set pc
