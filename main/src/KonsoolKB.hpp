@@ -61,5 +61,7 @@ class KonsoolKB {
     uint8_t getdc01(uint8_t dc00, bool xchgports);
     uint8_t getKBJoyValue();
     uint8_t getGamepadJoyValue();
+    // Motion and buttons of a USB mouse since the last call; false with none attached
+    bool    takeMouse(int* dx, int* dy, uint8_t* buttons);
     void    setKbcodes(uint8_t colmask, uint8_t rowmask);
 };

@@ -28,6 +28,12 @@ class HostKeyboard {
     }
     uint8_t getKBJoyValue() { return 0xff; }
     uint8_t getGamepadJoyValue() { return 0xff; }
+    bool    takeMouse(int* dx, int* dy, uint8_t* buttons)
+    {
+        *dx = *dy = 0;
+        *buttons = 0;
+        return false;
+    }
     void    setKbcodes(uint8_t, uint8_t) {}
 };
 

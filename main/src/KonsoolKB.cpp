@@ -20,6 +20,7 @@ extern "C" {
 #include "bsp/audio.h"
 #include "bsp/input.h"
 #include "hid_gamepad_c64.h"
+#include "hid_mouse.h"
 }
 #include <cstdint>
 #include <cstring>
@@ -272,6 +273,11 @@ uint8_t KonsoolKB::getKBJoyValue()
 uint8_t KonsoolKB::getGamepadJoyValue()
 {
     return hid_gamepad_get_c64_joy();
+}
+
+bool KonsoolKB::takeMouse(int* dx, int* dy, uint8_t* buttons)
+{
+    return hid_mouse_take(dx, dy, buttons);
 }
 
 void KonsoolKB::setKbcodes(uint8_t colmask, uint8_t rowmask)
