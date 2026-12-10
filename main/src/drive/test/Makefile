@@ -3,7 +3,7 @@
 #     make -C main/src/drive/test run
 
 CXX      ?= g++
-CXXFLAGS ?= -std=gnu++17 -Wall -Wextra -O1 -g -fsanitize=address,undefined
+CXXFLAGS ?= -std=gnu++26 -Wall -Wextra -O1 -g -fsanitize=address,undefined
 
 SRCS = dos_test.cpp ../CbmDos.cpp ../D64Disk.cpp
 

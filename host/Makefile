@@ -6,7 +6,7 @@
 
 SRC  := ../main/src
 CXX  ?= g++
-CXXFLAGS ?= -std=gnu++17 -O2 -g -MMD -MP -DHOST_BUILD -I shim -I $(SRC) -I $(SRC)/drive
+CXXFLAGS ?= -std=gnu++26 -O2 -g -MMD -MP -DHOST_BUILD -I shim -I $(SRC) -I $(SRC)/drive
 LDFLAGS  ?= -pthread
 
 OBJS := c64host.o CPUC64.o C64Mouse.o VIC.o CIA.o CPU6502.o Joystick.o \

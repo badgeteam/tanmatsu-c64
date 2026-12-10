@@ -8,10 +8,17 @@ on:
 jobs:
   host-tests:
     name: Host tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    # The code is built as gnu++26, which GCC accepts from version 14. The
+    # runner's default g++ is 13; its image has g++-14 next to it.
+    env:
+      CXX: g++-14
 
     steps:
       - uses: actions/checkout@v4
+
+      - name: Compiler
+        run: $CXX --version
 
       # The image readers and the drive emulation depend on nothing but POSIX
       # file calls, so they build with a plain compiler. No ESP-IDF, no
