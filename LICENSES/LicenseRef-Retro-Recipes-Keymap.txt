@@ -1,0 +1,7 @@
+The file "VICE-GTK3-Keymap v0.91 beta.vkm" is the VICE PETSCIIBOARD mapping
+file (GTK) by Perifractic's Retro Recipes, http://youtube.com/@RetroRecipes,
+revised 14 March 2023.
+
+It was published for VICE users without a stated licence. It is included here
+unchanged, as the input from which tools/gen_kbmatrix.py generates
+main/src/kbmatrix.hpp. No licence is granted for it by this project.
