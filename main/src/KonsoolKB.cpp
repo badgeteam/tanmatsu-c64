@@ -114,6 +114,12 @@ void KonsoolKB::handleKeyPress()
                         menuController->handleInput(MENU_OVERLAY_INPUT_TYPE_NONE);
                     }
                 }
+                // Fn+F1 loads and starts the first program on the disk in
+                // drive 8. F1 alone stays the C64's F1.
+                if ((key_code == BSP_INPUT_SCANCODE_F1) && fn_pressed && !menuController->getVisible()) {
+                    keys_pressed[BSP_INPUT_SCANCODE_F1] = false;
+                    c64emu->cpu.typeText("LOAD\"*\",8,1\rRUN\r");
+                }
                 if (key_code == BSP_INPUT_SCANCODE_TAB) {
                     c64emu->cpu.restorenmi = true;
                 }

@@ -429,28 +429,34 @@ void VIC::drawIdleMode(uint8_t bgColor, uint8_t line, uint8_t dx, bool ecm, bool
 void VIC::drawSpriteLine(uint8_t bitnr, int16_t xpos, uint16_t* row, const uint8_t* data, bool multicolour,
                          bool wide, bool behind, uint8_t color, uint8_t color01, uint8_t color11)
 {
-    uint32_t  bits      = (data[0] << 16) | (data[1] << 8) | data[2];
-    uint16_t  colors[4] = {0, tftColorFromC64ColorArr[color01], tftColorFromC64ColorArr[color],
-                           tftColorFromC64ColorArr[color11]};
-    int16_t   width     = wide ? 48 : 24;
-    for (int16_t p = 0; p < width; p++) {
-        int16_t x = xpos + p;
-        if (x < -WIN_X) {
-            continue;
+    uint32_t bits = (data[0] << 16) | (data[1] << 8) | data[2];
+    if (bits == 0) {
+        return;
+    }
+    // The colour of each of the 24 sprite pixels, 0 for transparent.
+    uint8_t px[24];
+    if (multicolour) {
+        for (uint8_t i = 0; i < 24; i += 2) {
+            uint8_t pair = (bits >> (22 - i)) & 3;
+            px[i]        = pair;
+            px[i + 1]    = pair;
         }
-        if (x >= 320 + WIN_X) {
-            break;
+    } else {
+        for (uint8_t i = 0; i < 24; i++) {
+            px[i] = ((bits >> (23 - i)) & 1) ? 2 : 0;
         }
-        uint8_t sp = wide ? (p >> 1) : p;  // sprite pixel, 0 to 23
-        uint8_t c;
-        if (multicolour) {
-            c = (bits >> (22 - (sp & 0xfe))) & 3;
-        } else {
-            c = ((bits >> (23 - sp)) & 1) ? 2 : 0;
-        }
+    }
+    uint16_t colors[4] = {0, tftColorFromC64ColorArr[color01], tftColorFromC64ColorArr[color],
+                          tftColorFromC64ColorArr[color11]};
+    int16_t  width     = wide ? 48 : 24;
+    int16_t  first     = (xpos < -WIN_X) ? (-WIN_X - xpos) : 0;
+    int16_t  last      = (xpos + width > 320 + WIN_X) ? (320 + WIN_X - xpos) : width;
+    for (int16_t p = first; p < last; p++) {
+        uint8_t c = px[wide ? (p >> 1) : p];
         if (c == 0) {
             continue;
         }
+        int16_t x = xpos + p;
         if (spritedatacoll[x]) {
             vicreg[0x1f] |= bitnr;  // sprite - data collision
         }
@@ -869,10 +875,13 @@ void IRAM_ATTR VIC::drawRasterline()
     }
     // The framebuffer holds raster lines $33..$fa, the 25 row window.
     bool    inFrame = (line >= 0x33) && (line <= 0xfa);
-    bool    visible = inFrame && !verticalBorder;
+    bool    visible = inFrame && !verticalBorder && !skipDraw;
     uint8_t dline   = line - 0x33;
 
-    if (lateEvent) {
+    // A frame nobody will see only needs the counters, and the fast path
+    // keeps those well enough: VC and VCBASE start again at line 0, so a
+    // mid-line effect it gets wrong goes no further than this frame.
+    if (lateEvent && !skipDraw) {
         drawLineByCycles(visible, dline);
     } else {
         bool csel = vicreg[0x16] & 8;
@@ -938,7 +947,7 @@ void IRAM_ATTR VIC::drawRasterline()
         }
     }
 
-    if ((line >= FIRST_LINE) && (line < FIRST_LINE + FRAME_H)) {
+    if ((line >= FIRST_LINE) && (line < FIRST_LINE + FRAME_H) && !skipDraw) {
         uint16_t* full   = frame + (line - FIRST_LINE) * ROW;
         uint16_t* row    = full + WIN_X;
         uint16_t  border = tftColorFromC64ColorArr[vicreg[0x20] & 15];

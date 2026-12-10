@@ -870,12 +870,53 @@ void IRAM_ATTR CPUC64::run() {
 
         // throttle CPU at end of frame, and wait for the frame to be displayed
         if (vic->rasterline == 311) {
+#ifndef HOST_BUILD
+            // A frame that is already due before this one is finished means
+            // the emulation is behind. Drawing is the dearest part of it, so
+            // leave the next frame undrawn, though never more than three in a
+            // row. The host build keeps every frame, for screenshots that
+            // repeat.
+            bool behind = uxSemaphoreGetCount(frameRateMutex) > 0;
+            if (behind && (vic->skipRun < 3)) {
+                vic->skipDraw = true;
+                vic->skipRun++;
+            } else {
+                vic->skipDraw = false;
+                vic->skipRun  = 0;
+            }
+#endif
             xSemaphoreTake(frameRateMutex, 1000);
             // the menu can change the ports at any time, so pick the change up here
             // instead of hitting the data store on every single CIA 1 read
             updateJoystickPorts();
+            feedKeyboard();
         }
     }
+}
+
+// Types into the kernal's keyboard buffer rather than the matrix: the buffer
+// is what the matrix feeds anyway, and it needs no scancode table. $c6 is how
+// many characters are waiting and $0277 the buffer, ten long; the rest waits
+// until the kernal has taken those.
+void CPUC64::feedKeyboard() {
+    const char* text = typeAhead;
+    if (text == nullptr) {
+        return;
+    }
+    if (*text == 0) {
+        typeAhead = nullptr;
+        return;
+    }
+    if (ram[0x00c6] != 0) {
+        return;
+    }
+    uint8_t n = 0;
+    while ((n < 8) && (text[n] != 0)) {
+        ram[0x0277 + n] = static_cast<uint8_t>(text[n]);
+        n++;
+    }
+    ram[0x00c6] = n;
+    typeAhead   = text + n;
 }
 
 void CPUC64::initMemAndRegs() {

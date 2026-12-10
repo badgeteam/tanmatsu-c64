@@ -199,10 +199,16 @@ extern "C" void wait_for_esc(void) {
 
 static volatile uint32_t frameTicks = 0;
 
+// Given once per C64 frame, for the display loop. The panel's tearing
+// effect signal is no use for pacing: the BSP's semaphore for it comes 30
+// times a second, which held the picture to 30 of the C64's 50 frames.
+static SemaphoreHandle_t drawSemaphore = NULL;
+
 static void on_frame_timer(void* arg)
 {
     frameTicks = frameTicks + 1;
     xSemaphoreGive(static_cast<SemaphoreHandle_t>(arg));
+    xSemaphoreGive(drawSemaphore);
 }
 
 extern "C" void app_main(void)
@@ -226,7 +232,7 @@ extern "C" void app_main(void)
         .display =
             {
                 .requested_color_format = BSP_DISPLAY_COLOR_FORMAT_16_565RGB,
-                .num_fbs                = 1,
+                .num_fbs                = 2,  // the PPA draws into one while the other is on screen
             },
     };
     esp_err_t bsp_init_result = bsp_device_initialize(&bsp_configuration);
@@ -392,6 +398,7 @@ extern "C" void app_main(void)
         .name                  = "c64frame",
         .skip_unhandled_events = true,
     };
+    drawSemaphore                  = xSemaphoreCreateBinary();
     esp_timer_handle_t frame_timer = NULL;
     ESP_ERROR_CHECK(esp_timer_create(&frame_timer_args, &frame_timer));
     ESP_ERROR_CHECK(esp_timer_start_periodic(frame_timer, PAL_FRAME_US));
@@ -399,8 +406,8 @@ extern "C" void app_main(void)
 
     // Main loop outputs C64 screen contents to the display
     while (true) {
-        // Wait for display refresh signal
-        xSemaphoreTake(semaphore, 100 / portTICK_PERIOD_MS);
+        // Wait for the C64 to finish a frame
+        xSemaphoreTake(drawSemaphore, 100 / portTICK_PERIOD_MS);
         handle_hid_events();
         // Draw at the display's pace, but only when the C64 has moved on. How
         // fast the emulation runs is the frame timer's business, not this loop's.

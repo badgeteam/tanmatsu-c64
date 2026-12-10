@@ -171,6 +171,13 @@ public:
   void exeSubroutine(uint16_t addr, uint8_t rega, uint8_t regx, uint8_t regy);
   void setKeycodes(uint8_t keycode1, uint8_t keycode2);
   void updateJoystickPorts();
+
+  // Text for the kernal to find in its keyboard buffer, as if typed: PETSCII,
+  // so capitals and \r for RETURN. Set from the keyboard task, taken a few
+  // characters a frame by feedKeyboard() on the emulation's.
+  const char* volatile typeAhead = nullptr;
+  void typeText(const char* text) { typeAhead = text; }
+  void feedKeyboard();
 };
 
 #endif // CPUC64_H

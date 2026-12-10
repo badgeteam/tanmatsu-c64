@@ -178,6 +178,10 @@ class VIC {
 
     // profiling info
     uint8_t cntRefreshs;
+    // Set for a frame the emulation has no time to draw: the VIC still
+    // fetches and counts as ever, but no pixel is written.
+    bool    skipDraw = false;
+    uint8_t skipRun  = 0;  // frames skipped in a row
 
     uint8_t* colormap;
     uint8_t* charset;

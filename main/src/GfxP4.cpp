@@ -24,6 +24,7 @@
 extern "C" {
 #include <stddef.h>
 #include "bsp/display.h"
+#include "esp_lcd_mipi_dsi.h"
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_types.h"
 #include "freertos/idf_additions.h"
@@ -75,10 +76,25 @@ void GfxP4::init()
     border_width  = (display_v_res - vic_h_width) / 2;
     border_height = (display_h_res - vic_v_height) / 2;
 
-    // allocate raw framebuffer memory
-    // raw_fb = (uint16_t*)calloc(display_h_res * display_v_res, sizeof(uint16_t));
-    raw_fb = (uint16_t*)heap_caps_calloc(display_v_res * display_v_res, sizeof(uint16_t),
-                                         MALLOC_CAP_DMA | MALLOC_CAP_SPIRAM);
+    // Draw straight into the panel's own framebuffers when there are two,
+    // which saves copying 768K into one of them every frame: that copy is
+    // what held the display to every other 60 Hz refresh. Not
+    // bsp_display_get_framebuffer_n(), which passes its index as the number
+    // of buffers (badge-bsp 2.0.3).
+    void* fb0 = NULL;
+    void* fb1 = NULL;
+    if ((esp_lcd_dpi_panel_get_frame_buffer(display_lcd_panel, 2, &fb0, &fb1) == ESP_OK) && (fb1 != NULL) &&
+        (fb1 != fb0)) {
+        panel_fbs[0] = (uint16_t*)fb0;
+        panel_fbs[1] = (uint16_t*)fb1;
+        back_fb      = 1;
+        raw_fb       = panel_fbs[back_fb];
+        ESP_LOGI(TAG, "Drawing into the panel's two framebuffers");
+    } else {
+        raw_fb = (uint16_t*)heap_caps_calloc(display_h_res * display_v_res, sizeof(uint16_t),
+                                             MALLOC_CAP_DMA | MALLOC_CAP_SPIRAM);
+        ESP_LOGW(TAG, "No second panel framebuffer, so every frame is copied");
+    }
 
     ESP_LOGI(TAG, "Register PPA client for SRM operation");
     ppa_srm_config = {
@@ -194,6 +210,7 @@ void IRAM_ATTR GfxP4::drawFrame(uint16_t* frameColors)
 void GfxP4::drawMenuOverlay()
 {
     active_config.in.buffer                 = (uint16_t*)fb.buf_16bpp;
+    active_config.out.buffer                = raw_fb;
     GfxP4::active_config.in.pic_w           = 800;
     GfxP4::active_config.in.pic_h           = 480;
     GfxP4::active_config.in.block_w         = 800;
@@ -244,6 +261,11 @@ void GfxP4::drawBitmap(uint16_t* bitmap)
 
     // Send the frame to the display over MIPI DSI.
     ESP_ERROR_CHECK(esp_lcd_panel_draw_bitmap(display_lcd_panel, 0, 0, display_h_res, display_v_res, raw_fb));
+    if (panel_fbs[0] != nullptr) {
+        back_fb                = back_fb ^ 1;
+        raw_fb                 = panel_fbs[back_fb];
+        fill_config.out.buffer = raw_fb;
+    }
 }
 
 void GfxP4::enableMenuOverlay(bool enable)

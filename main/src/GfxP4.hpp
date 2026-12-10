@@ -58,7 +58,11 @@ class GfxP4 : public DisplayDriver {
     pax_buf_t c64_buf;
 
     pax_buf_t                  fb;
-    uint16_t*                  raw_fb;
+    uint16_t*                  raw_fb;  // where the next frame is drawn
+    // The panel's two framebuffers, when it has them: the PPA draws into one
+    // while the other is on screen, and draw_bitmap() then only switches.
+    uint16_t*                  panel_fbs[2] = {nullptr, nullptr};
+    uint8_t                    back_fb      = 0;
     esp_lcd_panel_handle_t     display_lcd_panel;
     esp_lcd_panel_io_handle_t  display_lcd_panel_io;
     bsp_display_color_format_t display_color_format;
