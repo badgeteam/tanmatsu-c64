@@ -792,10 +792,14 @@ void CPUC64::executeUntilCycle(uint8_t untilCycles) {
         // early and a timed loader takes the wrong bits.
         instrStart     = numofcycles;
         uint8_t length = baseCycles(opcode);
+        uint8_t stall  = 0;
         stallCount     = 0;
-        recordStalls   = true;
-        uint8_t stall  = instrEnd(numofcycles, opcode, length) - numofcycles - length;
-        recordStalls   = false;
+        stallNoCount   = false;
+        if (baAny) {
+            recordStalls = true;
+            stall        = instrEnd(numofcycles, opcode, length) - numofcycles - length;
+            recordStalls = false;
+        }
         if (stall != 0) {
             numofcycles += stall;
             if (withDrive) {
@@ -811,7 +815,7 @@ void CPUC64::executeUntilCycle(uint8_t untilCycles) {
         execute(opcode);
         stallTaken = false;
         uint8_t spent = numofcycles - before;
-        if (spent != length) {
+        if ((spent != length) && baAny) {
             // A page crossing or a taken branch adds cycles, which can run
             // into a fetch too, whether or not the first ones were held.
             stallCount   = 0;
@@ -822,27 +826,32 @@ void CPUC64::executeUntilCycle(uint8_t untilCycles) {
         // A taken branch that stays in its page does not look at the
         // interrupt lines in its third cycle, so one that came only then
         // waits for the end of the next instruction.
-        branchHold = ((opcode & 0x1f) == 0x10) && (spent == 3);
+        branchHold = (spent == 3) && ((opcode & 0x1f) == 0x10);
         // CLI, SEI and PLP change the I flag in their last cycle, after the
         // lines were polled, so whether an interrupt comes right after them
         // goes by the flag as it was before.
-        iPolled = ((opcode == 0x58) || (opcode == 0x78) || (opcode == 0x28)) ? iBefore : iflag;
-        iHeld   = true;
-        // A stall after the opcode fetch of CLI or SEI is a case of its own
-        // (VICE, maincpu_steal_cycles()). The held cycle is repeated, and by
-        // then CLI has cleared I, so the IRQ is not held back after it; in
-        // SEI the stall does not count towards the delay. irqdma's test 6b
-        // and 7b, measured on a real C64, agree with both.
-        uint32_t fetched = lineStart + instrStart + 1;
-        bool     inside  = false;
-        for (uint8_t i = 0; i < stallCount; i++) {
-            inside = inside || (static_cast<int32_t>(stallFrom[i] - fetched) >= 0);
+        // (takeInterrupt() goes by iflag unless iHeld says otherwise. The
+        // first test is cheap and lets most opcodes past.)
+        if (((opcode & 0x0f) == 0x08) && ((opcode == 0x58) || (opcode == 0x78) || (opcode == 0x28))) {
+            iPolled = iBefore;
+            iHeld   = true;
+            // A stall after the opcode fetch of CLI or SEI is a case of its
+            // own (VICE, maincpu_steal_cycles()). The held cycle is repeated,
+            // and by then CLI has cleared I, so the IRQ is not held back
+            // after it; in SEI the stall does not count towards the delay.
+            // irqdma's test 6b and 7b, measured on a real C64, agree with
+            // both.
+            uint32_t fetched = lineStart + instrStart + 1;
+            bool     inside  = false;
+            for (uint8_t i = 0; i < stallCount; i++) {
+                inside = inside || (static_cast<int32_t>(stallFrom[i] - fetched) >= 0);
+            }
+            if ((opcode == 0x58) && inside) {
+                iPolled = iflag;
+            }
+            stallNoCount     = (opcode == 0x78) && inside;
+            stallNoCountFrom = fetched;
         }
-        if ((opcode == 0x58) && inside) {
-            iPolled = iflag;
-        }
-        stallNoCount = (opcode == 0x78) && inside;
-        stallNoCountFrom = fetched;
         // BRK is an interrupt sequence too, and does not poll at its end.
         entered = (opcode == 0x00);
 
@@ -895,21 +904,6 @@ bool CPUC64::dmaOnLastRead() const {
         p++;
     }
     return false;
-}
-
-// Where an instruction starting at `start` ends once the VIC has had its
-// cycles. JSR and BRK read again after their pushes, so their reads and writes
-// are taken in two parts, as interruptSequence() does for an interrupt.
-uint8_t CPUC64::instrEnd(uint8_t start, uint8_t opcode, uint8_t length) const {
-    if (opcode == 0x20) {
-        // JSR: three reads, two pushes, then the high byte of the target.
-        return stalledEnd(stalledEnd(start, 5, 2), 1, 0);
-    }
-    if (opcode == 0x00) {
-        // BRK: two reads, three pushes, the two reads of the vector.
-        return stalledEnd(stalledEnd(start, 5, 3), 2, 0);
-    }
-    return stalledEnd(start, length, trailingWritesOf(opcode));
 }
 
 uint8_t CPUC64::stalledEnd(uint8_t start, uint8_t length, uint8_t writes) const {

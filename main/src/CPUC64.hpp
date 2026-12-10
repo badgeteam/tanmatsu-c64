@@ -60,7 +60,20 @@ private:
   void    setBadLineBa(uint8_t from, bool on);
   void    markBa(int first, int last);
   uint8_t stalledEnd(uint8_t start, uint8_t length, uint8_t writes) const;
-  uint8_t instrEnd(uint8_t start, uint8_t opcode, uint8_t length) const;
+// Where an instruction starting at `start` ends once the VIC has had its
+  // cycles. JSR and BRK read again after their pushes, so their reads and writes
+  // are taken in two parts, as interruptSequence() does for an interrupt.
+  inline uint8_t instrEnd(uint8_t start, uint8_t opcode, uint8_t length) const {
+      if (opcode == 0x20) {
+          // JSR: three reads, two pushes, then the high byte of the target.
+          return stalledEnd(stalledEnd(start, 5, 2), 1, 0);
+      }
+      if (opcode == 0x00) {
+          // BRK: two reads, three pushes, the two reads of the vector.
+          return stalledEnd(stalledEnd(start, 5, 3), 2, 0);
+      }
+      return stalledEnd(start, length, trailingWritesOf(opcode));
+  }
   // Where the last instruction or interrupt sequence was held by BA, as
   // clock cycles, for cyclesSeen(). stalledEnd() fills it in while
   // recordStalls is set.
