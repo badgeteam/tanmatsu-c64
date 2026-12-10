@@ -60,6 +60,19 @@ private:
   void    setBadLineBa(uint8_t from, bool on);
   void    markBa(int first, int last);
   uint8_t stalledEnd(uint8_t start, uint8_t length, uint8_t writes) const;
+  uint8_t instrEnd(uint8_t start, uint8_t opcode, uint8_t length) const;
+  // Where the last instruction or interrupt sequence was held by BA, as
+  // clock cycles, for cyclesSeen(). stalledEnd() fills it in while
+  // recordStalls is set.
+  static const uint8_t MAX_STALLS = 8;
+  mutable bool     recordStalls = false;
+  mutable uint8_t  stallCount   = 0;
+  mutable uint32_t stallFrom[MAX_STALLS] = {};
+  mutable uint32_t stallTo[MAX_STALLS]   = {};
+  // SEI's own stalls, from stallNoCountFrom on, add nothing to the delay.
+  bool     stallNoCount     = false;
+  uint32_t stallNoCountFrom = 0;
+  uint32_t cyclesSeen(uint32_t rise, uint32_t now) const;
   bool    dmaOnLastRead() const override;
   bool    nmiHijacks() override;
   // numofcycles when the instruction now running began, before any wait for BA.

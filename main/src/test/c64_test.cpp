@@ -430,6 +430,77 @@ static void testInterruptWaitsForNextBadLine()
     }
 }
 
+// Line $4b made a bad line by the program's own STA $d011, in time for
+// cycle 12, so BA is low from position 11 to 53.
+static uint32_t startOnBadLine(const uint8_t* prog, size_t len, uint8_t start)
+{
+    uint32_t base = startInterruptProg(prog, len);
+    vic.rasterline      = 0x4b;
+    vic.badlinesenabled = true;
+    cpu.numofcycles     = start;
+    return base;
+}
+
+static void stepInstructions(int count)
+{
+    for (int i = 0; i < count; i++) {
+        cpu.executeUntilCycle(cpu.numofcycles + 1);
+    }
+}
+
+static void testJsrPushesThroughBa()
+{
+    printf("JSR pushes while BA is low and waits only for its last read\n");
+    // LDA #$1b / STA $d011 / NOP / JSR $2000. JSR reads in 8 to 10, pushes in
+    // 11 and 12 although BA is low, and its last read waits until 54.
+    const uint8_t prog[] = {0xa9, 0x1b, 0x8d, 0x11, 0xd0, 0xea, 0x20, 0x00, 0x20};
+    startOnBadLine(prog, sizeof(prog), 0);
+    stepInstructions(4);
+    vic.badlinesenabled = false;
+    CHECK(cpu.getPC() == 0x2000, "JSR did not arrive, the PC is $%04x", cpu.getPC());
+    CHECK(cpu.numofcycles == 55, "JSR ended at %d, want 55", cpu.numofcycles);
+}
+
+static void testStallCountsOnce()
+{
+    printf("a stall counts as one cycle of an interrupt's delay\n");
+    // CLI / LDA #$1b / STA $d011 / BNE +0 / NOP / NOP / JAM, from position 1.
+    // The branch's third cycle, at 11, waits until 54. An IRQ from 30 has
+    // then had one cycle and the stall, two, and a branch that stayed in its
+    // page wants three: it waits for the NOP.
+    const uint8_t prog[] = {0x58, 0xa9, 0x1b, 0x8d, 0x11, 0xd0, 0xd0, 0x00, 0xea, 0xea, 0x02};
+    // Without an interrupt: the branch's third cycle, the one a taken branch
+    // adds, waits for the bad line too.
+    startOnBadLine(prog, sizeof(prog), 1);
+    stepInstructions(4);
+    CHECK(cpu.numofcycles == 55, "the taken branch ended at %d, want 55", cpu.numofcycles);
+    uint32_t base = startOnBadLine(prog, sizeof(prog), 1);
+    raiseIrq(cpu.cia1, base + 30);
+    cpu.executeUntilCycle(100);
+    dropIrq(cpu.cia1);
+    vic.badlinesenabled = false;
+    CHECK(ram[0x10] != 0, "the IRQ was not taken");
+    CHECK(pushedPC(ram[0x10]) == PROG + 9, "the IRQ came back to $%04x, want $%04x after the NOP",
+          pushedPC(ram[0x10]), PROG + 9);
+}
+
+static void testStalledCliLetsIrqIn()
+{
+    printf("a CLI held by BA after its fetch lets an IRQ in at once\n");
+    // SEI / LDA #$1b / STA $d011 / NOP / CLI / NOP / NOP / JAM. CLI is fetched
+    // at 10, its second cycle waits until 54, and when it is repeated I is
+    // already clear: the IRQ from 40 comes right after it.
+    const uint8_t prog[] = {0x78, 0xa9, 0x1b, 0x8d, 0x11, 0xd0, 0xea, 0x58, 0xea, 0xea, 0x02};
+    uint32_t base = startOnBadLine(prog, sizeof(prog), 0);
+    raiseIrq(cpu.cia1, base + 40);
+    cpu.executeUntilCycle(100);
+    dropIrq(cpu.cia1);
+    vic.badlinesenabled = false;
+    CHECK(ram[0x10] != 0, "the IRQ was not taken");
+    CHECK(pushedPC(ram[0x10]) == PROG + 8, "the IRQ came back to $%04x, want $%04x right after CLI",
+          pushedPC(ram[0x10]), PROG + 8);
+}
+
 int main()
 {
     printf("the C64's view of the VIC registers\n\n");
@@ -448,6 +519,9 @@ int main()
     testSeiAfterPoll();
     testNmiTakesOverBrk();
     testInterruptWaitsForNextBadLine();
+    testJsrPushesThroughBa();
+    testStallCountsOnce();
+    testStalledCliLetsIrqIn();
 
     printf("\n%d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
