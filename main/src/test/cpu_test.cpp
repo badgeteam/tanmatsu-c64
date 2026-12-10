@@ -153,6 +153,10 @@ class TestCpu : public CPU6502 {
     {
         return zflag;
     }
+    bool getV() const
+    {
+        return vflag;
+    }
     bool getN() const
     {
         return nflag;
@@ -272,6 +276,128 @@ static void testStackWraps()
 // Klaus Dormann's suite only walks the documented opcodes. Loaders reach for
 // the undocumented ones constantly, and SBX in particular is how a loader
 // counts a block down: it subtracts without a carry to worry about.
+// The unstable stores and their neighbours, checked against VICE
+// (src/6510core.c and 6510dtvcore.c), which Lorenz's suite agrees with.
+static void testUnstableOpcodes()
+{
+    printf("6502: SHA, SHX, SHY, TAS, LXA, ANE and decimal ARR\n");
+
+    // SHA $10f0,Y with Y=$05: no carry, stores A & X & ($10 + 1) at $10f5.
+    {
+        TestCpu cpu;
+        cpu.begin(0x4000);
+        cpu.setA(0xff);
+        cpu.setX(0x37);
+        cpu.setY(0x05);
+        cpu.mem[0x4000] = 0x9f;
+        cpu.mem[0x4001] = 0xf0;
+        cpu.mem[0x4002] = 0x10;
+        cpu.stepOne();
+        CHECK(cpu.mem[0x10f5] == 0x11, "SHA $10f0,Y stored $%02x, expected $11", cpu.mem[0x10f5]);
+    }
+    // SHA $10f0,Y with Y=$20 carries into the high byte. The value is
+    // A & X & $11 = $01, and it replaces the high byte: the store goes to
+    // $0110, not to $1110 where the carry would put it.
+    {
+        TestCpu cpu;
+        cpu.begin(0x4000);
+        cpu.setA(0xff);
+        cpu.setX(0x01);
+        cpu.setY(0x20);
+        cpu.mem[0x4000] = 0x9f;
+        cpu.mem[0x4001] = 0xf0;
+        cpu.mem[0x4002] = 0x10;
+        cpu.stepOne();
+        CHECK(cpu.mem[0x0110] == 0x01, "SHA across a page stored $%02x at $0110, expected $01",
+              cpu.mem[0x0110]);
+        CHECK(cpu.mem[0x1110] == 0x00, "SHA across a page wrote to $1110, where the carry would go");
+    }
+    // SHA ($20),Y reads its pointer from page zero; it used zp,Y and did not.
+    {
+        TestCpu cpu;
+        cpu.begin(0x4000);
+        cpu.setA(0xff);
+        cpu.setX(0xff);
+        cpu.setY(0x01);
+        cpu.mem[0x0020] = 0x00;
+        cpu.mem[0x0021] = 0x30;  // pointer $3000
+        cpu.mem[0x4000] = 0x93;
+        cpu.mem[0x4001] = 0x20;
+        cpu.stepOne();
+        CHECK(cpu.mem[0x3001] == 0x31, "SHA ($20),Y stored $%02x at $3001, expected $31", cpu.mem[0x3001]);
+    }
+    // SHX $20f0,Y and SHY $20f0,X: the register AND $21.
+    {
+        TestCpu cpu;
+        cpu.begin(0x4000);
+        cpu.setX(0xff);
+        cpu.setY(0x01);
+        cpu.mem[0x4000] = 0x9e;  // SHX $20f0,Y
+        cpu.mem[0x4001] = 0xf0;
+        cpu.mem[0x4002] = 0x20;
+        cpu.stepOne();
+        CHECK(cpu.mem[0x20f1] == 0x21, "SHX stored $%02x, expected $21", cpu.mem[0x20f1]);
+        cpu.begin(0x4000);
+        cpu.setX(0x02);
+        cpu.setY(0xff);
+        cpu.mem[0x4000] = 0x9c;  // SHY $20f0,X
+        cpu.stepOne();
+        CHECK(cpu.mem[0x20f2] == 0x21, "SHY stored $%02x, expected $21", cpu.mem[0x20f2]);
+    }
+    // TAS $20f0,Y: SP = A & X, and SP & $21 is stored.
+    {
+        TestCpu cpu;
+        cpu.begin(0x4000);
+        cpu.setA(0xf3);
+        cpu.setX(0x3f);
+        cpu.setY(0x01);
+        cpu.mem[0x4000] = 0x9b;
+        cpu.mem[0x4001] = 0xf0;
+        cpu.mem[0x4002] = 0x20;
+        cpu.stepOne();
+        CHECK(cpu.getSp() == 0x33, "TAS left SP=$%02x, expected $33", cpu.getSp());
+        CHECK(cpu.mem[0x20f1] == 0x21, "TAS stored $%02x, expected $21", cpu.mem[0x20f1]);
+    }
+    // LXA #$ff with A=$00: A = X = ($00 | $ee) & $ff.
+    {
+        TestCpu cpu;
+        cpu.begin(0x4000);
+        cpu.setA(0x00);
+        cpu.mem[0x4000] = 0xab;
+        cpu.mem[0x4001] = 0xff;
+        cpu.stepOne();
+        CHECK(cpu.getA() == 0xee && cpu.getX() == 0xee, "LXA left A=$%02x X=$%02x, expected $ee", cpu.getA(),
+              cpu.getX());
+    }
+    // ANE #$ff with A=$00, X=$ff: A = ($00 | $ef) & $ff & $ff.
+    {
+        TestCpu cpu;
+        cpu.begin(0x4000);
+        cpu.setA(0x00);
+        cpu.setX(0xff);
+        cpu.mem[0x4000] = 0x8b;
+        cpu.mem[0x4001] = 0xff;
+        cpu.stepOne();
+        CHECK(cpu.getA() == 0xef, "ANE left A=$%02x, expected $ef", cpu.getA());
+    }
+    // ARR #$ff in decimal mode with A=$ff and carry set: the rotate gives $ff,
+    // both nibbles are fixed up, to $55, and the carry comes out set.
+    {
+        TestCpu cpu;
+        cpu.begin(0x4000);
+        cpu.setA(0xff);
+        cpu.setC(true);
+        cpu.setD(true);
+        cpu.mem[0x4000] = 0x6b;
+        cpu.mem[0x4001] = 0xff;
+        cpu.stepOne();
+        CHECK(cpu.getA() == 0x55, "decimal ARR left A=$%02x, expected $55", cpu.getA());
+        CHECK(cpu.getC(), "decimal ARR cleared the carry");
+        CHECK(cpu.getN(), "decimal ARR did not take N from the old carry");
+        CHECK(!cpu.getV() && !cpu.getZ(), "decimal ARR set V or Z");
+    }
+}
+
 static void testSbx()
 {
     printf("6502: SBX subtracts the operand from A AND X\n");
@@ -582,6 +708,7 @@ int main(int argc, char** argv)
     testRtiRestores();
     testStackWraps();
     testSbx();
+    testUnstableOpcodes();
     testUndocumented();
     testIndirectYWrapsInZeroPage();
 

@@ -240,7 +240,8 @@ private:
   void cmd6502isbAbsoluteY();
   void cmd6502skwAbsolute();
   void cmd6502skwAbsoluteX();
-  void cmd6502shaZeropageY();
+  void cmd6502shaIndirectY();
+  void shStore(uint8_t index, uint8_t reg);
   void cmd6502shaAbsoluteY();
   void cmd6502shxAbsoluteY();
   void cmd6502rraZeropage();
@@ -380,7 +381,7 @@ private:
       &CPU6502::cmd6502saxAbsolute,
       // 0x90
       &CPU6502::cmd6502bcc, &CPU6502::cmd6502staIndirectY,
-      &CPU6502::cmd6502halt, &CPU6502::cmd6502shaZeropageY,
+      &CPU6502::cmd6502halt, &CPU6502::cmd6502shaIndirectY,
       &CPU6502::cmd6502styZeropageX, &CPU6502::cmd6502staZeropageX,
       &CPU6502::cmd6502stxZeropageY, &CPU6502::cmd6502saxZeropageY,
       &CPU6502::cmd6502tya, &CPU6502::cmd6502staAbsoluteY, &CPU6502::cmd6502txs,
@@ -488,7 +489,7 @@ protected:
       "nopImmediate", "txa", "xaaImmediate", "styAbsolute", "staAbsolute",
       "stxAbsolute", "saxAbsolute",
       // 0x90
-      "bcc", "staIndirectY", "hlt", "shaZeropageY", "styZeropageX",
+      "bcc", "staIndirectY", "hlt", "shaIndirectY", "styZeropageX",
       "staZeropageX", "stxZeropageY", "saxZeropageY", "tya", "staAbsoluteY",
       "txs", "tas", "shy", "staAbsoluteX", "shxAbsoluteY", "shaAbsoluteY",
       // 0xa0
@@ -579,6 +580,10 @@ public:
   // the next cycle the result. Only the last goes through setMem(); this is
   // told of the first, for the chips that react to it.
   virtual void rmwDummyWrite(uint16_t addr, uint8_t val) {}
+  // Whether the VIC stopped the CPU on the last read of the instruction now
+  // running, the one before its write. SHA, SHX, SHY and TAS store something
+  // else when it did.
+  virtual bool dmaOnLastRead() const { return false; }
 };
 
 #endif // CPU6502_H

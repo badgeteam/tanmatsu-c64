@@ -182,10 +182,54 @@ uint8_t CPUC64::getMem(uint16_t addr) {
         // dxxx character rom
         return charrom[addr - 0xd000];
     } else if (addr == 0x0001) {
-        return register1;
+        return readPort();
+    } else if (addr == 0x0000) {
+        return portDir;
     }
     // ram
     return ram[addr];
+}
+
+// The 6510's I/O port, after VICE (src/c64/c64pla.c and c64mem.c). $00 sets
+// which of the six lines drive, $01 what they drive. A line set as an input
+// reads its pull-up: bits 0-2 (the banking) and 4 (cassette sense) have one,
+// bit 3 floats and reads what it last drove, and bit 5 (the cassette motor)
+// is pulled low. Bits 6 and 7 are not connected on a C64 at all: as inputs
+// they read what they last drove, which leaks away after some 350,000 cycles,
+// like a capacitor. The banking takes the lines as they are, pull-ups
+// included, so with the direction at zero the machine sees $x7.
+static const uint8_t  PORT_PULLUP  = 0x17;
+static const uint32_t PORT_FALLOFF = 350000;
+
+void CPUC64::chargePortBit(uint8_t bit, uint8_t level) {
+    uint8_t i       = (bit == 0x40) ? 0 : 1;
+    portHeld        = (portHeld & ~bit) | (level & bit);
+    portFadeAt[i]   = lineStart + numofcycles + PORT_FALLOFF;
+    portFading[i]   = true;
+}
+
+void CPUC64::updatePort() {
+    portOut = (portOut & ~portDir) | (portData & portDir);
+    decodeRegister1((portData | ~portDir) & 7);
+}
+
+uint8_t CPUC64::readPort() {
+    uint8_t r = (portData | ~portDir) & (portOut | PORT_PULLUP);
+    if (!(portDir & 0x20)) {
+        r &= ~0x20;
+    }
+    uint32_t now = lineStart + numofcycles;
+    for (uint8_t i = 0; i < 2; i++) {
+        uint8_t bit = i ? 0x80 : 0x40;
+        if (portFading[i] && (static_cast<int32_t>(now - portFadeAt[i]) > 0)) {
+            portFading[i]  = false;
+            portHeld      &= ~bit;
+        }
+        if (!(portDir & bit)) {
+            r = (r & ~bit) | (portHeld & bit);
+        }
+    }
+    return r;
 }
 
 void CPUC64::decodeRegister1(uint8_t val) {
@@ -503,10 +547,25 @@ void CPUC64::setMem(uint16_t addr, uint8_t val) {
             }
         }
     }
-    // ** register 1 **
-    else if (addr == 0x0001) {
-        register1 = val;
-        decodeRegister1(register1 & 7);
+    // ** the 6510's own port: $00 the direction, $01 the data **
+    else if (addr == 0x0000) {
+        // A bit 6 or 7 turned from output to input keeps the level it drove.
+        for (uint8_t bit = 0x40; bit != 0; bit <<= 1) {
+            if ((portDir & bit) && ((portDir ^ val) & bit)) {
+                chargePortBit(bit, portData);
+            }
+        }
+        portDir = val;
+        ram[0]  = val;
+        updatePort();
+    } else if (addr == 0x0001) {
+        for (uint8_t bit = 0x40; bit != 0; bit <<= 1) {
+            if (portDir & bit) {
+                chargePortBit(bit, val);
+            }
+        }
+        portData = val;
+        updatePort();
     }
     // ** ram **
     else {
@@ -724,6 +783,7 @@ void CPUC64::executeUntilCycle(uint8_t untilCycles) {
         // the drive run through it, so that is what they see; counted after
         // the instruction instead, they would read the bus up to eight cycles
         // early and a timed loader takes the wrong bits.
+        instrStart     = numofcycles;
         uint8_t length = baseCycles(opcode);
         uint8_t stall  = stalledEnd(numofcycles, length, trailingWritesOf(opcode)) - numofcycles - length;
         if (stall != 0) {
@@ -770,6 +830,31 @@ void CPUC64::syncDrive(uint8_t offset) {
 // really ends. One that reads while BA is low stops on that cycle and goes on
 // once the VIC lets go; the `writes` it ends with go ahead regardless. What is
 // left may run into the next fetch, so look again from where it resumed.
+// Walks the reads of the instruction now running the way stalledEnd() does,
+// and reports whether the last of them, the one before the writes, is where
+// the CPU waited for BA.
+bool CPUC64::dmaOnLastRead() const {
+    if (!baAny) {
+        return false;
+    }
+    uint8_t length = baseCycles(curopcode);
+    uint8_t writes = trailingWrites();
+    uint8_t reads  = (writes < length) ? (length - writes) : 0;
+    uint8_t p      = instrStart;
+    for (uint8_t i = 0; i < reads; i++) {
+        bool held = false;
+        while ((p < BA_POSITIONS) && baLow[p]) {
+            p++;
+            held = true;
+        }
+        if (i + 1 == reads) {
+            return held;
+        }
+        p++;
+    }
+    return false;
+}
+
 uint8_t CPUC64::stalledEnd(uint8_t start, uint8_t length, uint8_t writes) const {
     if (!baAny) {
         return start + length;
@@ -1072,7 +1157,13 @@ void CPUC64::feedKeyboard() {
 
 void CPUC64::initMemAndRegs() {
     ESP_LOGI(TAG, "CPUC64::initMemAndRegs");
-    jammed = false;
+    jammed        = false;
+    portDir       = 0;
+    portData      = 0;
+    portOut       = 0;
+    portHeld      = 0;
+    portFading[0] = false;
+    portFading[1] = false;
     setMem(0, 0x2f);
     setMem(1, 0x37);
     setMem(0x8004, 0);

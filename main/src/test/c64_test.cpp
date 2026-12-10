@@ -207,6 +207,43 @@ static void testJamStopsOnlyTheCpu()
     CHECK(!cpu.jammed, "setting the PC did not clear the JAM");
 }
 
+// The 6510's own port, $00 and $01. The old code had no direction register:
+// $00 was RAM and $01 read back what was written. So the kernal's $e7 read
+// back with the cassette sense, bit 4, low, as though PLAY were held down.
+static void testCpuPort()
+{
+    printf("the 6510 port: direction, pull-ups, and bits that hold a charge\n");
+    cpu.setMem(0x0000, 0x2f);
+    cpu.setMem(0x0001, 0xe7);
+    CHECK(cpu.getMem(0x0000) == 0x2f, "$00 reads $%02x, want $2f", cpu.getMem(0x0000));
+    // Bit 4 is an input with a pull-up, bit 5 an output driven high, bits 6
+    // and 7 inputs that were never driven.
+    CHECK(cpu.getMem(0x0001) == 0x37, "$01 after the kernal's $e7 reads $%02x, want $37", cpu.getMem(0x0001));
+
+    // As an input, bit 5, the cassette motor, is pulled low.
+    cpu.setMem(0x0000, 0x0f);
+    CHECK((cpu.getMem(0x0001) & 0x30) == 0x10, "$01 with bits 4 and 5 input reads $%02x", cpu.getMem(0x0001));
+
+    // The banking takes the lines, pull-ups included: $34 is all RAM, but with
+    // bits 0 to 2 made inputs they read 1, and I/O is back.
+    cpu.setMem(0x0000, 0x2f);
+    cpu.setMem(0x0001, 0x34);
+    CHECK(!cpu.ioVisible(), "$01=$34 left I/O visible");
+    cpu.setMem(0x0000, 0x28);
+    CHECK(cpu.ioVisible(), "bits 0-2 made inputs did not bring the pull-ups' I/O back");
+
+    // Bits 6 and 7 driven high, then made inputs, still read high for a while.
+    cpu.setMem(0x0000, 0xef);
+    cpu.setMem(0x0001, 0xf7);
+    cpu.setMem(0x0000, 0x2f);
+    CHECK((cpu.getMem(0x0001) & 0xc0) == 0xc0, "bits 6 and 7 lost their charge at once: $%02x",
+          cpu.getMem(0x0001));
+
+    // Back to the kernal's setting, for the tests after this one.
+    cpu.setMem(0x0000, 0x2f);
+    cpu.setMem(0x0001, 0x37);
+}
+
 int main()
 {
     printf("the C64's view of the VIC registers\n\n");
@@ -219,6 +256,7 @@ int main()
     testCompareOnWrite();
     testRmwFirstWrite();
     testJamStopsOnlyTheCpu();
+    testCpuPort();
 
     printf("\n%d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;

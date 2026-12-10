@@ -58,6 +58,9 @@ private:
   void    setBadLineBa(uint8_t from, bool on);
   void    markBa(int first, int last);
   uint8_t stalledEnd(uint8_t start, uint8_t length, uint8_t writes) const;
+  bool    dmaOnLastRead() const override;
+  // numofcycles when the instruction now running began, before any wait for BA.
+  uint8_t instrStart = 0;
   void    syncDrive(uint8_t offset);
   bool handleIecTrap(uint16_t addr);
   void onAtnChanged();
@@ -80,7 +83,16 @@ private:
   bool bankDRAM;
   bool bankERAM;
   bool bankDIO;
-  uint8_t register1;
+  // The 6510's port; see readPort().
+  uint8_t  portDir       = 0;
+  uint8_t  portData      = 0;
+  uint8_t  portOut       = 0;
+  uint8_t  portHeld      = 0;
+  bool     portFading[2] = {false, false};
+  uint32_t portFadeAt[2] = {0, 0};
+  void     chargePortBit(uint8_t bit, uint8_t level);
+  void     updatePort();
+  uint8_t  readPort();
 
   std::mutex pcMutex;
 
