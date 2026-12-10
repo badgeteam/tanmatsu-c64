@@ -126,7 +126,7 @@ struct Machine {
     uint16_t px(int row, int col)
     {
         HeadlessDisplay* d = static_cast<HeadlessDisplay*>(vic.getDriver());
-        return d->screen[row * 320 + col];
+        return d->screen[(row + VIC::WIN_Y) * VIC::FRAME_W + VIC::WIN_X + col];
     }
 };
 

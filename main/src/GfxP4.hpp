@@ -48,8 +48,12 @@ class GfxP4 : public DisplayDriver {
     static const uint16_t c64_lightblue  = 0x043f;
     static const uint16_t c64_grey3      = 0xb5d6;
 
-    static const uint16_t vic_h_width  = 320 * 2;
-    static const uint16_t vic_v_height = 200 * 2;
+    // The VIC's frame, VIC::FRAME_W by VIC::FRAME_H, border included. At
+    // twice the size it fills the 800 by 480 panel.
+    static const uint16_t vic_w        = 400;
+    static const uint16_t vic_h        = 240;
+    static const uint16_t vic_h_width  = vic_w * 2;
+    static const uint16_t vic_v_height = vic_h * 2;
 
     pax_buf_t c64_buf;
 

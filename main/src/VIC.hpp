@@ -24,48 +24,68 @@ class VIC {
    private:
     uint8_t*      ram;
     SID*          sid;
+   public:
+    // The picture handed to the display: 400 by 240, raster lines 31 to 270
+    // and 40 pixels either side of the 320 by 200 display window, which is
+    // what fills an 800 by 480 panel at twice the size. The border and
+    // anything shown in it once it is opened are drawn here as well.
+    static const uint16_t FRAME_W    = 400;
+    static const uint16_t FRAME_H    = 240;
+    static const uint16_t WIN_X      = 40;
+    static const uint16_t WIN_Y      = 20;
+    static const uint16_t ROW        = FRAME_W;
+    static const uint16_t FIRST_LINE = 0x33 - WIN_Y;
+
+   private:
+    uint16_t* frame;
+    // The display window inside frame: row y, column x is bitmap[y * ROW + x].
     uint16_t* bitmap;
-    uint8_t       spritespritecoll[320];
-    bool          spritedatacoll[320];
+    // Indexed by the pixel's X in the window, -40 to 359.
+    uint8_t   spritespritecollBuf[FRAME_W];
+    bool      spritedatacollBuf[FRAME_W];
+    uint8_t*  spritespritecoll = spritespritecollBuf + WIN_X;
+    bool*     spritedatacoll   = spritedatacollBuf + WIN_X;
+    void      drawIdleRow(uint16_t* row);
     uint8_t       startbyte;
     ConfigDisplay configDisplay;
 
-    inline void drawByteStdData(uint8_t data, uint16_t& idx, uint16_t& xp, uint16_t col, uint16_t bgcol, uint8_t dx)
+    inline void drawByteStdData(uint8_t data, uint32_t& idx, uint16_t& xp, uint16_t col, uint16_t bgcol, uint8_t dx)
         __attribute__((always_inline));
-    inline void drawByteMCData(uint8_t data, uint16_t& idx, uint16_t& xp, uint16_t* tftColArr, bool* collArr,
+    inline void drawByteMCData(uint8_t data, uint32_t& idx, uint16_t& xp, uint16_t* tftColArr, bool* collArr,
                                uint8_t dx) __attribute__((always_inline));
     void        drawblankline(uint8_t line);
     inline void shiftDy(uint8_t line) __attribute__((always_inline));
-    inline void shiftDx(uint8_t dx, uint16_t bgcol, uint16_t& idx) __attribute__((always_inline));
-    inline void drawOnly38ColsFrame(uint16_t tmpidx) __attribute__((always_inline));
+    inline void shiftDx(uint8_t dx, uint16_t bgcol, uint32_t& idx) __attribute__((always_inline));
+    inline void drawOnly38ColsFrame(uint32_t tmpidx) __attribute__((always_inline));
     inline void drawStdCharModeInt(uint8_t* screenMap, uint16_t bgcol, uint8_t row, uint8_t dx, uint16_t& xp,
-                                   uint16_t idxmap, uint16_t& idx) __attribute__((always_inline));
+                                   uint16_t idxmap, uint32_t& idx) __attribute__((always_inline));
     void        drawStdCharMode(uint8_t* screenMap, uint8_t bgColor, uint8_t line, uint8_t dx, uint16_t vcline,
                                 uint8_t rcline);
     inline void drawExtBGColCharModeInt(uint8_t* screenMap, uint8_t* bgColArr, uint8_t row, uint8_t dx, uint16_t& xp,
-                                        uint16_t idxmap, uint16_t& idx) __attribute__((always_inline));
+                                        uint16_t idxmap, uint32_t& idx) __attribute__((always_inline));
     void        drawExtBGColCharMode(uint8_t* screenMap, uint8_t* bgColArr, uint8_t line, uint8_t dx, uint16_t vcline,
                                      uint8_t rcline);
     inline void drawMCCharModeInt(uint8_t* screenMap, uint16_t bgcol, uint16_t* tftColArr, uint8_t row, uint8_t dx,
-                                  uint16_t& xp, uint16_t idxmap, uint16_t& idx) __attribute__((always_inline));
+                                  uint16_t& xp, uint16_t idxmap, uint32_t& idx) __attribute__((always_inline));
     void        drawMCCharMode(uint8_t* screenMap, uint8_t bgColor1, uint8_t bgColor2, uint8_t bgColor3, uint8_t line,
                                uint8_t dx, uint16_t vcline, uint8_t rcline);
     inline void drawMCBitmapModeInt(uint8_t* multicolorBitmap, uint8_t* colorMap1, uint16_t* tftColArr, uint16_t cidx,
-                                    uint16_t mcidx, uint8_t row, uint8_t dx, uint16_t& xp, uint16_t& idx)
+                                    uint16_t mcidx, uint8_t row, uint8_t dx, uint16_t& xp, uint32_t& idx)
         __attribute__((always_inline));
     void        drawMCBitmapMode(uint8_t* multicolorBitmap, uint8_t* colorMap1, uint8_t backgroundColor, uint8_t line,
                                  uint8_t dx, uint16_t vcline, uint8_t rcline);
     inline void drawStdBitmapModeInt(uint8_t* hiresBitmap, uint8_t* colorMap, uint16_t hiidx, uint16_t& colidx,
-                                     uint8_t row, uint8_t dx, uint16_t& xp, uint16_t& idx)
+                                     uint8_t row, uint8_t dx, uint16_t& xp, uint32_t& idx)
         __attribute__((always_inline));
     void        drawStdBitmapMode(uint8_t* hiresBitmap, uint8_t* colorMap, uint8_t line, uint8_t dx, uint16_t vcline,
                                   uint8_t rcline);
     void        drawIdleMode(uint8_t bgColor, uint8_t line, uint8_t dx, bool ecm, bool bmm, bool mcm);
     void        drawBlackLine(uint8_t line);
-    void drawSpriteLine(uint8_t bitnr, int16_t xpos, uint8_t ypos, const uint8_t* data, bool multicolour, bool wide,
+    void drawSpriteLine(uint8_t bitnr, int16_t xpos, uint16_t* row, const uint8_t* data, bool multicolour, bool wide,
                         bool behind, uint8_t color, uint8_t color01, uint8_t color11);
 
-    void    drawSprites(uint8_t dline);
+    // row is the line's display window origin, so the border is at -40.
+    void    drawSprites(uint16_t* row);
     void    advanceSprites();
 
     // Each sprite as the VIC tracks it, one bit per sprite in the masks:
@@ -120,6 +140,11 @@ class VIC {
     bool hBorderFF    = true;
     bool hBorderLeft  = false;
     bool hBorderRight = false;
+    // Whether the side border is drawn left of the window, as the flip-flop
+    // stood when the line began, and right of it, as the line left it.
+    bool hBorderWhole = false;
+    bool sideLeft  = true;
+    bool sideRight = true;
     void sideBorder(bool csel17, bool csel18, bool csel56, bool csel57);
 
     // The 40 screen codes and colours fetched on the last bad line, the VIC's
