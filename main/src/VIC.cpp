@@ -69,29 +69,6 @@ void VIC::drawByteMCData(uint8_t data, uint32_t& idx, uint16_t& xp, uint16_t* tf
     }
 }
 
-void VIC::drawblankline(uint8_t line)
-{
-    uint16_t framecol = tftColorFromC64ColorArr[vicreg[0x20] & 15];
-    uint32_t idx      = line * ROW;
-    for (uint16_t i = 0; i < 320; i++) {
-        bitmap[idx++] = framecol;
-    }
-}
-
-// RSEL=0 closes the display window four lines at each end. YSCROLL used to be
-// applied here as well, as a translation of the whole finished picture, which
-// is what made FLD slide the screen instead of stretching it; it now reaches
-// the renderer through RC and VC instead and nothing is shifted.
-void VIC::shiftDy(uint8_t line)
-{
-    bool only24rows = !(vicreg[0x11] & 8);
-    if (only24rows) {
-        if ((line <= 3) || (line >= 196)) {
-            drawblankline(line);
-        }
-    }
-}
-
 void VIC::shiftDx(uint8_t dx, uint16_t bgcol, uint32_t& idx)
 {
     for (uint8_t i = 0; i < dx; i++) {
@@ -148,7 +125,6 @@ void VIC::drawStdCharModeInt(uint8_t* screenMap, uint16_t bgcol, uint8_t row, ui
 void VIC::drawStdCharMode(uint8_t* screenMap, uint8_t bgColor, uint8_t line, uint8_t dx, uint8_t rcline)
 {
     uint16_t bgcol = tftColorFromC64ColorArr[bgColor & 15];
-    shiftDy(line);
     uint32_t lowval     = 0;
     uint32_t highval    = 200 * ROW;
     bool     only24rows = !(vicreg[0x11] & 8);
@@ -192,7 +168,6 @@ void VIC::drawMCCharMode(uint8_t* screenMap, uint8_t bgColor, uint8_t color1, ui
                          uint8_t dx, uint8_t rcline)
 {
     uint16_t bgcol = tftColorFromC64ColorArr[bgColor & 15];
-    shiftDy(line);
     uint32_t lowval     = 0;
     uint32_t highval    = 200 * ROW;
     bool     only24rows = !(vicreg[0x11] & 8);
@@ -236,7 +211,6 @@ void VIC::drawExtBGColCharModeInt(uint8_t* screenMap, uint8_t* bgColArr, uint8_t
 void VIC::drawExtBGColCharMode(uint8_t* screenMap, uint8_t* bgColArr, uint8_t line, uint8_t dx, uint8_t rcline)
 {
     uint8_t bgcol0 = tftColorFromC64ColorArr[bgColArr[0]];
-    shiftDy(line);
     uint32_t lowval     = 0;
     uint32_t highval    = 200 * ROW;
     bool     only24rows = !(vicreg[0x11] & 8);
@@ -278,7 +252,6 @@ void VIC::drawMCBitmapMode(uint8_t* multicolorBitmap, uint8_t* colorMap1, uint8_
 {
     uint16_t tftColArr[4];
     tftColArr[0] = tftColorFromC64ColorArr[backgroundColor & 0x0f];
-    shiftDy(line);
     uint32_t lowval     = 0;
     uint32_t highval    = 200 * ROW;
     bool     only24rows = !(vicreg[0x11] & 8);
@@ -322,7 +295,6 @@ void VIC::drawStdBitmapMode(uint8_t* hiresBitmap, uint8_t* colorMap, uint8_t lin
                             uint8_t rcline)
 {
     // TODO: background color is specific for each "tile"
-    shiftDy(line);
     uint32_t lowval     = 0;
     uint32_t highval    = 200 * ROW;
     bool     only24rows = !(vicreg[0x11] & 8);
@@ -379,7 +351,6 @@ void VIC::drawIdleMode(uint8_t bgColor, uint8_t line, uint8_t dx, bool ecm, bool
         return;
     }
     uint16_t bgcol = tftColorFromC64ColorArr[bgColor & 15];
-    shiftDy(line);
     uint32_t lowval     = 0;
     uint32_t highval    = 200 * ROW;
     bool     only24rows = !(vicreg[0x11] & 8);
@@ -677,6 +648,7 @@ void VIC::initVarsAndRegs()
     numEvents      = 0;
     lateEvent      = false;
     verticalBorder = true;
+    vBorderFF      = true;
     memset(matrixLine, 0, sizeof(matrixLine));
     memset(colorLine, 0, sizeof(colorLine));
 }
@@ -944,6 +916,54 @@ void VIC::drawIdleRow(uint16_t* row)
     }
 }
 
+// The upper and lower border, VICE's vborder flip-flop
+// (src/viciisc/vicii-cycle.c). Every cycle compares the line with the first
+// and last line of the window for the RSEL of that cycle: the line after the
+// window sets it, and the first line clears it if DEN is set. The value at
+// the left border check, cycle 17 with 40 columns or 18 with 38, decides
+// whether the line shows the display. A change to RSEL later in the line
+// shows from the next line on. Switching to 24 rows after line $f7 has gone
+// by means the closing line never comes, which is how a demo opens it.
+bool VIC::verticalBorderFor(uint16_t line)
+{
+    if ((line != 0x33) && (line != 0x37) && (line != 0xf7) && (line != 0xfb)) {
+        return vBorderFF;
+    }
+    uint8_t d011  = startd011;
+    uint8_t d016  = startd016;
+    uint8_t ev    = 0;
+    bool    shown = vBorderFF;
+    bool    first = vBorderFF;
+    bool    left  = false;
+    for (uint8_t cyc = 1; cyc <= 63; cyc++) {
+        while ((ev < numEvents) && (events[ev].cycle <= cyc)) {
+            if (events[ev].reg == 0x11) {
+                d011 = events[ev].val;
+            } else if (events[ev].reg == 0x16) {
+                d016 = events[ev].val;
+            }
+            ev++;
+        }
+        bool rsel = d011 & 8;
+        if ((line == (rsel ? 0x33 : 0x37)) && (d011 & 0x10)) {
+            vBorderFF = false;
+        }
+        if (line == (rsel ? 0xfb : 0xf7)) {
+            vBorderFF = true;
+        }
+        if (cyc == 1) {
+            first = vBorderFF;
+        }
+        if (!left && (cyc == ((d016 & 8) ? 17 : 18))) {
+            shown = vBorderFF;
+            left  = true;
+        }
+    }
+    // Neither cycle saw its CSEL: the main border is never cleared, and the
+    // line is all border whatever this says.
+    return left ? shown : first;
+}
+
 // One raster line, drawn once the CPU has run through it.
 //
 // The fetch counters follow Frodo's cycle exact VIC (src/VIC_SC.cpp,
@@ -963,15 +983,7 @@ void IRAM_ATTR VIC::drawRasterline()
     uint16_t line = rasterline;
     uint8_t  d011 = vicreg[0x11];
     bool     rsel = d011 & 8;
-    // The upper and lower border, Frodo's ud_border flip-flop: it closes on
-    // the line after the display window and opens on its first line, but
-    // only with DEN set. Switching to 24 rows after line $f7 has gone by
-    // means the closing line never comes, which is how a demo opens it.
-    if (line == (rsel ? 0xfb : 0xf7)) {
-        verticalBorder = true;
-    } else if ((line == (rsel ? 0x33 : 0x37)) && (d011 & 0x10)) {
-        verticalBorder = false;
-    }
+    verticalBorder = verticalBorderFor(line);
     // The framebuffer holds raster lines $33..$fa, the 25 row window.
     bool    inFrame = (line >= 0x33) && (line <= 0xfa);
     bool    visible = inFrame && !verticalBorder && !skipDraw;
@@ -1359,7 +1371,6 @@ void VIC::drawLineByCycles(bool visible, uint8_t dline)
             spritedatacoll[x + i] = cl[i];
         }
     }
-    shiftDy(dline);
     drawOnly38ColsFrame(dline * ROW);
     drawOnly38ColsFrame(dline * ROW + 312);
 }

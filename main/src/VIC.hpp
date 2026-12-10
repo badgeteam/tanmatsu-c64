@@ -53,8 +53,6 @@ class VIC {
         __attribute__((always_inline));
     inline void drawByteMCData(uint8_t data, uint32_t& idx, uint16_t& xp, uint16_t* tftColArr, bool* collArr,
                                uint8_t dx) __attribute__((always_inline));
-    void        drawblankline(uint8_t line);
-    inline void shiftDy(uint8_t line) __attribute__((always_inline));
     inline void shiftDx(uint8_t dx, uint16_t bgcol, uint32_t& idx) __attribute__((always_inline));
     inline void drawOnly38ColsFrame(uint32_t tmpidx) __attribute__((always_inline));
     inline void drawStdCharModeInt(uint8_t* screenMap, uint16_t bgcol, uint8_t row, uint8_t dx, uint16_t& xp,
@@ -134,7 +132,9 @@ class VIC {
     void        drawColumn(uint16_t* out, bool* coll, uint8_t mode, uint8_t gfx, uint8_t ch, uint8_t col,
                            const uint8_t* bg);
     void        fetchMatrixLine();
-    bool        verticalBorder = true;
+    bool        verticalBorder = true;  // this line, as the left border check saw it
+    bool        vBorderFF      = true;  // the flip-flop, carried to the next line
+    bool        verticalBorderFor(uint16_t line);
 
     // The main border flip-flop. The right edge sets it, in cycle 56 for 38
     // columns or 57 for 40, and the left edge of the next line clears it, in

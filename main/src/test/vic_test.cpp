@@ -644,6 +644,65 @@ static void testMidLineBadLineReadsFF()
     }
 }
 
+// The lower border, by when RSEL is cleared. The VIC compares the raster line
+// with the last line of the window in every cycle, and the left border check
+// in cycle 17 or 18 decides whether the line shows the display (VICE,
+// src/viciisc/vicii-cycle.c). Line $f7 is the last line of a 24 row window,
+// $fb the line after a 25 row one.
+static int lowerBorderCase;
+
+static void lowerBorderFrame(Machine& m, int which)
+{
+    for (int i = 0; i < 1000; i++) {
+        ram[0x0400 + i] = 0x20;  // spaces: the display is all background
+        m.vic.colormap[i] = 0x0e;
+    }
+    lowerBorderCase = which;
+    m.drawFrame([](VIC& v, int raster) {
+        if ((lowerBorderCase == 0) && (raster == 0xf6)) {
+            // Already 24 rows when line $f7 begins. No event: the next line
+            // starts from it.
+            v.vicreg[0x11] = 0x13;
+        } else if ((lowerBorderCase == 1) && (raster == 0xf7)) {
+            v.vicreg[0x11] = 0x13;
+            v.recordWrite(40, 0x11, 0x13, 0);
+        } else if ((lowerBorderCase == 2) && (raster == 0xf9)) {
+            v.vicreg[0x11] = 0x13;
+            v.recordWrite(42, 0x11, 0x13, 0);
+        }
+    });
+}
+
+static void testLowerBorderClosesOnLineF7()
+{
+    printf("VIC: 24 rows from the start of line $f7 closes the border on that line\n");
+    Machine m;
+    lowerBorderFrame(m, 0);
+    uint16_t border = m.px(100, -8);
+    CHECK(m.px(195, 160) != border, "line $f6 was border");
+    CHECK(m.px(196, 160) == border, "line $f7 was not border");
+}
+
+static void testLowerBorderLateRselWaitsALine()
+{
+    printf("VIC: 24 rows written in cycle 40 of line $f7 closes the border from $f8\n");
+    Machine m;
+    lowerBorderFrame(m, 1);
+    uint16_t border = m.px(100, -8);
+    CHECK(m.px(196, 160) != border, "line $f7 was border, after its left border check had passed");
+    CHECK(m.px(197, 160) == border, "line $f8 was not border");
+}
+
+static void testLowerBorderOpensAfterF7()
+{
+    printf("VIC: 24 rows written after line $f7 leaves the lower border open\n");
+    Machine m;
+    lowerBorderFrame(m, 2);
+    uint16_t border = m.px(100, -8);
+    CHECK(m.px(199, 160) != border, "line $fa, the last of the window, was border");
+    CHECK(m.px(200, 160) != border, "line $fb was border, though the border was opened");
+}
+
 int main()
 {
     fillCharset();
@@ -663,6 +722,9 @@ int main()
     testSpriteYExpansion();
     testMidLineColourSplit();
     testMidLineBadLineReadsFF();
+    testLowerBorderClosesOnLineF7();
+    testLowerBorderLateRselWaitsALine();
+    testLowerBorderOpensAfterF7();
     printf("\n%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }
