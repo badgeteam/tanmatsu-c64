@@ -575,6 +575,10 @@ public:
   virtual void run() = 0;
   virtual uint8_t getMem(uint16_t addr) = 0;
   virtual void setMem(uint16_t addr, uint8_t val) = 0;
+  // A read-modify-write instruction writes twice: the value it read, and in
+  // the next cycle the result. Only the last goes through setMem(); this is
+  // told of the first, for the chips that react to it.
+  virtual void rmwDummyWrite(uint16_t addr, uint8_t val) {}
 };
 
 #endif // CPU6502_H

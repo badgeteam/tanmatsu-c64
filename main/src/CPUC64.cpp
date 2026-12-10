@@ -313,6 +313,65 @@ void CPUC64::applyCia2PortA() {
     }
 }
 
+// The cycle of the line (VIC numbering, 1..63, more for a write the VIC held
+// up past the end of the line) from which the VIC sees the write the current
+// instruction makes. The instruction is still running, so any wait for BA
+// before its write is not in numofcycles yet.
+uint8_t CPUC64::vicWriteCycle() const {
+    // The write lands on cycle pos+1 of the line, and the VIC acts on it from
+    // the cycle after.
+    uint8_t pos = stallTaken ? (numofcycles + writeCycleOffset())
+                             : (stalledEnd(numofcycles, writeCycleOffset() + 1, trailingWrites()) - 1);
+    return pos + 2;
+}
+
+// The raster line a write in cycle `eff` lands in: past cycle 63, the next.
+uint16_t CPUC64::vicWriteLine(uint8_t eff) const {
+    uint16_t line = vic->rasterline;
+    if (eff > 63) {
+        line = (line >= 311) ? 0 : line + 1;
+    }
+    return line;
+}
+
+// The VIC compares the raster with $d012 in every cycle, and raises the
+// interrupt when the two come to match (VICE, src/viciisc/vicii-cycle.c). A
+// $d011 or $d012 write that makes them match in the line it lands in fires it
+// there and then. Edge of Disgrace's NMI sets $d012 to the line it is already
+// on; compared only at the start of each line, that interrupt was lost, and
+// every other frame of the effect with it.
+void CPUC64::rasterCompareOnWrite(uint16_t line, bool matchedBefore) {
+    if (!matchedBefore && vic->rasterCompareMatches(line)) {
+        vic->raiseRasterIrq();
+    }
+}
+
+// A read-modify-write first writes back the value it read. To $d012 that is
+// the raster line itself, so INC $D012, the usual way to set up the second
+// interrupt of a stable raster, fires the compare for the current line in
+// that first write when the INC runs into the next line. Edge of Disgrace's
+// floor part depends on it: its first IRQ is late in one frame, the INC lands
+// in the next line, and without this the NOP slide runs out and the guard
+// INC $D020 turns the border green.
+void CPUC64::rmwDummyWrite(uint16_t addr, uint8_t val) {
+    if (!bankDIO || (addr < 0xd000) || (addr > 0xd3ff)) {
+        return;
+    }
+    uint8_t vicidx = (addr - 0xd000) % 0x40;
+    if ((vicidx != 0x11) && (vicidx != 0x12)) {
+        return;
+    }
+    // One cycle before the instruction's own write.
+    uint16_t line = vicWriteLine(vicWriteCycle() - 1);
+    bool     was  = vic->rasterCompareMatches(line);
+    if (vicidx == 0x11) {
+        vic->latchd011 = val;
+    } else {
+        vic->latchd012 = val;
+    }
+    rasterCompareOnWrite(line, was);
+}
+
 void CPUC64::setMem(uint16_t addr, uint8_t val) {
     if (bankDIO && (addr >= 0xd000) && (addr <= 0xdfff)) {
         // ** VIC **
@@ -322,10 +381,9 @@ void CPUC64::setMem(uint16_t addr, uint8_t val) {
             // the VIC acts on it from the cycle after. The instruction is still
             // running, so any wait for BA before its write is not in
             // numofcycles yet.
-            uint8_t pos = stallTaken ? (numofcycles + writeCycleOffset())
-                                     : (stalledEnd(numofcycles, writeCycleOffset() + 1, trailingWrites()) - 1);
-            uint8_t eff = pos + 2;
-            bool rasterWas = vic->rasterCompareMatches();
+            uint8_t  eff       = vicWriteCycle();
+            uint16_t wline     = vicWriteLine(eff);
+            bool     rasterWas = vic->rasterCompareMatches(wline);
             if (vicidx == 0x11) {
                 bool wasBad = vic->badLineCondition();
                 // only bit 7 of latch register d011 is used
@@ -348,18 +406,6 @@ void CPUC64::setMem(uint16_t addr, uint8_t val) {
                 vic->recordWrite(eff, 0x11, val & 0x7f, ram[pc]);
             } else if (vicidx == 0x12) {
                 vic->latchd012 = val;
-            }
-            // The VIC compares the raster with $d012 in every cycle, and
-            // raises the interrupt when the two come to match (VICE,
-            // src/viciisc/vicii-cycle.c). A $d011 or $d012 write that makes
-            // them match in the line being drawn fires it there and then.
-            // Edge of Disgrace's NMI sets $d012 to the line it is already
-            // on; compared only at the start of the line, that interrupt was
-            // lost and every other frame of the effect with it. A write the
-            // VIC held up into the next line is left to that line's compare.
-            if (((vicidx == 0x11) || (vicidx == 0x12)) && (eff <= 63) && !rasterWas &&
-                vic->rasterCompareMatches()) {
-                vic->raiseRasterIrq();
             } else if (vicidx == 0x16) {
                 vic->vicreg[vicidx] = val;
                 adaptVICBaseAddrs(false);
@@ -403,6 +449,9 @@ void CPUC64::setMem(uint16_t addr, uint8_t val) {
                     // end change.
                     markSpriteTail();
                 }
+            }
+            if ((vicidx == 0x11) || (vicidx == 0x12)) {
+                rasterCompareOnWrite(wline, rasterWas);
             }
         }
         // ** SID **
