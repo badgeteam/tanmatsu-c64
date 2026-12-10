@@ -448,7 +448,7 @@ void VIC::drawSpriteLine(uint8_t bitnr, int16_t xpos, uint16_t* row, const uint8
             vicreg[0x1e] |= sprcoll | bitnr;  // sprite - sprite collision
         }
         spritespritecoll[x] = sprcoll | bitnr;
-        if (!(behind && spritedatacoll[x])) {
+        if ((row != nullptr) && !(behind && spritedatacoll[x])) {
             row[x] = colors[c];
         }
     }
@@ -996,11 +996,13 @@ void IRAM_ATTR VIC::drawRasterline()
 {
     uint16_t line = rasterline;
     uint8_t  d011 = vicreg[0x11];
-    bool     rsel = d011 & 8;
     verticalBorder = verticalBorderFor(line);
+    // A frame the emulation is too far behind to show is not drawn, but a
+    // line with a sprite on it still is: a game reads the collisions.
+    bool skip = skipDraw && (spDisp == 0);
     // The framebuffer holds raster lines $33..$fa, the 25 row window.
     bool    inFrame = (line >= 0x33) && (line <= 0xfa);
-    bool    visible = inFrame && !verticalBorder && !skipDraw;
+    bool    visible = inFrame && !verticalBorder && !skip;
     uint8_t dline   = line - 0x33;
 
     // A frame nobody will see only needs the counters, and the fast path
@@ -1009,7 +1011,7 @@ void IRAM_ATTR VIC::drawRasterline()
     // The cycle path also draws a line outside the window when the upper
     // or lower border is open, so a colour split there shows.
     bool      onScreen  = (line >= FIRST_LINE) && (line < FIRST_LINE + FRAME_H);
-    bool      cyclePath = lateEvent && !skipDraw;
+    bool      cyclePath = lateEvent && !skip;
     uint16_t* winRow    = onScreen ? frame + (line - FIRST_LINE) * ROW + WIN_X : nullptr;
     if (cyclePath) {
         drawLineByCycles(onScreen && !verticalBorder, winRow);
@@ -1076,13 +1078,32 @@ void IRAM_ATTR VIC::drawRasterline()
         }
     }
 
-    if ((line >= FIRST_LINE) && (line < FIRST_LINE + FRAME_H) && !skipDraw) {
+    if (!onScreen && spDisp) {
+        // Off the picture, but sprites collide there all the same, with
+        // each other only: the graphics are cut off by the upper and lower
+        // border (VICE, draw_graphics8()).
+        memset(spritedatacollBuf, false, sizeof(spritedatacollBuf));
+        drawSprites(nullptr);
+    }
+    if (onScreen && !skip) {
         uint16_t* full   = frame + (line - FIRST_LINE) * ROW;
         uint16_t* row    = full + WIN_X;
         uint16_t  border = tftColorFromC64ColorArr[vicreg[0x20] & 15];
         if (verticalBorder || hBorderWhole) {
             for (uint16_t i = 0; i < FRAME_W; i++) {
                 full[i] = border;
+            }
+            // The border hides the sprites but not their collisions. Under
+            // the upper and lower border there are no graphics to collide
+            // with; under a side border that covers the line there are.
+            if (spDisp) {
+                if (verticalBorder) {
+                    memset(spritedatacollBuf, false, sizeof(spritedatacollBuf));
+                } else {
+                    memset(spritedatacollBuf, false, WIN_X);
+                    memset(spritedatacollBuf + WIN_X + 320, false, WIN_X);
+                }
+                drawSprites(nullptr);
             }
         } else {
             // Past the window but with the upper or lower border opened, the

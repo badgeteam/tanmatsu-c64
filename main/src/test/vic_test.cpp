@@ -582,8 +582,8 @@ static void testSpriteYExpansion()
 
 // A raster split part way along a line. CPUC64 records each display write
 // with the cycle the VIC first sees it on, and a line written after cycle 11 is
-// drawn a column at a time: column k is drawn in cycle k+17, so a background
-// colour that changes in cycle 37 starts at column 20.
+// replayed a cycle at a time. A background colour recorded for cycle 37 shows
+// from the second pixel of column 19.
 static void testMidLineColourSplit()
 {
     printf("VIC: a background colour written mid-line changes the line from the second pixel of its cycle\n");
@@ -711,6 +711,39 @@ static void testLowerBorderOpensAfterF7()
     CHECK(m.px(200, 160) != border, "line $fb was border, though the border was opened");
 }
 
+// Two sprites on top of each other, sprite 0 and 1 at the same place.
+static void overlappingSprites(Machine& m, uint8_t y)
+{
+    for (int i = 0; i < 63; i++) ram[0x0800 + i] = 0xff;
+    ram[0x0400 + 1016] = 0x20;
+    ram[0x0400 + 1017] = 0x20;
+    m.vic.vicreg[0x15] = 0x03;
+    m.vic.vicreg[0x00] = 0x60;
+    m.vic.vicreg[0x02] = 0x60;
+    m.vic.vicreg[0x01] = y;
+    m.vic.vicreg[0x03] = y;
+    m.vic.vicreg[0x1e] = 0;
+}
+
+static void testSpritesCollideUnderTheBorder()
+{
+    printf("VIC: sprites under the lower border still collide with each other\n");
+    Machine m;
+    overlappingSprites(m, 0xfc);  // shown from line $fd, below the window
+    m.drawFrame();
+    CHECK((m.vic.vicreg[0x1e] & 0x03) == 0x03, "$d01e is %02x, expected sprites 0 and 1", m.vic.vicreg[0x1e]);
+}
+
+static void testSpritesCollideInASkippedFrame()
+{
+    printf("VIC: sprites collide in a frame that is not drawn\n");
+    Machine m;
+    overlappingSprites(m, 0x80);
+    m.vic.skipDraw = true;
+    m.drawFrame();
+    CHECK((m.vic.vicreg[0x1e] & 0x03) == 0x03, "$d01e is %02x, expected sprites 0 and 1", m.vic.vicreg[0x1e]);
+}
+
 int main()
 {
     fillCharset();
@@ -733,6 +766,8 @@ int main()
     testLowerBorderClosesOnLineF7();
     testLowerBorderLateRselWaitsALine();
     testLowerBorderOpensAfterF7();
+    testSpritesCollideUnderTheBorder();
+    testSpritesCollideInASkippedFrame();
     printf("\n%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }
