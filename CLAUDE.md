@@ -37,7 +37,7 @@ Three host suites, no ESP-IDF and no hardware needed. Run them before pushing:
 ```bash
 make -C main/src/images/test run          # .t64 and .d64 parsing
 make -C main/src/drive/test run           # CBM DOS, GCR, the 1541 hardware
-make -C main/src/test run                 # the 6502 itself
+make -C main/src/test run                 # the 6502, the VIC, and the C64 between them
 make -C components/hidhost/test_native test   # what a gamepad becomes as a joystick
 ```
 

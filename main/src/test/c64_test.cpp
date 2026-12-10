@@ -1,0 +1,203 @@
+/*
+ Copyright (C) 2026 Konsool 64 contributors
+
+ This program is free software; you can redistribute it and/or modify it
+ under the terms of the GNU General Public License as published by the
+ Free Software Foundation; either version 3 of the License, or (at your
+ option) any later version.
+
+ This program is distributed in the hope that it will be useful, but
+ WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
+ or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License
+ for more details.
+
+ For the complete text of the GNU General Public License see
+ http://www.gnu.org/licenses/.
+*/
+
+// The C64 side of the VIC's registers: what a read returns, and when a write
+// raises the raster interrupt. These live in CPUC64, between the CPU and the
+// VIC, so neither cpu_test nor vic_test sees them.
+//
+// Each of them was found by Edge of Disgrace, and each shows only as a broken
+// demo part, so the screenshot gate is all that guarded them before. The
+// machine here has no ROMs and runs no frame: a test puts the raster on a
+// line, puts the CPU at a cycle of it, runs one or two instructions and reads
+// the VIC's state back.
+
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+
+#include "CPUC64.hpp"
+#include "HostC64Emu.hpp"
+#include "VIC.hpp"
+#include "sid/sid.hpp"
+
+uint32_t hostRandomState = 0x12345678u;
+
+// CPUC64 reads the reset vector from the kernal at init, and nothing here runs
+// ROM code, so zeros do.
+static unsigned char kernal[8192];
+static unsigned char basic[8192];
+static unsigned char charset[4096];
+unsigned char*       kernal_rom  = kernal;
+unsigned char*       basic_rom   = basic;
+unsigned char*       charset_rom = charset;
+
+static uint8_t ram[65536];
+static CPUC64  cpu;
+static VIC     vic;
+static SID     sid;
+static C64Emu  emu;
+
+static int checks   = 0;
+static int failures = 0;
+
+#define CHECK(cond, ...)                                  \
+    do {                                                  \
+        checks++;                                         \
+        if (!(cond)) {                                    \
+            failures++;                                   \
+            printf("  FAIL %s:%d: ", __FILE__, __LINE__); \
+            printf(__VA_ARGS__);                          \
+            printf("\n");                                 \
+        }                                                 \
+    } while (0)
+
+static const uint16_t PROG = 0x1000;
+
+// The raster on `line`, the compare latched on `latch`, no bad lines and no
+// sprites, so the CPU is never stopped, and no interrupt flagged.
+static void setLine(uint16_t line, uint16_t latch)
+{
+    vic.rasterline    = line;
+    vic.latchd012     = latch & 0xff;
+    vic.latchd011     = (latch >= 256) ? 0x8b : 0x0b;
+    vic.vicreg[0x11]  = vic.latchd011;
+    vic.vicreg[0x15]  = 0;
+    vic.vicreg[0x19]  = 0;
+    vic.vicreg[0x1a]  = 0x01;
+}
+
+// Runs the code at PROG from `cycle` of the line (0 for the VIC's cycle 1)
+// until `count` instructions are done. The I flag is set, so the interrupt is
+// only flagged in $d019, never taken.
+static void runFrom(uint8_t cycle, int count)
+{
+    cpu.setPC(PROG);
+    cpu.numofcycles = cycle;
+    for (int i = 0; i < count; i++) {
+        cpu.executeUntilCycle(cpu.numofcycles + 1);
+    }
+}
+
+static bool rasterFlagged()
+{
+    return (vic.vicreg[0x19] & 0x01) != 0;
+}
+
+// Bits the VIC does not have read back as ones. EoD does ASL $D016 and then
+// ADC without a CLC, so its plasma's phase depends on bit 7 of $d016 reading
+// as 1, and with it whether its interrupt overruns and its loader hangs.
+static void testUnusedBitsReadAsOne()
+{
+    printf("unused VIC bits read back as 1\n");
+    static const struct {
+        uint8_t reg;
+        uint8_t ones;
+    } regs[] = {
+        {0x16, 0xc0}, {0x18, 0x01}, {0x19, 0x70}, {0x1a, 0xf0}, {0x20, 0xf0},
+        {0x21, 0xf0}, {0x27, 0xf0}, {0x2e, 0xf0}, {0x2f, 0xff}, {0x3f, 0xff},
+    };
+    for (const auto& r : regs) {
+        vic.vicreg[r.reg] = 0;
+        uint8_t got       = cpu.getMem(0xd000 + r.reg);
+        CHECK(got == r.ones, "$d0%02x holding 0 reads $%02x, want $%02x", r.reg, got, r.ones);
+    }
+    // The bits it does have still read back as written.
+    vic.vicreg[0x16] = 0x1f;
+    CHECK(cpu.getMem(0xd016) == 0xdf, "$d016 holding $1f reads $%02x, want $df", cpu.getMem(0xd016));
+    vic.vicreg[0x16] = 0x08;
+}
+
+// The VIC compares the raster with $d012 in every cycle, so a write that makes
+// the two match raises the interrupt there and then. EoD's IGN transition sets
+// $d012 to the line it is on from an NMI, and lost every other frame without
+// this.
+static void testCompareOnWrite()
+{
+    printf("a $d012 write that makes the compare match raises the interrupt\n");
+    // LDA #$40 / STA $D012
+    const uint8_t prog[] = {0xa9, 0x40, 0x8d, 0x12, 0xd0};
+
+    memcpy(ram + PROG, prog, sizeof(prog));
+    setLine(0x40, 0x00);
+    runFrom(10, 2);
+    CHECK(rasterFlagged(), "writing $40 to $d012 in line $40 did not flag the interrupt");
+
+    // The line after: no match yet, so nothing until the VIC gets there.
+    ram[PROG + 1] = 0x41;
+    setLine(0x40, 0x00);
+    runFrom(10, 2);
+    CHECK(!rasterFlagged(), "writing $41 to $d012 in line $40 flagged the interrupt");
+
+    // Already matching: it fires on the change to a match, not on every write.
+    ram[PROG + 1] = 0x40;
+    setLine(0x40, 0x40);
+    runFrom(10, 2);
+    CHECK(!rasterFlagged(), "rewriting a $d012 that already matched flagged the interrupt again");
+
+    // Bit 8 of the compare is in $d011.
+    // In line $12c, comparing with $2c, a write that sets it makes a match.
+    setLine(0x12c, 0x2c);
+    // LDA #$8b / STA $D011
+    const uint8_t prog11[] = {0xa9, 0x8b, 0x8d, 0x11, 0xd0};
+    memcpy(ram + PROG, prog11, sizeof(prog11));
+    runFrom(10, 2);
+    CHECK(rasterFlagged(), "setting bit 8 of the compare in line $12c did not flag the interrupt");
+}
+
+// INC $D012 is how a stable raster arms its second interrupt. It reads the
+// raster line and writes it straight back before writing the result, and that
+// first write is a write like any other. When the INC runs into the next line
+// it reads that line, so the first write matches and the interrupt comes in
+// the line it is meant to. EoD's floor part left its border green without it.
+static void testRmwFirstWrite()
+{
+    printf("INC $D012 into the next line flags it with its first write\n");
+    // INC $D012
+    const uint8_t prog[] = {0xee, 0x12, 0xd0};
+    memcpy(ram + PROG, prog, sizeof(prog));
+
+    // From cycle 61 the read lands in cycle 64, the next line's first: it
+    // reads $8e, writes $8e back (a match) and then $8f.
+    setLine(0x8d, 0x8d);
+    vic.vicreg[0x19] = 0;
+    runFrom(60, 1);
+    CHECK(rasterFlagged(), "INC $D012 run from line $8d into $8e did not flag line $8e");
+    CHECK(vic.latchd012 == 0x8f, "INC $D012 left $d012 at $%02x, want $8f", vic.latchd012);
+
+    // Inside one line it writes back the line it is in, which already matched
+    // in the usual case, the IRQ having come for this very line. Nothing new.
+    setLine(0x8d, 0x8d);
+    runFrom(10, 1);
+    CHECK(!rasterFlagged(), "INC $D012 inside the line that already matched flagged it again");
+    CHECK(vic.latchd012 == 0x8e, "INC $D012 left $d012 at $%02x, want $8e", vic.latchd012);
+}
+
+int main()
+{
+    printf("the C64's view of the VIC registers\n\n");
+
+    vic.init(ram, charset_rom, &sid);
+    cpu.init(ram, charset_rom, &vic, &emu);
+    sid.init(cpu.getSidRegs(), [](int16_t*, size_t) {}, 8580);
+
+    testUnusedBitsReadAsOne();
+    testCompareOnWrite();
+    testRmwFirstWrite();
+
+    printf("\n%d checks, %d failures\n", checks, failures);
+    return failures == 0 ? 0 : 1;
+}
