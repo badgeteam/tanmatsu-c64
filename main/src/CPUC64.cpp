@@ -408,6 +408,13 @@ void CPUC64::rmwDummyWrite(uint16_t addr, uint8_t val) {
         return;
     }
     uint8_t vicidx = (addr - 0xd000) % 0x40;
+    if (vicidx == 0x19) {
+        // INC $D019 and LSR $D019 acknowledge with this first write: it
+        // writes back the flags as read, so it clears every one that was
+        // set. The second write is usually zero in those bits.
+        ackVicIrq(val);
+        return;
+    }
     if ((vicidx != 0x11) && (vicidx != 0x12)) {
         return;
     }
@@ -420,6 +427,18 @@ void CPUC64::rmwDummyWrite(uint16_t addr, uint8_t val) {
         vic->latchd012 = val;
     }
     rasterCompareOnWrite(line, was);
+}
+
+// A write to $d019: a one acknowledges that interrupt, a zero leaves it be,
+// and bit 7 stays set while an enabled one is still pending. (An attempt at
+// this once broke Bubble Bobble, but it stored the value written rather than
+// what was left, and RMW instructions did not pass on their first write.)
+void CPUC64::ackVicIrq(uint8_t val) {
+    uint8_t left = vic->vicreg[0x19] & 0x0f & ~val;
+    if (left & vic->vicreg[0x1a] & 0x0f) {
+        left |= 0x80;
+    }
+    vic->vicreg[0x19] = left;
 }
 
 void CPUC64::setMem(uint16_t addr, uint8_t val) {
@@ -473,19 +492,18 @@ void CPUC64::setMem(uint16_t addr, uint8_t val) {
                 vic->vicreg[vicidx] = val;
                 vic->recordWrite(eff, vicidx, val, 0);
             } else if (vicidx == 0x19) {
-                // clear given bits
-                /*
-                // does not work for all games, e.g. bubble bobble
-                uint8_t act = vic->vicreg[vicidx];
-                act &= ~val;
-                if ((act & 7) == 0) {
-                  act &= ~0x80;
-                }
-                vic->vicreg[vicidx] = val;
-                */
-                vic->vicreg[vicidx] = 0;
+                ackVicIrq(val);
             } else if ((vicidx == 0x1e) || (vicidx == 0x1f)) {
                 vic->vicreg[vicidx] = 0;
+            } else if (vicidx == 0x1a) {
+                // Bit 7 of $d019 follows whether an enabled interrupt is
+                // pending.
+                vic->vicreg[0x1a] = val;
+                if (vic->vicreg[0x19] & val & 0x0f) {
+                    vic->vicreg[0x19] |= 0x80;
+                } else {
+                    vic->vicreg[0x19] &= 0x7f;
+                }
             } else if ((vicidx == 0x13) || (vicidx == 0x14)) {
                 // The light pen latch cannot be written.
             } else {

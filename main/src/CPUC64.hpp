@@ -196,6 +196,7 @@ public:
   uint8_t getMem(uint16_t addr) override;
   void setMem(uint16_t addr, uint8_t val) override;
   void rmwDummyWrite(uint16_t addr, uint8_t val) override;
+  void ackVicIrq(uint8_t val);
   uint8_t  vicWriteCycle() const;
   uint16_t vicWriteLine(uint8_t eff) const;
   void     rasterCompareOnWrite(uint16_t line, bool matchedBefore);

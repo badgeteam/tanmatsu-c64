@@ -186,6 +186,35 @@ static void testRmwFirstWrite()
     CHECK(vic.latchd012 == 0x8e, "INC $D012 left $d012 at $%02x, want $8e", vic.latchd012);
 }
 
+// A write to $d019 acknowledges the interrupts whose bits are one and leaves
+// the others. It used to clear all of them. INC $D019 and LSR $D019, the
+// usual acknowledge, do it with their first write, which writes back the
+// flags as read: the second write has bit 0 clear after LSR.
+static void testAckD019()
+{
+    printf("$d019 acknowledges only the bits written as one\n");
+    // LDA #$01 / STA $D019
+    const uint8_t prog[] = {0xa9, 0x01, 0x8d, 0x19, 0xd0};
+    memcpy(ram + PROG, prog, sizeof(prog));
+    setLine(0x40, 0x00);
+    vic.vicreg[0x1a] = 0x05;
+    vic.vicreg[0x19] = 0x85;  // raster and sprite-sprite
+    runFrom(10, 2);
+    CHECK(vic.vicreg[0x19] == 0x84, "after writing 1, $d019 holds $%02x, want $84", vic.vicreg[0x19]);
+
+    ram[PROG + 1] = 0x00;
+    vic.vicreg[0x19] = 0x81;
+    runFrom(10, 2);
+    CHECK(vic.vicreg[0x19] == 0x81, "writing 0 changed $d019 to $%02x", vic.vicreg[0x19]);
+
+    // LSR $D019 reads $f1, writes it back, then writes $78.
+    const uint8_t lsr[] = {0x4e, 0x19, 0xd0};
+    memcpy(ram + PROG, lsr, sizeof(lsr));
+    vic.vicreg[0x19] = 0x81;
+    runFrom(10, 1);
+    CHECK(vic.vicreg[0x19] == 0x00, "LSR $D019 left $d019 at $%02x, want $00", vic.vicreg[0x19]);
+}
+
 // A JAM stops the CPU and nothing else. It used to set cpuhalted, the pause
 // the menu takes, which stops the whole machine: the frame never ended, the
 // screen froze, and the host build hung until killed.
@@ -512,6 +541,7 @@ int main()
     testUnusedBitsReadAsOne();
     testCompareOnWrite();
     testRmwFirstWrite();
+    testAckD019();
     testJamStopsOnlyTheCpu();
     testCpuPort();
     testTimeOfDay();
