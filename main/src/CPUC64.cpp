@@ -445,6 +445,8 @@ void CPUC64::setMem(uint16_t addr, uint8_t val) {
                     // A bad line started part way through: DMA delay.
                     setBadLineBa(eff - 1, true);
                 }
+                // And the next line's, which an instruction can run into.
+                markSpriteTail();
                 // The colour nibble of the next opcode is what the VIC reads
                 // in the three cycles before it has the bus to itself.
                 vic->recordWrite(eff, 0x11, val & 0x7f, ram[pc]);
@@ -769,7 +771,12 @@ void CPUC64::executeUntilCycle(uint8_t untilCycles) {
 
         // The CIAs raise their interrupts on any cycle, and the 6510 takes
         // one between instructions if it came at least two cycles before.
+        uint8_t beforeInterrupt = numofcycles;
         if (takeInterrupt()) {
+            if (withDrive) {
+                // The drive owes itself the interrupt sequence too.
+                driveCycleDebt += static_cast<int>(static_cast<uint8_t>(numofcycles - beforeInterrupt));
+            }
             continue;
         }
 
@@ -884,6 +891,10 @@ uint8_t CPUC64::stalledEnd(uint8_t start, uint8_t length, uint8_t writes) const 
         while ((q < BA_POSITIONS) && baLow[q]) {
             q++;
         }
+        if ((q >= BA_POSITIONS) && tailBad) {
+            // Into the next line's bad line, which lets go in its cycle 55.
+            q = 63 + 54;
+        }
         length -= p - start;
         start = q;
     }
@@ -921,6 +932,12 @@ void CPUC64::markSpriteTail() {
     // Nothing else holds BA from cycle 55 on: the bad line ends at 54.
     for (uint8_t p = 54; p < BA_POSITIONS; p++) {
         baLow[p] = false;
+    }
+    // An instruction or interrupt that runs on past the end of the line can
+    // reach cycle 12 of the next, and if that is a bad line it waits there.
+    tailBad = vic->nextLineBad();
+    if (tailBad) {
+        markBa(63 + 12, BA_POSITIONS);
     }
     uint8_t next = vic->spriteFetchTail();
     for (uint8_t nr = 0; nr < 8; nr++) {
@@ -1018,10 +1035,16 @@ uint32_t CPUC64::ioCycle(uint16_t addr, bool write) const {
     return lineStart + numofcycles + offset;
 }
 
-// The IRQ sequence, which an NMI can take over like a BRK.
-void CPUC64::irqEntry() {
-    uint16_t vector = nmiHijacks() ? 0xfffa : 0xfffe;
+// The seven cycles of an interrupt sequence are two reads, three pushes and
+// the two reads of the vector, and the VIC stops it on a read as it would an
+// instruction. The vector is chosen after the pushes, so an NMI can still take
+// over an IRQ then, as it can a BRK.
+void CPUC64::interruptSequence(bool nmi) {
+    uint8_t pushed = stalledEnd(numofcycles, 5, 3);
+    numofcycles    = pushed - 5;
+    uint16_t vector = (nmi || nmiHijacks()) ? 0xfffa : 0xfffe;
     setPCToIntVec(getMem(vector) + (getMem(vector + 1) << 8), false);
+    numofcycles = stalledEnd(pushed, 2, 0);
 }
 
 bool CPUC64::nmiHijacks() {
@@ -1064,7 +1087,7 @@ bool CPUC64::takeInterrupt() {
         // the CPU gets to it (Lorenz's icr01).
         if (cia2.edge && (static_cast<int32_t>(now - lag - cia2.riseAt) >= 0)) {
             cia2.edge = false;
-            setPCToIntVec(getMem(0xfffa) + (getMem(0xfffb) << 8), false);
+            interruptSequence(true);
             entered = true;
             return true;
         }
@@ -1079,13 +1102,13 @@ bool CPUC64::takeInterrupt() {
     vicIrqWas = vicLine;
     if (!masked) {
         if (vicLine && (static_cast<int32_t>(now - lag - vicIrqAt) >= 0)) {
-            irqEntry();
+            interruptSequence(false);
             entered = true;
             return true;
         }
         cia1.catchUp(now - 1);
         if (cia1.activeBy(now - lag)) {
-            irqEntry();
+            interruptSequence(false);
             entered = true;
             return true;
         }

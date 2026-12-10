@@ -392,6 +392,44 @@ static void testNmiTakesOverBrk()
           "the handler's first instruction runs first", pushedPC(ram[0x11]));
 }
 
+static void testInterruptWaitsForNextBadLine()
+{
+    printf("an IRQ sequence that runs into the next line's bad line waits there\n");
+    // CLI / LDA #$1b / STA $d011 makes line $4b a bad line, and NOPs run to
+    // the end of line $4a. The IRQ is taken at position 70: two reads, three
+    // pushes, and its vector read at 75, past the bad line's start at 74, so
+    // it waits until that line's cycle 55, position 63 + 54.
+    uint8_t prog[80];
+    memset(prog, 0xea, sizeof(prog));
+    prog[0] = 0x58;
+    prog[1] = 0xa9;
+    prog[2] = 0x1b;
+    prog[3] = 0x8d;
+    prog[4] = 0x11;
+    prog[5] = 0xd0;
+    // Taken at 74 instead, the sequence's first read already waits: it runs
+    // from 117 and ends at 124.
+    const struct {
+        int     rise;
+        uint8_t until;
+        uint8_t want;
+    } cases[] = {{68, 120, 121}, {72, 125, 126}};
+    for (const auto& c : cases) {
+        uint32_t base = startInterruptProg(prog, sizeof(prog));
+        vic.rasterline      = 0x4a;
+        vic.badlinesenabled = true;
+        raiseIrq(cpu.cia1, base + c.rise);
+        cpu.executeUntilCycle(c.until);
+        dropIrq(cpu.cia1);
+        vic.badlinesenabled = false;
+        CHECK(cpu.getPC() == 0x2001, "an IRQ from %d: the PC is $%04x, want the handler's $2001", c.rise,
+              cpu.getPC());
+        // TSX takes two cycles after the sequence.
+        CHECK(cpu.numofcycles == c.want, "an IRQ from %d: the handler's TSX ended at %d, want %d", c.rise,
+              cpu.numofcycles, c.want);
+    }
+}
+
 int main()
 {
     printf("the C64's view of the VIC registers\n\n");
@@ -409,6 +447,7 @@ int main()
     testBranchHoldsInterrupt();
     testSeiAfterPoll();
     testNmiTakesOverBrk();
+    testInterruptWaitsForNextBadLine();
 
     printf("\n%d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;

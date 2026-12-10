@@ -864,6 +864,15 @@ bool VIC::badLineCondition() const
            badlinesenabled;
 }
 
+bool VIC::nextLineBad() const
+{
+    // As badLineCondition(), for the line after this one as $d011 stands now.
+    // Line $30 decides from DEN whether there are bad lines this frame.
+    uint16_t next = rasterline + 1;
+    bool enabled = (next == 0x30) ? ((vicreg[0x11] & 0x10) != 0) : badlinesenabled;
+    return (next >= 0x30) && (next <= 0xf7) && ((next & 7) == (vicreg[0x11] & 7)) && enabled;
+}
+
 void VIC::recordWrite(uint8_t cycle, uint8_t reg, uint8_t val, uint8_t bus)
 {
     // A write that leaves the register as it was changes nothing on screen,

@@ -55,6 +55,8 @@ private:
   // Marks where the sprites fetched at the end of the line hold BA, from the
   // VIC's state as it is now.
   void    markSpriteTail();
+  // The next line is a bad line, so BA stays low past the end of baLow[].
+  bool    tailBad = false;
   void    setBadLineBa(uint8_t from, bool on);
   void    markBa(int first, int last);
   uint8_t stalledEnd(uint8_t start, uint8_t length, uint8_t writes) const;
@@ -110,7 +112,7 @@ private:
   // Takes an NMI or IRQ that was raised two cycles before now, as the 6510
   // does. True if one was taken.
   bool takeInterrupt();
-  void irqEntry();
+  void interruptSequence(bool nmi);
   // The last instruction was a taken branch inside its page, which delays an
   // interrupt that came in its last cycle.
   bool branchHold = false;

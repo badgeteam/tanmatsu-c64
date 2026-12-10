@@ -185,6 +185,7 @@ class VIC {
     // The bad line condition for the current raster line and register state,
     // as Frodo's is_bad_line (src/VIC_SC.cpp).
     bool badLineCondition() const;
+    bool nextLineBad() const;
     bool rasterCompareMatches(uint16_t line) const;
     void raiseRasterIrq();
 
