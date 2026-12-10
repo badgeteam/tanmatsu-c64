@@ -90,6 +90,10 @@ uint8_t CPUC64::getMem(uint16_t addr) {
                 return (uint8_t)(rand & 0xff);
             } else if (sididx == 0x1c) {
                 return 0;
+            } else if ((sididx == 0x19 || sididx == 0x1a) && mouse.getMode() != C64Mouse::OFF) {
+                // POTX / POTY. CIA 1 port A bits 6 and 7 pick the control port
+                uint8_t lines = cia1.ciaReg[0x00] | ~cia1.ciaReg[0x02];
+                return (sididx == 0x19) ? mouse.potX(lines) : mouse.potY(lines);
             } else {
                 return sidreg[sididx];
             }
@@ -918,6 +922,8 @@ uint8_t CPUC64::getVirtJoyValue(bool port2) {
     if (padjoystickmode == port) {
         val &= c64emu->konsoolkb.getGamepadJoyValue();
     }
+    // A mouse's buttons are joystick lines too
+    val &= mouse.joyBits(port);
     return val;
 }
 
@@ -928,6 +934,15 @@ void CPUC64::updateJoystickPorts() {
     // and the gamepad are two independent players
     padjoystickmode =
         (port != 0 && menuDataStore->getBool("two_player")) ? (uint8_t)(3 - port) : port;
+
+    // The mouse moves once a frame, which is how often a 1351 driver reads it
+    mouse.setMode(menuDataStore->getInt("mouse_mode", C64Mouse::OFF), menuDataStore->getInt("mouse_port", 1));
+    int     dx = 0, dy = 0;
+    uint8_t buttons = 0;
+    c64emu->konsoolkb.takeMouse(&dx, &dy, &buttons);
+    mouse.addMotion(dx, dy);
+    mouse.setButtons(buttons);
+    mouse.frame();
 }
 
 void CPUC64::setPC(uint16_t newPC) {

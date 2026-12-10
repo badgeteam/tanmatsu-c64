@@ -1,6 +1,7 @@
 #include "MainMenu.hpp"
 #include "Config.hpp"
 #include "C64Emu.hpp"
+#include "C64Mouse.hpp"
 #include "LoadMenu.hpp"
 #include "MenuDataStore.hpp"
 #include "UsbLoadMenu.hpp"
@@ -40,6 +41,30 @@ static std::string joystickPortTitle(int port)
     return "Joystick port: " + std::to_string(port);
 }
 
+// Data store keys for the mouse: what it pretends to be, and its control port
+static const char* const MOUSE_MODE_VALUE_NAME = "mouse_mode";
+static const char* const MOUSE_PORT_VALUE_NAME = "mouse_port";
+
+// The 1351 and the KoalaPad were both usually plugged into port 1
+static const int MOUSE_PORT_DEFAULT = 1;
+
+static std::string mouseModeTitle(int mode)
+{
+    switch (mode) {
+        case C64Mouse::MOUSE_1351:
+            return "USB mouse: 1351 mouse";
+        case C64Mouse::KOALAPAD:
+            return "USB mouse: KoalaPad";
+        default:
+            return "USB mouse: off";
+    }
+}
+
+static std::string mousePortTitle(int port)
+{
+    return "Mouse port: " + std::to_string(port);
+}
+
 MainMenu::MainMenu(std::string title, MenuBaseClass* previousMenu, MenuController* menuController)
     : MenuBaseClass(title, previousMenu, menuController)
 {
@@ -59,6 +84,10 @@ void MainMenu::update()
             item.title = sidModelTitle(menuDataStore->getInt(SID_MODEL_VALUE_NAME, DEFAULT_SIDMODEL));
         } else if (item.value_name == DIGI_BOOST_VALUE_NAME) {
             item.title = digiBoostTitle(menuDataStore->getBool(DIGI_BOOST_VALUE_NAME, true));
+        } else if (item.value_name == MOUSE_MODE_VALUE_NAME) {
+            item.title = mouseModeTitle(menuDataStore->getInt(MOUSE_MODE_VALUE_NAME, C64Mouse::OFF));
+        } else if (item.value_name == MOUSE_PORT_VALUE_NAME) {
+            item.title = mousePortTitle(menuDataStore->getInt(MOUSE_PORT_VALUE_NAME, MOUSE_PORT_DEFAULT));
         }
     }
 }
@@ -159,6 +188,37 @@ bool MainMenu::init()
     two_player->value_name = "two_player";
     menuDataStore->set("two_player", false);
     items.push_back(*two_player);
+
+    // A USB mouse, seen by the C64 as a 1351 mouse (GEOS and other mouse
+    // programs) or as a KoalaPad (KoalaPaint). Off by default, since either
+    // one takes over two joystick lines on its port.
+    MenuItem* mouse_mode   = new MenuItem();
+    mouse_mode->id         = id_count++;
+    mouse_mode->type       = MenuItemType::ACTION;
+    mouse_mode->value_name = MOUSE_MODE_VALUE_NAME;
+    mouse_mode->title      = mouseModeTitle(C64Mouse::OFF);
+    menuDataStore->set(MOUSE_MODE_VALUE_NAME, (int)C64Mouse::OFF);
+    mouse_mode->action = [](MenuItem* item) {
+        (void)item;
+        MenuDataStore* menuDataStore = MenuDataStore::getInstance();
+        int            mode          = (menuDataStore->getInt(MOUSE_MODE_VALUE_NAME, C64Mouse::OFF) + 1) % 3;
+        menuDataStore->set(MOUSE_MODE_VALUE_NAME, mode);
+    };
+    items.push_back(*mouse_mode);
+
+    MenuItem* mouse_port   = new MenuItem();
+    mouse_port->id         = id_count++;
+    mouse_port->type       = MenuItemType::ACTION;
+    mouse_port->value_name = MOUSE_PORT_VALUE_NAME;
+    mouse_port->title      = mousePortTitle(MOUSE_PORT_DEFAULT);
+    menuDataStore->set(MOUSE_PORT_VALUE_NAME, MOUSE_PORT_DEFAULT);
+    mouse_port->action = [](MenuItem* item) {
+        (void)item;
+        MenuDataStore* menuDataStore = MenuDataStore::getInstance();
+        int port = menuDataStore->getInt(MOUSE_PORT_VALUE_NAME, MOUSE_PORT_DEFAULT) == 1 ? 2 : 1;
+        menuDataStore->set(MOUSE_PORT_VALUE_NAME, port);
+    };
+    items.push_back(*mouse_port);
 
     // Speaker audio enable/disable
     MenuItem* speaker_emu   = new MenuItem();

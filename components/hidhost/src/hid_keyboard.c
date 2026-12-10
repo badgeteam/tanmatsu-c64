@@ -13,6 +13,7 @@
 
 #include "hid_gamepad.h"
 #include "hid_gamepad_c64.h"
+#include "hid_mouse.h"
 
 static const char *TAG = "hid_kbd";
 
@@ -236,27 +237,6 @@ static inline bool key_found(const uint8_t *const src,
 }
 
 /**
- * @brief Makes new line depending on report output protocol type
- *
- * @param[in] proto Current protocol to output
- */
-static void hid_print_new_device_report_header(hid_protocol_t proto)
-{
-    static hid_protocol_t prev_proto_output = -1;
-
-    if (prev_proto_output != proto) {
-        prev_proto_output = proto;
-        if (proto == HID_PROTOCOL_MOUSE) {
-            ESP_LOGI(TAG, "Mouse");
-        } else if (proto == HID_PROTOCOL_KEYBOARD) {
-            ESP_LOGI(TAG, "Keyboard");
-        } else {
-            ESP_LOGI(TAG, "Generic");
-        }
-    }
-}
-
-/**
  * @brief USB HID Host Keyboard Interface report callback handler
  *
  * @param[in] data    Pointer to input report data buffer
@@ -319,37 +299,6 @@ static void hid_host_keyboard_release_all(void)
 }
 
 /**
- * @brief USB HID Host Mouse Interface report callback handler
- *
- * @param[in] data    Pointer to input report data buffer
- * @param[in] length  Length of input report data buffer
- */
-static void hid_host_mouse_report_callback(const uint8_t *const data, const int length)
-{
-    hid_mouse_input_report_boot_t *mouse_report = (hid_mouse_input_report_boot_t *)data;
-
-    if (length < sizeof(hid_mouse_input_report_boot_t)) {
-        return;
-    }
-
-    static int x_pos = 0;
-    static int y_pos = 0;
-
-    // Calculate absolute position from displacement
-    x_pos += mouse_report->x_displacement;
-    y_pos += mouse_report->y_displacement;
-
-    hid_print_new_device_report_header(HID_PROTOCOL_MOUSE);
-
-    ESP_LOGI(TAG, "X: %06d\tY: %06d\t|%c|%c|",
-       x_pos, y_pos,
-       (mouse_report->buttons.button1 ? 'o' : ' '),
-       (mouse_report->buttons.button2 ? 'o' : ' ')
-    );
-}
-
-
-/**
  * @brief USB HID Host interface callback
  *
  * @param[in] hid_device_handle  HID Device handle
@@ -385,7 +334,8 @@ void hid_host_interface_callback(hid_host_device_handle_t hid_device_handle,
             }
         } else if (HID_PROTOCOL_MOUSE == dev_params.proto) {
             if (HID_SUBCLASS_BOOT_INTERFACE == dev_params.sub_class) {
-                hid_host_mouse_report_callback(data, data_length);
+                // Not logged: a mouse reports up to a thousand times a second
+                hid_mouse_handle_boot_report(data, (int)data_length);
             }
         } else {
             // Anything that is neither a keyboard nor a mouse is assumed to be a gamepad
@@ -401,6 +351,8 @@ void hid_host_interface_callback(hid_host_device_handle_t hid_device_handle,
         } else if (HID_PROTOCOL_KEYBOARD == dev_params.proto &&
                    HID_SUBCLASS_BOOT_INTERFACE == dev_params.sub_class) {
             hid_host_keyboard_release_all();
+        } else if (HID_PROTOCOL_MOUSE == dev_params.proto) {
+            hid_mouse_disconnect();
         }
         ESP_ERROR_CHECK_WITHOUT_ABORT(hid_host_device_close(hid_device_handle));
         break;

@@ -18,6 +18,7 @@
 #define CPUC64_H
 
 #include <stdint.h>
+#include "C64Mouse.hpp"
 #include "CIA.hpp"
 #include "CPU6502.hpp"
 #include "drive/Drive1541.hpp"
@@ -55,6 +56,8 @@ private:
   uint8_t *kernalrom;
   uint8_t *charrom;
   Joystick joystick;
+  // A USB mouse as a 1351 or a KoalaPad, off unless the menu turns it on
+  C64Mouse mouse;
   MenuDataStore* menuDataStore = MenuDataStore::getInstance();
 
   uint8_t sidreg[0x100];

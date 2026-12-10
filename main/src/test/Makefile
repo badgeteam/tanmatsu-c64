@@ -7,8 +7,9 @@
 # cycle_test checks the timing that suite is blind to, which is what fast
 # loaders depend on. vic_test checks the pixels the VIC actually produces,
 # which nothing else does: every other check on the VIC compares one build
-# against another and can only say that something changed.
-# Run just one with `make klaus`, `make cycles` or `make vic`.
+# against another and can only say that something changed. mouse_test checks
+# what a USB mouse looks like to the C64 as a 1351 or a KoalaPad.
+# Run just one with `make klaus`, `make cycles`, `make vic` or `make mouse`.
 
 CXX      ?= g++
 CXXFLAGS ?= -std=gnu++11 -Wall -Wextra -O2 -g
@@ -21,8 +22,10 @@ CYCLE_SRCS  = cycle_test.cpp ../CPU6502.cpp
 VIC_SRCS    = vic_test.cpp ../VIC.cpp ../sid/sid.cpp
 VIC_FLAGS   = -std=gnu++17 -O2 -g -DHOST_BUILD -I.. -I../../../host/shim
 
-.PHONY: run klaus cycles vic clean
-run: klaus cycles vic
+MOUSE_SRCS  = mouse_test.cpp ../C64Mouse.cpp
+
+.PHONY: run klaus cycles vic mouse clean
+run: klaus cycles vic mouse
 
 klaus: cpu_test
 	./cpu_test 6502_functional_test.bin
@@ -42,5 +45,11 @@ vic: vic_test
 vic_test: $(VIC_SRCS) ../VIC.hpp
 	$(CXX) $(VIC_FLAGS) -o $@ $(VIC_SRCS)
 
+mouse: mouse_test
+	./mouse_test
+
+mouse_test: $(MOUSE_SRCS) ../C64Mouse.hpp
+	$(CXX) $(CXXFLAGS) -I.. -o $@ $(MOUSE_SRCS)
+
 clean:
-	rm -f cpu_test cycle_test vic_test
+	rm -f cpu_test cycle_test vic_test mouse_test
