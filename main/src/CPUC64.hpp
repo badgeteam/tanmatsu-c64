@@ -119,6 +119,8 @@ public:
   uint8_t getSP();
   uint8_t getSR();
   uint16_t getPC();
+  // Whether $d000-$dfff shows the I/O chips, for the host build's debug cartridge.
+  bool ioVisible() const { return bankDIO; }
 
   uint32_t numofcyclespersecond;
   std::atomic<uint16_t> adjustcycles;

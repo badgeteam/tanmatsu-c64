@@ -41,7 +41,26 @@ static unsigned char* loadRom(const std::string& path, size_t size)
 
 // The sixteen C64 colours as RGB565, matching the board driver's table.
 static uint8_t  ram[65536];
-static CPUC64   cpu;
+// VICE's debug cartridge (-debugcart, src/c64/cart/debugcart.c): a write to
+// $d7ff ends the run, and the value written is the exit code. The VICE test
+// programs report that way, 0 for pass and $ff for fail. It is an I/O device,
+// so it only sees the write while the I/O area is mapped in.
+static bool debugCart = false;
+
+class HostCPU : public CPUC64 {
+   public:
+    void setMem(uint16_t addr, uint8_t val) override
+    {
+        if (debugCart && (addr == 0xd7ff) && ioVisible()) {
+            printf("DBGCART: exit(%d)\n", val);
+            fflush(nullptr);
+            _exit(val);
+        }
+        CPUC64::setMem(addr, val);
+    }
+};
+
+static HostCPU  cpu;
 static VIC      vic;
 static SID      sid;
 static C64Emu   emu;
@@ -185,6 +204,7 @@ int main(int argc, char** argv)
         else if (a == "--autostart") autostart = true;
         else if (a == "--dumpmem" && i + 1 < argc) memDump = argv[++i];
         else if (a == "--rom-dir" && i + 1 < argc) romDir = argv[++i];
+        else if (a == "--debugcart") debugCart = true;
         else {
             fprintf(stderr,
                     "usage: %s [--frames N] [--screenshot out.ppm] [--shot-every N] [--seed N]\n"
@@ -192,6 +212,7 @@ int main(int argc, char** argv)
                     "          [--disk2 next.d64 --swap-at N] ...\n"
                     "          [--prg p.prg] [--type \"LOAD*,8,1\\rRUN\\r\"]\n"
                     "          [--sys addr] [--autostart] [--dumpmem out.bin]\n"
+                    "          [--debugcart]   (a write to $d7ff exits with that value, as in VICE)\n"
                     "          [--rom-dir dir]   (kernal-901227-03.bin, basic-901226-01.bin,\n"
                     "                             chargen-901225-01.bin; default /usr/share/vice/C64)\n"
                     "\n"
@@ -305,7 +326,9 @@ int main(int argc, char** argv)
             fprintf(stderr, "starting at $%04x\n", sysAddr);
             cpu.setPC(sysAddr);
         }
-        if (i > 100) feedKeyboard();
+        // With a program injected, wait for it before typing: a RUN typed
+        // before frame 150 runs an empty program.
+        if (i > ((prgPath != nullptr) ? 155 : 100)) feedKeyboard();
         for (int s = 0; s < numSwapDisks; s++) {
             if (i != swapFrame[s]) continue;
             fprintf(stderr, "frame %ld: swapping in %s\n", i, swapPath[s]);
