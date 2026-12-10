@@ -2,9 +2,18 @@
 
 ## Introduction
 
-This application is a functional C64 emulator that run on the [Konsool/Tanmatsu](https://badge.team/docs/badges/konsool/) device.
+A Commodore 64 emulator for the [Tanmatsu and Konsool](https://badge.team/docs/badges/konsool/)
+badges (ESP32-P4). It shows the C64 on the 800×480 panel at 50 frames a second,
+plays the SID through the badge's speaker, and takes the badge keyboard, a USB
+keyboard, a USB gamepad or a USB mouse as input. A .d64 can be loaded through
+an emulated 1541 drive, so fast loaders and multi-part demos work.
 
-On the Konsool device, the emulator both outputs audio and video and accepts keyboard input.
+It started as [T-HMI-C64](https://github.com/retroelec/T-HMI-C64) by retroelec.
+Since then, much of it has been rewritten to follow other emulators where they
+are more accurate: the 1541, the CIAs and the VIC-II's timing follow
+[Frodo](https://github.com/cebix/frodo4), and the disk formats, the CBM DOS
+texts and the mouse follow [VICE](https://vice-emu.sourceforge.io/).
+[Where the code comes from](#where-the-code-comes-from) lists each part.
 
 ## Usage
 
@@ -22,11 +31,12 @@ The following keys are used:
 | Up/Down        | Move up and down the menus. |
 | Enter          | Activate a menu item        |
 | ESC            | Go back one menu up         |
+| Fn+F1          | Type `LOAD"*",8,1` and `RUN` |
 
 
 Since the menu structure is still being developed, I'm going to not document more details at this time.
 
-## Games / Sofware
+## Games / Software
 
 ### Supported file formats
 
@@ -128,17 +138,24 @@ actual drive: a second 6502, its 2K of RAM, the DOS ROM, both 6522s and the
 disk surface as GCR. Fast loaders work because there is now a drive for them
 to upload their code into.
 
-### You need to supply the ROM
+### The ROMs
 
-The 1541 DOS ROM is a 16K copyrighted binary and is not shipped with this
-firmware. Put your own copy on the card next to the disk images:
+The C64's KERNAL, BASIC and character ROMs and the 1541 DOS ROM are not in
+this repository and not compiled into the firmware. The app repository installs
+them with the app, into `/int/apps/nl.ranzbak.c64/` as `kernal.bin`,
+`basic.bin`, `charset.bin` and `1541.bin`, and the emulator reads them from
+there, or from `/sd/apps/nl.ranzbak.c64/`. An app installed from the app repository
+therefore needs nothing more.
+
+A ROM on the SD card takes precedence for the drive. To try another DOS
+version, put it next to the disk images:
 
 ```
 /c64prg/1541.rom      exactly 16384 bytes
 ```
 
-A VICE install already has one, in `/usr/share/vice/DRIVES/`, and there is a
-target that finds it, checks the size and puts it where it belongs:
+A VICE install has DOS ROMs in `/usr/share/vice/DRIVES/`, and there is a
+target that finds one, checks the size and puts it where it belongs:
 
 ```bash
 make drive-rom                                   # drops ./1541.rom to copy by hand
@@ -157,14 +174,8 @@ rename it:
 Anything that is not exactly 16384 bytes is rejected, with the size it found in
 the log.
 
-Without the ROM the menu option turns itself back off and the Kernal traps stay
-in charge, which is a perfectly good way to run most software.
-
-The C64's own KERNAL, BASIC and character ROMs are not compiled in either. The
-app repository installs them with the app, into `/int/apps/team.badge.c64/` as
-`kernal.bin`, `basic.bin` and `charset.bin`, and the emulator reads them from
-there (or from `/sd/apps/team.badge.c64/`). The app used to be
-`nl.ranzbak.c64`, and those folders are still searched, after the new ones.
+Without a DOS ROM the menu option turns itself back off and the Kernal traps
+stay in charge, which is a good way to run most software.
 
 ### What it does
 
@@ -175,8 +186,10 @@ when both let go. The drive answers on the bus through VIA 1, including the
 gate that holds DATA low until it has acknowledged an ATN.
 
 The two CPUs are interleaved an instruction at a time, following Frodo:
-whichever has fallen behind on cycles runs next. That is not cycle exact, but
-it keeps them close enough for loaders that hand bytes back and forth.
+whichever has fallen behind on cycles runs next. When the C64 reads or writes
+`$DD00`, the drive is first brought up to the exact cycle of that access, so a
+fast loader that reads the bus on a fixed beat sees the bits the drive put
+there on that cycle.
 
 Sectors are GCR encoded on the fly into a track image, and the head advances
 one byte each time the drive reads port A of VIA 2, which is Frodo's model
@@ -245,7 +258,30 @@ the program expects (usually 1). It is off by default.
 USB hubs are enabled, so a mouse and a USB disk should work together through
 one; that has not been tried yet.
 
-## Perquisites
+## How accurate it is
+
+- **6510.** All documented opcodes, and the undocumented ones that loaders
+  and demos use, with their cycle counts. The CPU stops on the cycles that the VIC takes
+  the bus (bad lines, sprite fetches), on its first read in that window, as
+  the chip does. Interrupts are taken between instructions, once the line has
+  been up for two cycles.
+- **VIC-II.** A line is drawn from the registers as they are at its end, which
+  is fast. A line in which the CPU writes the VIC is instead stepped through
+  its 63 cycles, after Frodo's cycle-exact VIC: bad lines, DMA delay, the
+  border flip-flops, and the sprite sequencer with its DMA and Y-expansion
+  logic. Raster splits, FLD, VSP, opened borders and stretched sprites work.
+  Sprites are drawn a line at a time, so a sprite register changed in the
+  middle of a sprite takes effect on the next line.
+- **CIAs.** Cycle exact, after Frodo's single-cycle 6526: timers, their delay
+  lines, the interrupt delay and the timer B bug.
+- **SID.** cSID by Hermit, at 22050 Hz. It sounds right while the emulation
+  keeps real time; when it falls behind, the sound breaks up.
+- **1541.** A real drive CPU running the DOS ROM, see above.
+
+When the badge cannot draw a frame in time, it skips drawing it (up to three
+in a row) but still emulates it, so the C64 keeps real time.
+
+## Prerequisites
 
 ### Install the build dependencies
 
@@ -310,13 +346,30 @@ misbehaving in ways that are painful to track down on hardware. The suite
 image is vendored in `main/src/test`; it is Copyright (C) 2012-2015 Klaus
 Dormann under the GPL version 3, the same licence as this project.
 
+## The host build
+
+`host/` builds the whole emulator for a normal Linux machine, without ESP-IDF
+or a badge. It runs a program or a disk for a number of frames and writes a
+screenshot and, if asked, all 64K of RAM. A run repeats exactly, so it is the
+way to check that a change leaves demos the same.
+
+```bash
+make -C host -j8
+./host/c64host --frames 400 --prg demo.prg --autostart --screenshot out.ppm
+./host/c64host --frames 900 --truedrive --drive-rom 1541.rom \
+    --disk side1.d64 --type $'LOAD"*",8,1\rRUN\r' --screenshot out.ppm
+```
+
+It reads the C64 ROMs from `--rom-dir`, by default a VICE install's
+`/usr/share/vice/C64`.
+
 ## Upload to the Tanmatsu
 
 Put the badge in BadgeLink mode from the launcher, then:
 
 ```bash
 make badgelink    # once: fetches the badgelink tool
-make install      # builds, then uploads into AppFS as team.badge.c64
+make install      # builds, then uploads into AppFS as nl.ranzbak.c64
 make run          # starts it
 ```
 
@@ -346,34 +399,39 @@ In VsCodium this can be done using the following statement in the settings.json
 ]
 ```
 
-## Credits
+## Where the code comes from
 
-The drive emulation follows [Frodo](https://github.com/cebix/frodo4) by
-Christian Bauer, both halves of it: the Kernal trap approach and the real
-1541. The Kernal status byte values come from its `IEC.h`, the GCR tables and
-sector layout from `1541job.cpp`, and the serial port behaviour and CPU
-interleaving from `CPU1541.cpp` and `C64.cpp`.
+Many thanks to [retroelec](https://github.com/retroelec), who wrote
+[T-HMI-C64](https://github.com/retroelec/T-HMI-C64), the emulator this one is
+based on. Ranzbak ported it to the Konsool and Tanmatsu for Badge.Team in 2025.
 
-The directory listing layout, the status message format and the CBM DOS error
-texts are ported from [VICE](https://vice-emu.sourceforge.io/), and the
-handling of malformed .t64 containers follows
-[t64fix](https://github.com/Compyx/t64fix).
+| Part | Origin |
+| --- | --- |
+| 6510 core, memory map, keyboard, joystick | T-HMI-C64, extended here (undocumented opcodes, cycle timing, bus stalls) |
+| VIC-II | T-HMI-C64's line renderer; the cycle path, sprite sequencer and borders follow Frodo's `VIC_SC.cpp` |
+| CIAs | Frodo's single-cycle 6526, `CIA_SC.cpp` |
+| SID | [cSID](http://hermit.sidrip.com) by Hermit (Mihaly Horvath), WTFPL, as changed in T-HMI-C64 |
+| 1541: CPU interleaving, serial bus, GCR, head, Kernal traps | Frodo: `CPU1541.cpp`, `C64.cpp`, `1541job.cpp`, `IEC.h` |
+| 1541: track sizes, stepper, disk swap timing | VICE, `src/drive/rotation.c` and friends |
+| Directory layout, status messages, CBM DOS error texts | VICE, `vdrive-dir.c`, `vdrive-command.c` |
+| 1351 mouse and KoalaPad | VICE, `src/joyport/mouse.c`, `mouse_1351.c` |
+| Keyboard map | The PETSCIIBOARD keymap for VICE by Perifractic's Retro Recipes |
+| Malformed .t64 handling | [t64fix](https://github.com/Compyx/t64fix) |
+| USB gamepad report parser | [konsool-HID](https://github.com/annejan/konsool-HID), MIT |
+| Event handler, SD card mount, icons | The Tanmatsu launcher, MIT |
+| CPU test | [Klaus Dormann's functional test](https://github.com/Klaus2m5/6502_65C02_functional_tests), GPL v3 |
 
-Frodo and VICE are both GPL version 2 or later, which is compatible with this
-project's GPL version 3.
-
-## Many many credits for the person who wrote the emulator this is based on
-
-[retrolec](https://github.com/retroelec/T-HMI-C64/commits?author=retroelec)
-
-[T-HMI-C64](https://github.com/retroelec/T-HMI-C64)
+Frodo is by Christian Bauer. Frodo and VICE are both GPL version 2 or later,
+which is compatible with this project's GPL version 3. Where code or behaviour
+was taken from either, the file says so.
 
 ## License & Copyright
 
-
-Modified 2025 Ranzbak Badge.Team
-
 Copyright (C) 2024 retroelec <retroelec42@gmail.com>
+
+Modified 2025 Ranzbak, Badge.Team
+
+Copyright (C) 2025-2026 Konsool 64 contributors
 
 This program is free software; you can redistribute it and/or modify it
 under the terms of the GNU General Public License as published by the

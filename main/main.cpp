@@ -335,12 +335,10 @@ extern "C" void app_main(void)
 
     sd_mount();
 
-    // The app moved from nl.ranzbak.c64 to team.badge.c64 in the app
-    // repository. The launcher installs the ROMs under the new slug; the old
-    // one is still searched, last, for a badge that has only the old install.
-#define C64_ROM_PATHS(file)                                                                       \
-    "/sd/apps/team.badge.c64/" file, "/int/apps/team.badge.c64/" file, "/sd/apps/nl.ranzbak.c64/" file, \
-        "/int/apps/nl.ranzbak.c64/" file
+    // The launcher installs an app's assets in /int/apps/<slug>. The slug
+    // stays nl.ranzbak.c64: the app repository cannot rename an app without
+    // breaking updates for badges that already have it.
+#define C64_ROM_PATHS(file) "/sd/apps/nl.ranzbak.c64/" file, "/int/apps/nl.ranzbak.c64/" file
     static const char* const kernalPaths[]  = {C64_ROM_PATHS("kernal.bin"), NULL};
     static const char* const basicPaths[]   = {C64_ROM_PATHS("basic.bin"), NULL};
     static const char* const charsetPaths[] = {C64_ROM_PATHS("charset.bin"), NULL};

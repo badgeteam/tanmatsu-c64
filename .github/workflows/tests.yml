@@ -28,3 +28,15 @@ jobs:
       # instructions, a few seconds.
       - name: 6502 functional test suite
         run: make -C main/src/test run
+
+  reuse:
+    name: REUSE licensing
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # Every file needs a copyright and a licence, from its own header or
+      # from REUSE.toml. A new file that has neither fails here.
+      - name: REUSE lint
+        uses: fsfe/reuse-action@v5

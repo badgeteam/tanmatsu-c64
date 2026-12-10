@@ -1,0 +1,142 @@
+version = 1
+SPDX-PackageName = "Konsool 64"
+SPDX-PackageSupplier = "Badge.Team"
+SPDX-PackageDownloadLocation = "https://github.com/badgeteam/tanmatsu-c64"
+
+# Where several annotations match a file, the last one in this file wins.
+# "aggregate" keeps the copyright notices already written in a file's own
+# header and adds these to them.
+#
+# The C64 KERNAL, BASIC and character ROMs and the 1541 DOS ROM are not in
+# this repository; see the README.
+
+# Everything not named below.
+[[annotations]]
+path = "**"
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2025-2026 Konsool 64 contributors"
+SPDX-License-Identifier = "GPL-3.0-or-later"
+
+# T-HMI-C64 by retroelec, the emulator this one started from. Most of its
+# files say so in their own header; these do not.
+[[annotations]]
+path = [
+    "main/src/T_HMI.cpp",
+    "main/src/SDCard.cpp",
+    "main/src/JoystickInitializationException.h",
+    "main/src/listactions.asm",
+    "main/src/listactions.h",
+    "main/src/loadactions.asm",
+    "main/src/loadactions.h",
+    "main/src/saveactions.asm",
+    "main/src/saveactions.hpp",
+    "main/src/rm67162/**",
+    "main/src/sid/i2s.cpp",
+    "main/src/sid/i2s.hpp",
+]
+precedence = "aggregate"
+SPDX-FileCopyrightText = [
+    "2024 retroelec <retroelec42@gmail.com>",
+    "2025-2026 Konsool 64 contributors",
+]
+SPDX-License-Identifier = "GPL-3.0-or-later"
+
+# Behaviour taken from Frodo, GPL-2.0-or-later, used here under version 3.
+[[annotations]]
+path = [
+    "main/src/CIA.cpp",
+    "main/src/CIA.hpp",
+    "main/src/VIC.cpp",
+    "main/src/VIC.hpp",
+    "main/src/CPUC64.cpp",
+    "main/src/drive/Gcr.cpp",
+    "main/src/drive/Gcr.hpp",
+    "main/src/drive/Drive1541.cpp",
+    "main/src/drive/Drive1541.hpp",
+    "main/src/drive/DiskController.cpp",
+    "main/src/drive/DiskController.hpp",
+    "main/src/drive/Via6522.cpp",
+    "main/src/drive/Via6522.hpp",
+]
+precedence = "aggregate"
+SPDX-FileCopyrightText = [
+    "Christian Bauer (Frodo)",
+    "2025-2026 Konsool 64 contributors",
+]
+SPDX-License-Identifier = "GPL-3.0-or-later"
+
+# Behaviour, formats and texts taken from VICE, GPL-2.0-or-later, used here
+# under version 3.
+[[annotations]]
+path = [
+    "main/src/drive/CbmDos.cpp",
+    "main/src/drive/CbmDos.hpp",
+    "main/src/drive/D64Disk.cpp",
+    "main/src/drive/D64Disk.hpp",
+    "main/src/drive/IecBus.cpp",
+    "main/src/drive/IecBus.hpp",
+    "main/src/drive/IecDevice.hpp",
+    "main/src/C64Mouse.cpp",
+    "main/src/C64Mouse.hpp",
+    "main/src/kbmatrix.hpp",
+    "tools/gen_kbmatrix.py",
+]
+precedence = "aggregate"
+SPDX-FileCopyrightText = [
+    "The VICE team",
+    "2025-2026 Konsool 64 contributors",
+]
+SPDX-License-Identifier = "GPL-3.0-or-later"
+
+# cSID by Hermit, under the WTFPL, as changed for T-HMI-C64 and here.
+[[annotations]]
+path = ["main/src/sid/sid.cpp", "main/src/sid/sid.hpp", "main/src/sid/precalc.hpp"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = [
+    "2017 Mihaly Horvath (Hermit)",
+    "2024 retroelec <retroelec42@gmail.com>",
+    "2025-2026 Konsool 64 contributors",
+]
+SPDX-License-Identifier = "WTFPL AND GPL-3.0-or-later"
+
+# Klaus Dormann's 6502 functional test, assembled.
+[[annotations]]
+path = "main/src/test/6502_functional_test.bin"
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2012-2015 Klaus Dormann"
+SPDX-License-Identifier = "GPL-3.0-or-later"
+
+# The gamepad report parser, from konsool-HID.
+[[annotations]]
+path = [
+    "components/hidhost/src/hid_gamepad.c",
+    "components/hidhost/include/hid_gamepad_c64.h",
+]
+precedence = "aggregate"
+SPDX-FileCopyrightText = [
+    "2025 Badge.Team",
+    "2025-2026 Konsool 64 contributors",
+]
+SPDX-License-Identifier = "MIT"
+
+# The event handler, the SD card mount and the icon loader, from the
+# Tanmatsu launcher.
+[[annotations]]
+path = [
+    "main/global_event_handler.c",
+    "main/global_event_handler.h",
+    "main/sdcard.c",
+    "main/sdcard.h",
+    "main/icons.c",
+    "main/icons.h",
+]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2025-2026 Nicolai Electronics"
+SPDX-License-Identifier = "MIT"
+
+# The PETSCIIBOARD keymap that kbmatrix.hpp is generated from.
+[[annotations]]
+path = "VICE-GTK3-Keymap v0.91 beta.vkm"
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2023 Perifractic, Retro Recipes"
+SPDX-License-Identifier = "LicenseRef-Retro-Recipes-Keymap"
