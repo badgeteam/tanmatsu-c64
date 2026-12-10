@@ -186,6 +186,27 @@ static void testRmwFirstWrite()
     CHECK(vic.latchd012 == 0x8e, "INC $D012 left $d012 at $%02x, want $8e", vic.latchd012);
 }
 
+// A JAM stops the CPU and nothing else. It used to set cpuhalted, the pause
+// the menu takes, which stops the whole machine: the frame never ended, the
+// screen froze, and the host build hung until killed.
+static void testJamStopsOnlyTheCpu()
+{
+    printf("a JAM stops the CPU until a reset, and the machine runs on\n");
+    // NOP / JAM / NOP
+    const uint8_t prog[] = {0xea, 0x02, 0xea};
+    memcpy(ram + PROG, prog, sizeof(prog));
+    setLine(0x40, 0x00);
+    cpu.setPC(PROG);
+    cpu.numofcycles = 0;
+    cpu.executeUntilCycle(63);
+    CHECK(cpu.jammed, "the JAM did not stop the CPU");
+    CHECK(!cpu.cpuhalted, "the JAM paused the whole machine");
+    CHECK(cpu.getPC() == PROG + 2, "the CPU went on past the JAM to $%04x", cpu.getPC());
+    CHECK(cpu.numofcycles < 63, "the jammed CPU still spent the line");
+    cpu.setPC(PROG);
+    CHECK(!cpu.jammed, "setting the PC did not clear the JAM");
+}
+
 int main()
 {
     printf("the C64's view of the VIC registers\n\n");
@@ -197,6 +218,7 @@ int main()
     testUnusedBitsReadAsOne();
     testCompareOnWrite();
     testRmwFirstWrite();
+    testJamStopsOnlyTheCpu();
 
     printf("\n%d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;

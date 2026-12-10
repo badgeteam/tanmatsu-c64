@@ -699,7 +699,7 @@ void CPUC64::executeUntilCycle(uint8_t untilCycles) {
     bool withDrive = trueDriveEnabled && drive.ready();
 
     while (numofcycles < untilCycles) {
-        if (cpuhalted) {
+        if (cpuhalted || jammed) {
             break;
         }
 
@@ -868,7 +868,7 @@ void CPUC64::cmd6502halt() {
         execute(OPCODE_RTS);
         return;
     }
-    cpuhalted = true;
+    jammed = true;
     ESP_LOGE(TAG, "illegal code, cpu halted, pc = %x", pc - 1);
 }
 
@@ -1014,7 +1014,7 @@ void IRAM_ATTR CPUC64::run() {
         // draw rasterline
         vic->drawRasterline();
         // The NMI line is shared, and an edge on it is what counts.
-        if (restorenmi && !cia2.irqLine) {
+        if (restorenmi && !cia2.irqLine && !jammed) {
             restorenmi = false;
             setPCToIntVec(getMem(0xfffa) + (getMem(0xfffb) << 8), false);
         }
@@ -1072,6 +1072,7 @@ void CPUC64::feedKeyboard() {
 
 void CPUC64::initMemAndRegs() {
     ESP_LOGI(TAG, "CPUC64::initMemAndRegs");
+    jammed = false;
     setMem(0, 0x2f);
     setMem(1, 0x37);
     setMem(0x8004, 0);
@@ -1148,7 +1149,8 @@ void CPUC64::updateJoystickPorts() {
 
 void CPUC64::setPC(uint16_t newPC) {
     std::lock_guard<std::mutex> lock(pcMutex);
-    pc = newPC;
+    pc     = newPC;
+    jammed = false;
 }
 
 void CPUC64::exeSubroutine(uint16_t addr, uint8_t rega, uint8_t regx, uint8_t regy) {

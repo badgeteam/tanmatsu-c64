@@ -152,6 +152,11 @@ public:
   uint8_t *getSidRegs();
 
   void cmd6502halt() override;
+  // A JAM opcode stops the CPU until a reset, and nothing else: the VIC, the
+  // CIAs and the drive run on, and frames keep coming. cpuhalted is a
+  // different thing, the pause the menu takes to change memory under the
+  // CPU, which stops the whole machine.
+  bool jammed = false;
   void run() override;
 
   // Serial bus, and the Kernal routines we stand in for.
