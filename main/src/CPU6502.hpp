@@ -541,6 +541,24 @@ protected:
   void execute(uint8_t idx);
   void setPCToIntVec(uint16_t intvect, bool intfrombrk);
 
+  // The opcode being executed, kept so a memory write can tell which cycle of
+  // its instruction it falls on (see writeCycleOffset()).
+  uint8_t curopcode = 0;
+
+  // How many cycles into the current instruction its final write lands. The
+  // cycle count is added only once an instruction has finished, so a write
+  // sees numofcycles still at the instruction's first cycle; adding this gives
+  // the cycle the chip really drives the bus on. A store writes on its last
+  // cycle, and so does a read-modify-write, whose earlier dummy write puts the
+  // old value back. Codebase64, base:6510_instruction_timing.
+  uint8_t writeCycleOffset() const;
+
+  // How many of the current instruction's last cycles are writes: one for a
+  // store or a push, two for a read-modify-write. RDY only holds the 6510 on
+  // a read, so a bus the VIC takes during these is not noticed until the next
+  // instruction's opcode fetch.
+  uint8_t trailingWrites() const;
+
 public:
   // number of cycles since last adjustment
   uint8_t numofcycles;

@@ -57,6 +57,13 @@ class TestCpu : public CPU6502 {
         mem[addr] = val;
     }
 
+    // How many write cycles end the given opcode; see CPU6502::trailingWrites().
+    uint8_t writesAtEnd(uint8_t opcode)
+    {
+        curopcode = opcode;
+        return trailingWrites();
+    }
+
     void begin(uint16_t addr)
     {
         pc = addr;
@@ -654,6 +661,41 @@ static void testLoopTotal()
     }
 }
 
+// A bad line or a sprite fetch only stops the 6510 on a read, so the run loop
+// needs to know how many of an instruction's last cycles are writes: one for
+// a store or a push, two for a read-modify-write, none for anything else.
+// Every opcode is checked against the masswerk.at table's addressing modes.
+static void testTrailingWrites()
+{
+    printf("Write cycles at the end of each instruction\n");
+    TestCpu cpu;
+    uint8_t want[256];
+    memset(want, 0, sizeof(want));
+    // Stores: STA, STX, STY, SAX, SHA, SHX, SHY, TAS, and the pushes.
+    const uint8_t stores[] = {0x81, 0x83, 0x84, 0x85, 0x86, 0x87, 0x8c, 0x8d, 0x8e, 0x8f, 0x91, 0x93, 0x94,
+                              0x95, 0x96, 0x97, 0x99, 0x9b, 0x9c, 0x9d, 0x9e, 0x9f, 0x08, 0x48};
+    for (uint8_t op : stores) {
+        want[op] = 1;
+    }
+    // Read-modify-write: ASL ROL LSR ROR DEC INC, and SLO RLA SRE RRA DCP ISC
+    // in all seven of their modes.
+    const uint8_t rmwRows[] = {0x00, 0x20, 0x40, 0x60, 0xc0, 0xe0};
+    for (uint8_t r : rmwRows) {
+        const uint8_t documented[] = {0x06, 0x0e, 0x16, 0x1e};
+        const uint8_t undocumented[] = {0x03, 0x07, 0x0f, 0x13, 0x17, 0x1b, 0x1f};
+        for (uint8_t c : documented) {
+            want[r | c] = 2;
+        }
+        for (uint8_t c : undocumented) {
+            want[r | c] = 2;
+        }
+    }
+    for (int op = 0; op < 256; op++) {
+        uint8_t got = cpu.writesAtEnd(op);
+        CHECK(got == want[op], "opcode $%02x ends with %u writes, want %u", op, got, want[op]);
+    }
+}
+
 int main()
 {
     printf("6502 cycle counts, checked against masswerk.at/6502/6502_instruction_set.html\n\n");
@@ -665,6 +707,7 @@ int main()
     testInterruptCycles();
     testJmpIndirectWrap();
     testLoopTotal();
+    testTrailingWrites();
 
     printf("\n%d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;

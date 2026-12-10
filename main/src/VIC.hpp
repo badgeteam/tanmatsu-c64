@@ -29,8 +29,6 @@ class VIC {
     bool          spritedatacoll[320];
     uint8_t       startbyte;
     ConfigDisplay configDisplay;
-    uint16_t      wstart;
-    uint16_t      wend;
 
     inline void drawByteStdData(uint8_t data, uint16_t& idx, uint16_t& xp, uint16_t col, uint16_t bgcol, uint8_t dx)
         __attribute__((always_inline));
@@ -75,7 +73,44 @@ class VIC {
 
     void    drawSprites(uint8_t line);
 
+    // The cycle exact path for a line on which the display registers were
+    // written while the VIC was fetching. See drawRasterline().
+    void        drawLineByCycles(bool visible, uint8_t dline);
+    inline uint8_t vicRead(uint16_t bank, uint16_t addr) __attribute__((always_inline));
+    void        drawColumn(uint16_t* out, bool* coll, uint8_t mode, uint8_t gfx, uint8_t ch, uint8_t col,
+                           const uint8_t* bg);
+    void        fetchMatrixLine();
+    bool        verticalBorder = true;
+
+    // The 40 screen codes and colours fetched on the last bad line, the VIC's
+    // own line buffer. A line that is not a bad line draws from it, and so do
+    // the columns of a DMA delayed line that come before the fetch begins.
+    uint8_t matrixLine[41];
+    uint8_t colorLine[41];
+
    public:
+    // Writes to the registers that shape the display, with the cycle of the
+    // raster line (1..63, as Frodo counts) from which the VIC sees each one.
+    // Reg 0x40 stands for the bank, from CIA 2; its values are vicmem >> 8.
+    struct LineEvent {
+        uint8_t cycle;
+        uint8_t reg;
+        uint8_t val;
+        uint8_t bus;  // colour nibble on the bus, for a DMA delayed fetch
+    };
+    static const uint8_t MAXEVENTS = 64;
+    LineEvent            events[MAXEVENTS];
+    uint8_t              numEvents;
+    bool                 lateEvent;  // a write at cycle 12 or later
+    // Register values as the line began, for replaying the events in order.
+    uint8_t              startd011, startd016, startd018;
+    uint8_t              startbg[4];
+    uint16_t             startvicmem;
+    void                 recordWrite(uint8_t cycle, uint8_t reg, uint8_t val, uint8_t bus);
+    // The bad line condition for the current raster line and register state,
+    // as Frodo's is_bad_line (src/VIC_SC.cpp).
+    bool badLineCondition() const;
+
     // profiling info
     uint8_t cntRefreshs;
 
@@ -107,8 +142,7 @@ class VIC {
     uint16_t* bordercolors;
 
     VIC();
-    uint8_t spriteDmaCycles();
-    void screenHeight();
+    uint8_t spriteDmaSet(uint16_t line) const;
     void           initVarsAndRegs();
     void           initLCDController();
     void           init(uint8_t* ram, uint8_t* charrom, SID* sid);

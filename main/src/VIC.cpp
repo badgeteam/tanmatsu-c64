@@ -577,65 +577,31 @@ void VIC::drawSpriteDataMCDS(uint8_t bitnr, int16_t xpos, uint8_t ypos, uint8_t*
     }
 }
 
-uint8_t VIC::spriteDmaCycles()
+// The sprites the VIC fetches data for in a raster line, one bit per sprite.
+// Where in the line each fetch falls, and so which cycles it takes from the
+// CPU, is worked out by CPUC64::buildBaMask().
+uint8_t VIC::spriteDmaSet(uint16_t line) const
 {
-    // Check if sprite is on the current raster line
-    //
-    uint8_t sprite_ena = 0;
-
+    // No sprite DMA when display is disabled
+    if (!(vicreg[0x11] & 16)) {
+        return 0;
+    }
     uint8_t spritesdoubley = vicreg[0x17];
     uint8_t spritesenabled = vicreg[0x15];
-    bool    den    = vicreg[0x11] & 16;  // Display enable
-    uint8_t bitval         = 128;
-    uint8_t steal_cycles   = 0;
-
+    uint8_t set            = 0;
     // Sprites are positioned against the raster line itself. YSCROLL scrolls the
     // character display and nothing else, so it must not enter this comparison.
     // Only 8 bit for line comparison, so sprites repeat if placed in extremes of the screen
-    uint8_t line = rasterline;
-
-    // No sprite DMA when display is disabled
-    if (!den) {
-        return 0;
-    }
-
-    for (int8_t nr = 7; nr >= 0; nr--) {
+    uint8_t l = line;
+    for (uint8_t nr = 0; nr < 8; nr++) {
+        uint8_t  bit      = 1 << nr;
         uint16_t y        = vicreg[0x01 + nr * 2];
-        uint8_t  facysize = (spritesdoubley & bitval) ? 2 : 1;
-
-        // 3 cycles CPU-stun + 2 cycles fetching sprite data
-        // when no previous sprite was enabled, add 5 CPU cycles stolen (3 stun + 2 fetching)
-        // when the previous sprite was enabled, add 2 CPU cycles stolen (already stunned 0 + 2 fetching)
-        // when the before previous sprite was enabled, add 4 CPU cycles stolen (2 no time to destun + 2 fetching)
-        if (spritesenabled & bitval) {
-            if ((line >= y) && (line < (y + 21 * facysize))) {
-                switch (sprite_ena) {
-                    case 0x00:
-                        steal_cycles += 5;
-                        break;
-                    case 0x02:
-                        steal_cycles += 2;
-                        break;
-                    case 0x04:
-                        steal_cycles += 4;
-                        break;
-                    case 0x06:
-                        steal_cycles += 2;
-                        break;
-                    default:
-                        break;
-                }
-
-                // Mark current sprite as enabled
-                sprite_ena |= 0x01;
-            }
+        uint8_t  facysize = (spritesdoubley & bit) ? 2 : 1;
+        if ((spritesenabled & bit) && (l >= y) && (l < (y + 21 * facysize))) {
+            set |= bit;
         }
-
-        sprite_ena = (sprite_ena << 1) & 0x07;
-        bitval >>= 1;
     }
-
-    return steal_cycles;
+    return set;
 }
 
 void VIC::drawSprites(uint8_t line)
@@ -657,7 +623,10 @@ void VIC::drawSprites(uint8_t line)
                 if (vicreg[0x10] & bitval) {
                     x += 256;
                 }
-                uint8_t  ypos     = line - wstart;
+                // The sprite line fetched on raster `line` is shown on the
+                // next one, and the first display line, 0x33, is row 0 of the
+                // framebuffer.
+                uint8_t  ypos     = line - 0x32;
                 uint16_t dataaddr = ram[screenmemstart + 1016 + nr] * 64;
                 uint8_t* data     = ram + vicmem + dataaddr + ((line - y) / facysize) * 3;
                 uint8_t  col      = vicreg[0x27 + nr] & 0x0f;
@@ -718,8 +687,11 @@ void VIC::initVarsAndRegs()
     rasterline      = 0;
     charset         = chrom;
 
-    wstart = 0x33;
-    wend = 0xfb;
+    numEvents      = 0;
+    lateEvent      = false;
+    verticalBorder = true;
+    memset(matrixLine, 0, sizeof(matrixLine));
+    memset(colorLine, 0, sizeof(colorLine));
 }
 
 void VIC::initLCDController()
@@ -768,6 +740,15 @@ uint8_t VIC::nextRasterline()
             screenblank = true;
         }
     }
+    if (rasterline == 0) {
+        vcbase = 0;
+    }
+    if (rasterline == 0x30) {
+        // DEN is sampled in line $30, and that alone decides whether bad lines
+        // can happen for the rest of the frame. setMem() also turns them on
+        // when DEN is set by a write later in this same line, as Frodo does.
+        badlinesenabled = vicreg[0x11] & 0x10;
+    }
     uint8_t raster8 = (rasterline >= 256) ? 0x80 : 0;
     uint8_t raster7 = (rasterline & 0xff);
     vicreg[0x12]    = raster7;
@@ -778,143 +759,435 @@ uint8_t VIC::nextRasterline()
             vicreg[0x19] |= 0x01;
         }
     }
-    // badline?
-    if (((vicreg[0x11] & 7) == (raster7 & 7)) && (raster7 >= 0x33) && (raster7 <= 0xfb) && (vicreg[0x11] & 16)) {
-        return 40;  // Bad line: VIC will steal 40 cycles from CPU
-    }
+    // The registers as the line begins, so drawRasterline() can replay the
+    // writes made during it in order.
+    numEvents   = 0;
+    lateEvent   = false;
+    startd011   = vicreg[0x11];
+    startd016   = vicreg[0x16];
+    startd018   = vicreg[0x18];
+    startbg[0]  = vicreg[0x21];
+    startbg[1]  = vicreg[0x22];
+    startbg[2]  = vicreg[0x23];
+    startbg[3]  = vicreg[0x24];
+    startvicmem = vicmem;
+    // The CPU decides on its own when the bad line takes the bus; see
+    // CPUC64::run().
     return 0;
 }
 
-void VIC::screenHeight() {
-    uint8_t rsel = vicreg[0x11] & 0x08;
-    // https://codebase64.org/doku.php?id=base:visible_area
+bool VIC::badLineCondition() const
+{
+    // Frodo's FIRST_DMA_LINE and LAST_DMA_LINE (src/VIC_SC.cpp).
+    return (rasterline >= 0x30) && (rasterline <= 0xf7) && ((rasterline & 7) == (vicreg[0x11] & 7)) &&
+           badlinesenabled;
+}
 
-    if (rsel == 0) {
-        wstart = 0x32;
-        wend = 0xf2;
+void VIC::recordWrite(uint8_t cycle, uint8_t reg, uint8_t val, uint8_t bus)
+{
+    // A write that leaves the register as it was changes nothing on screen,
+    // and recording it would send the line down the slow path for nothing.
+    // The colour registers keep only their low nibble.
+    uint8_t mask = ((reg >= 0x21) && (reg <= 0x24)) ? 0x0f : 0xff;
+    uint8_t last;
+    int8_t  i = numEvents - 1;
+    while ((i >= 0) && (events[i].reg != reg)) {
+        i--;
+    }
+    if (i >= 0) {
+        last = events[i].val;
+    } else if (reg == 0x11) {
+        last = startd011;
+    } else if (reg == 0x16) {
+        last = startd016;
+    } else if (reg == 0x18) {
+        last = startd018;
+    } else if (reg == 0x40) {
+        last = startvicmem >> 8;
     } else {
-        wstart = 0x32;
-        wend = 0xfa;
+        last = startbg[reg - 0x21];
+    }
+    if (((last ^ val) & mask) == 0) {
+        return;
+    }
+    if (numEvents >= MAXEVENTS) {
+        // Sixty-odd display writes in one line is more than a 63 cycle line
+        // can hold; keep the last slot for the newest.
+        numEvents = MAXEVENTS - 1;
+    }
+    events[numEvents++] = {cycle, reg, val, bus};
+    if (cycle >= 12) {
+        lateEvent = true;
     }
 }
 
+// One raster line, drawn once the CPU has run through it.
+//
+// The fetch counters follow Frodo's cycle exact VIC (src/VIC_SC.cpp,
+// MOS6569::EmulateCycle): VC is loaded from VCBASE in cycle 14, a bad line
+// resets RC and starts the display, each of the 40 graphics fetches in cycles
+// 16..55 moves VC on while the display is on, and cycle 58 either closes the
+// row (RC was 7: VCBASE takes VC and the VIC goes idle) or steps RC.
+//
+// Most lines are drawn whole, from the registers as they ended up, which is
+// right whenever nothing that shapes the display was written after cycle 11.
+// A line that was written to later than that -- a mid-line colour split, FLI,
+// a bad line started part way through (DMA delay, VSP), a mode change -- is
+// replayed cycle by cycle from the writes CPUC64 recorded, and drawn a
+// column at a time.
 void IRAM_ATTR VIC::drawRasterline()
 {
-    static bool active_area = false;
+    uint16_t line = rasterline;
+    uint8_t  d011 = vicreg[0x11];
+    bool     rsel = d011 & 8;
+    // The upper and lower border, Frodo's ud_border flip-flop: it closes on
+    // the line after the display window and opens on its first line, but
+    // only with DEN set. Switching to 24 rows after line $f7 has gone by
+    // means the closing line never comes, which is how a demo opens it.
+    if (line == (rsel ? 0xfb : 0xf7)) {
+        verticalBorder = true;
+    } else if ((line == (rsel ? 0x33 : 0x37)) && (d011 & 0x10)) {
+        verticalBorder = false;
+    }
+    // The framebuffer holds raster lines $33..$fa, the 25 row window.
+    bool    inFrame = (line >= 0x33) && (line <= 0xfa);
+    bool    visible = inFrame && !verticalBorder;
+    uint8_t dline   = line - 0x33;
 
-    // The fetch counters, driven the way Frodo's non-SC VIC drives them
-    // (src/VIC.cpp, MOS6569::EmulateLine). They run one raster line ahead of
-    // `rasterline`: the renderer below treats dline 0 as the first line of the
-    // display window, and with RSEL=1 that window is raster $33..$fa on the
-    // real chip, so the hardware line whose counters this row is drawn with is
-    // rasterline+1.
-    uint16_t hwline = rasterline + 1;
-    if (hwline > 311) {
-        hwline = 0;
-    }
-    // End of the previous hardware line: RC overflowing puts the VIC into the
-    // idle state and hands VC on to VCBASE. Done here, at the top of the next
-    // line, so that an early return out of the drawing below cannot skip it.
-    if ((rasterline >= 0x10) && (rasterline <= 0x11f)) {
-        if (rc == 7) {
-            displaystate = false;
-            vcbase       = vc;
-        } else {
-            rc++;
-        }
-    }
-    if (hwline == 0) {
-        vcbase = 0;
-    }
-    if (hwline == 0x30) {
-        // DEN is sampled once, in line $30, and that alone decides whether bad
-        // lines can happen for the rest of the frame.
-        badlinesenabled = vicreg[0x11] & 0x10;
-    }
-    if ((hwline >= 0x10) && (hwline <= 0x11f)) {
-        vc = vcbase;
-        // The bad line range is $30..$f7, from Frodo's FIRST_DMA_LINE and
-        // LAST_DMA_LINE. nextRasterline() below still tests $33..$fb for the
-        // 40 cycles it takes off the CPU; that test is a raster line out and
-        // four lines too low at the bottom, but correcting it moves every
-        // demo's timing, so it is left alone here and wants a change of its
-        // own.
-        if ((hwline >= 0x30) && (hwline <= 0xf7) && ((hwline & 7) == (vicreg[0x11] & 7)) && badlinesenabled) {
+    if (lateEvent) {
+        drawLineByCycles(visible, dline);
+    } else {
+        bool bad = badLineCondition();
+        if (bad) {
             displaystate = true;
-            rc           = 0;
         }
-    }
-
-    // uint16_t line = rasterline;
-    if ((rasterline >= 0x32) && (rasterline <= 0xf9)) {
-        if (rasterline == wstart) {
-            active_area = true;
+        vc = vcbase;
+        if (bad) {
+            rc = 0;
+            fetchMatrixLine();
         }
-        if (rasterline == wend) {
-            active_area = false;
-        }
-
-        uint8_t dline = rasterline - 0x32;
-        if (screenblank || !active_area) {
-            drawblankline(dline);
-            return;
-        }
-        uint8_t d011 = vicreg[0x11];
-        memset(spritedatacoll, false, sizeof(spritedatacoll));
-        uint8_t d016   = vicreg[0x16];
-        uint8_t deltax = d016 & 7;
-        bool    den    = d011 & 16;  // Display enable
-        bool    bmm    = d011 & 32;  // Bitmap mode
-        bool    ecm    = d011 & 64;  // Extended color mode
-        bool    mcm    = d016 & 16;  // Multicolor mode
-        if (!den) {
-            drawblankline(dline);
-            return;
-        }
-        if (!displaystate) {
-            // The VIC has fallen out of the display state and is fetching from
-            // $3fff instead of the screen matrix. Drawing the idle picture is
-            // what stretches an FLD screen; before, the line was simply left
-            // alone or blanked.
-            drawIdleMode(vicreg[0x21], dline, deltax, ecm, bmm, mcm);
-        } else if (bmm) {
-            if (mcm) {
-                drawMCBitmapMode(ram + bitmapstart, ram + screenmemstart, vicreg[0x21], dline, deltax, vc, rc);
+        if (visible) {
+            memset(spritedatacoll, false, sizeof(spritedatacoll));
+            uint8_t d016   = vicreg[0x16];
+            uint8_t deltax = d016 & 7;
+            bool    bmm    = d011 & 32;  // Bitmap mode
+            bool    ecm    = d011 & 64;  // Extended color mode
+            bool    mcm    = d016 & 16;  // Multicolor mode
+            if (!displaystate) {
+                // The VIC has fallen out of the display state and is fetching
+                // from $3fff instead of the screen matrix. Drawing the idle
+                // picture is what stretches an FLD screen.
+                drawIdleMode(vicreg[0x21], dline, deltax, ecm, bmm, mcm);
+            } else if (bmm) {
+                if (ecm) {
+                    drawBlackLine(dline);
+                } else if (mcm) {
+                    drawMCBitmapMode(ram + bitmapstart, ram + screenmemstart, vicreg[0x21], dline, deltax, vc, rc);
+                } else {
+                    drawStdBitmapMode(ram + bitmapstart, ram + screenmemstart, dline, deltax, vc, rc);
+                }
             } else {
-                drawStdBitmapMode(ram + bitmapstart, ram + screenmemstart, dline, deltax, vc, rc);
-            }
-        } else {
-            if ((!ecm) && (!mcm)) {
-                drawStdCharMode(ram + screenmemstart, vicreg[0x21], dline, deltax, vc, rc);
-            } else if ((!ecm) && mcm) {
-                drawMCCharMode(ram + screenmemstart, vicreg[0x21], vicreg[0x22], vicreg[0x23], dline, deltax, vc, rc);
-            } else if (ecm && (!mcm)) {
-                uint8_t bgColArr[] = {vicreg[0x21], vicreg[0x22], vicreg[0x23], vicreg[0x24]};
-                drawExtBGColCharMode(ram + screenmemstart, bgColArr, dline, deltax, vc, rc);
-            } else {
-                // ECM and MCM together is one of the VIC's invalid modes: the
-                // chip outputs black. Drawing nothing left whatever the last
-                // frame put in this row of the buffer.
-                drawBlackLine(dline);
+                if ((!ecm) && (!mcm)) {
+                    drawStdCharMode(ram + screenmemstart, vicreg[0x21], dline, deltax, vc, rc);
+                } else if ((!ecm) && mcm) {
+                    drawMCCharMode(ram + screenmemstart, vicreg[0x21], vicreg[0x22], vicreg[0x23], dline, deltax, vc,
+                                   rc);
+                } else if (ecm && (!mcm)) {
+                    uint8_t bgColArr[] = {vicreg[0x21], vicreg[0x22], vicreg[0x23], vicreg[0x24]};
+                    drawExtBGColCharMode(ram + screenmemstart, bgColArr, dline, deltax, vc, rc);
+                } else {
+                    // ECM and MCM together is one of the VIC's invalid modes:
+                    // the chip outputs black.
+                    drawBlackLine(dline);
+                }
             }
         }
-        // Only a line the VIC really fetched moves the video counter on. In
-        // the idle state VC stands still, which is what makes the last row
-        // repeat rather than the picture scroll. VC is ten bits wide on the
-        // chip, and the mask also keeps colormap[] in bounds when a demo
-        // arranges for more than 25 rows of fetches.
+        // Only a line the VIC really fetched moves the video counter on. VC is
+        // ten bits wide on the chip.
         if (displaystate) {
             vc = (vc + 40) & 0x3ff;
         }
-        drawSprites(rasterline);
+        // Cycle 58.
+        if (rc == 7) {
+            vcbase       = vc;
+            displaystate = false;
+        }
+        if (bad || displaystate) {
+            displaystate = true;
+            rc           = (rc + 1) & 7;
+        }
     }
 
-    if ((rasterline >= 16) && (rasterline <= 276)) {
-        uint16_t dline = rasterline - 16;
-        bordercolors[dline] = tftColorFromC64ColorArr[vicreg[0x20] & 15];
+    if (inFrame && !visible) {
+        drawblankline(dline);
+    }
+    if (visible) {
+        drawSprites(line - 1);
     }
 
+    if ((line >= 16) && (line <= 276)) {
+        uint16_t bline      = line - 16;
+        bordercolors[bline] = tftColorFromC64ColorArr[vicreg[0x20] & 15];
+    }
 
     // Update SID chip state
     sid->raster_line();
+}
+
+// A byte as the VIC sees it: 14 bits into the current bank, with the
+// character ROM showing through at $1000-$1fff of banks 0 and 2.
+uint8_t VIC::vicRead(uint16_t bank, uint16_t addr)
+{
+    uint16_t a = addr & 0x3fff;
+    if (((bank & 0x4000) == 0) && ((a & 0x3000) == 0x1000)) {
+        return chrom[a & 0x0fff];
+    }
+    return ram[bank + a];
+}
+
+// The c-accesses of a whole bad line, for the fast path: the 40 screen codes
+// and colours from VC on.
+void VIC::fetchMatrixLine()
+{
+    uint16_t matrix = (vicreg[0x18] & 0xf0) << 6;
+    for (uint8_t i = 0; i < 40; i++) {
+        uint16_t v    = (vc + i) & 0x3ff;
+        matrixLine[i] = vicRead(vicmem, matrix | v);
+        colorLine[i]  = colormap[v] & 0x0f;
+    }
+}
+
+// Eight pixels of one column, in any of the eight display modes, the way
+// Frodo's draw_graphics() reads them (src/VIC_SC.cpp). The invalid modes draw
+// black but keep their foreground for sprite collisions.
+void VIC::drawColumn(uint16_t* out, bool* coll, uint8_t mode, uint8_t gfx, uint8_t ch, uint8_t col, const uint8_t* bg)
+{
+    const uint16_t* c = tftColorFromC64ColorArr;
+    uint16_t        black = c[0];
+    bool            multi;
+    uint16_t        pal[4];
+    switch (mode) {
+        case 0:  // standard text
+            pal[0] = c[bg[0] & 15];
+            pal[1] = c[col & 15];
+            multi  = false;
+            break;
+        case 1:  // multicolour text
+            multi = col & 8;
+            pal[0] = c[bg[0] & 15];
+            if (multi) {
+                pal[1] = c[bg[1] & 15];
+                pal[2] = c[bg[2] & 15];
+                pal[3] = c[col & 7];
+            } else {
+                pal[1] = c[col & 7];
+            }
+            break;
+        case 2:  // standard bitmap
+            pal[0] = c[ch & 15];
+            pal[1] = c[ch >> 4];
+            multi  = false;
+            break;
+        case 3:  // multicolour bitmap
+            pal[0] = c[bg[0] & 15];
+            pal[1] = c[ch >> 4];
+            pal[2] = c[ch & 15];
+            pal[3] = c[col & 15];
+            multi  = true;
+            break;
+        case 4:  // extended background colour text
+            pal[0] = c[bg[ch >> 6] & 15];
+            pal[1] = c[col & 15];
+            multi  = false;
+            break;
+        case 5:  // invalid: ECM with multicolour text
+            multi  = col & 8;
+            pal[0] = pal[1] = pal[2] = pal[3] = black;
+            break;
+        case 6:  // invalid: ECM with bitmap
+            multi  = false;
+            pal[0] = pal[1] = black;
+            break;
+        default:  // invalid: ECM with multicolour bitmap
+            multi  = true;
+            pal[0] = pal[1] = pal[2] = pal[3] = black;
+            break;
+    }
+    if (multi) {
+        for (uint8_t i = 0; i < 4; i++) {
+            uint8_t pair = (gfx >> (6 - 2 * i)) & 3;
+            out[2 * i] = out[2 * i + 1] = pal[pair];
+            coll[2 * i] = coll[2 * i + 1] = collArr[pair];
+        }
+    } else {
+        for (uint8_t i = 0; i < 8; i++) {
+            bool on = gfx & (0x80 >> i);
+            out[i]  = on ? pal[1] : pal[0];
+            coll[i] = on;
+        }
+    }
+}
+
+// The slow path: the line replayed a cycle at a time, Frodo's EmulateCycle
+// cut down to what decides the picture. The CPU side has already taken the
+// bus away for the cycles the bad line needed.
+void VIC::drawLineByCycles(bool visible, uint8_t dline)
+{
+    uint8_t  d011 = startd011;
+    uint8_t  d016 = startd016;
+    uint8_t  d018 = startd018;
+    uint8_t  bg[4] = {startbg[0], startbg[1], startbg[2], startbg[3]};
+    uint16_t bank  = startvicmem;
+    uint8_t  bus   = 0x0f;
+    uint8_t  ev    = 0;
+
+    bool inDma = (rasterline >= 0x30) && (rasterline <= 0xf7);
+    bool bad   = inDma && badlinesenabled && ((rasterline & 7) == (d011 & 7));
+    bool baLow = false;
+    uint8_t baSince = 0;
+    uint8_t ml      = 0;
+
+    uint8_t gfx[40], chr[40], col[40], mode[40], xs[40], bgs[40][4];
+
+    for (uint8_t cyc = 1; cyc <= 63; cyc++) {
+        while ((ev < numEvents) && (events[ev].cycle <= cyc)) {
+            const LineEvent& e = events[ev++];
+            switch (e.reg) {
+                case 0x11:
+                    d011 = e.val;
+                    bus  = e.bus;
+                    bad  = inDma && badlinesenabled && ((rasterline & 7) == (d011 & 7));
+                    break;
+                case 0x16:
+                    d016 = e.val;
+                    break;
+                case 0x18:
+                    d018 = e.val;
+                    break;
+                case 0x21:
+                case 0x22:
+                case 0x23:
+                case 0x24:
+                    bg[e.reg - 0x21] = e.val;
+                    break;
+                case 0x40:
+                    bank = e.val << 8;
+                    break;
+            }
+        }
+        // g-access: the graphics fetch for column cyc-16. A bad line that
+        // starts part way through the line puts the VIC in the display state
+        // only after this cycle's fetch, so the first column it fetches is the
+        // one in the cycle after the write. VICE counts 35 fetches for a write
+        // in cycle 19.
+        if ((cyc >= 16) && (cyc <= 55)) {
+            uint8_t k = cyc - 16;
+            if (displaystate) {
+                uint16_t addr;
+                if (d011 & 0x20) {
+                    addr = ((d018 & 0x08) << 10) | ((vc & 0x3ff) << 3) | rc;
+                } else {
+                    addr = ((d018 & 0x0e) << 10) | (matrixLine[ml] << 3) | rc;
+                }
+                if (d011 & 0x40) {
+                    addr &= 0xf9ff;
+                }
+                gfx[k] = vicRead(bank, addr);
+                chr[k] = matrixLine[ml];
+                col[k] = colorLine[ml];
+                ml++;
+                vc = (vc + 1) & 0x3ff;
+            } else {
+                gfx[k] = vicRead(bank, (d011 & 0x40) ? 0x39ff : 0x3fff);
+                chr[k] = 0;
+                col[k] = 0;
+            }
+        }
+        if (bad) {
+            displaystate = true;
+        }
+        // BA for the matrix fetches. The first three cycles after it drops,
+        // the CPU still has the bus and the VIC reads $ff, with the colour
+        // nibble of whatever the CPU is fetching.
+        if (cyc == 14) {
+            vc = vcbase;
+            if (bad) {
+                rc           = 0;
+                displaystate = true;
+                if (!baLow) {
+                    baLow   = true;
+                    baSince = cyc;
+                }
+            }
+        } else if ((cyc >= 12) && (cyc <= 54)) {
+            if (bad) {
+                if (!baLow) {
+                    baLow   = true;
+                    baSince = cyc;
+                }
+            } else {
+                baLow = false;
+            }
+        } else if (cyc == 11) {
+            baLow = false;
+        }
+        if (cyc == 15) {
+            ml = 0;
+        }
+        // c-access.
+        if ((cyc >= 15) && (cyc <= 54) && baLow && (ml < 40)) {
+            if (cyc - baSince < 3) {
+                matrixLine[ml] = 0xff;
+                colorLine[ml]  = bus & 0x0f;
+            } else {
+                uint16_t v     = vc & 0x3ff;
+                matrixLine[ml] = vicRead(bank, ((d018 & 0xf0) << 6) | v);
+                colorLine[ml]  = colormap[v] & 0x0f;
+            }
+        }
+        // The column fetched in cycle n is drawn in cycle n+1, with the mode,
+        // colours and fine scroll of that cycle.
+        if ((cyc >= 17) && (cyc <= 56)) {
+            uint8_t k = cyc - 17;
+            mode[k]   = ((d011 & 0x60) | (d016 & 0x10)) >> 4;
+            xs[k]     = d016 & 7;
+            bgs[k][0] = bg[0];
+            bgs[k][1] = bg[1];
+            bgs[k][2] = bg[2];
+            bgs[k][3] = bg[3];
+        }
+        if (cyc == 58) {
+            if (rc == 7) {
+                vcbase       = vc;
+                displaystate = false;
+            }
+            if (bad || displaystate) {
+                displaystate = true;
+                rc           = (rc + 1) & 7;
+            }
+        }
+    }
+
+    if (!visible) {
+        return;
+    }
+    memset(spritedatacoll, false, sizeof(spritedatacoll));
+    uint16_t* row = bitmap + dline * 320;
+    uint16_t  bg0 = tftColorFromC64ColorArr[bgs[0][0] & 15];
+    for (uint16_t i = 0; i < 320; i++) {
+        row[i] = bg0;
+    }
+    uint16_t px[8];
+    bool     cl[8];
+    for (uint8_t k = 0; k < 40; k++) {
+        drawColumn(px, cl, mode[k], gfx[k], chr[k], col[k], bgs[k]);
+        uint16_t x = k * 8 + xs[k];
+        for (uint8_t i = 0; (i < 8) && (x + i < 320); i++) {
+            row[x + i]            = px[i];
+            spritedatacoll[x + i] = cl[i];
+        }
+    }
+    shiftDy(dline);
+    drawOnly38ColsFrame(dline * 320);
+    drawOnly38ColsFrame(dline * 320 + 312);
 }

@@ -18,6 +18,7 @@
 #include <esp_log.h>
 #include <esp_random.h>
 #include <cstdint>
+#include <cstring>
 #if defined(HOST_BUILD)
 #include "HostC64Emu.hpp"
 #else
@@ -62,8 +63,20 @@ uint8_t CPUC64::getMem(uint16_t addr) {
                 uint8_t val         = vic->vicreg[vicidx];
                 vic->vicreg[vicidx] = 0;
                 return val;
-            } else if (vicidx == 0x11) {
-                uint8_t raster8 = (vic->rasterline >= 256) ? 0x80 : 0;
+            } else if ((vicidx == 0x11) || (vicidx == 0x12)) {
+                // The raster counter as of the cycle the read lands on. An
+                // absolute read takes the bus on its fourth cycle, and an
+                // instruction that runs past the end of the line reads the next
+                // line's number. A stable raster routine relies on exactly
+                // that: LDA $D012 / CMP / BEQ *+2 soaks up one cycle of jitter.
+                uint16_t line = vic->rasterline;
+                if (numofcycles + 3 >= 63) {
+                    line = (line >= 311) ? 0 : line + 1;
+                }
+                if (vicidx == 0x12) {
+                    return line & 0xff;
+                }
+                uint8_t raster8 = (line >= 256) ? 0x80 : 0;
                 return (vic->vicreg[0x11] & 0x7f) | raster8;
             } else {
                 return vic->vicreg[vicidx];
@@ -252,6 +265,7 @@ void CPUC64::applyCia2PortA() {
             break;
     }
     adaptVICBaseAddrs(true);
+    vic->recordWrite(numofcycles + writeCycleOffset() + 2, 0x40, vic->vicmem >> 8, 0);
 
     // The same register drives the serial bus, through inverting buffers. A
     // line is released only by driving its bit with a zero: a one pulls the
@@ -274,19 +288,43 @@ void CPUC64::setMem(uint16_t addr, uint8_t val) {
         // ** VIC **
         if (addr <= 0xd3ff) {
             uint8_t vicidx = (addr - 0xd000) % 0x40;
+            // The write lands on cycle pos+1 of the line (VIC numbering), and
+            // the VIC acts on it from the cycle after.
+            uint8_t pos = numofcycles + writeCycleOffset();
+            uint8_t eff = pos + 2;
             if (vicidx == 0x11) {
+                bool wasBad = vic->badLineCondition();
                 // only bit 7 of latch register d011 is used
                 vic->latchd011      = val;
                 vic->vicreg[vicidx] = val & 0x7f;
+                if ((vic->rasterline == 0x30) && (val & 0x10)) {
+                    vic->badlinesenabled = true;
+                }
                 adaptVICBaseAddrs(false);
+                bool isBad = vic->badLineCondition();
+                if (eff <= 12) {
+                    // In time for the VIC's decision in cycle 12.
+                    setBadLineBa(11, isBad);
+                } else if (isBad && !wasBad && (eff <= 54)) {
+                    // A bad line started part way through: DMA delay.
+                    setBadLineBa(eff - 1, true);
+                }
+                // The colour nibble of the next opcode is what the VIC reads
+                // in the three cycles before it has the bus to itself.
+                vic->recordWrite(eff, 0x11, val & 0x7f, ram[pc]);
             } else if (vicidx == 0x12) {
                 vic->latchd012 = val;
             } else if (vicidx == 0x16) {
                 vic->vicreg[vicidx] = val;
                 adaptVICBaseAddrs(false);
+                vic->recordWrite(eff, 0x16, val, 0);
             } else if (vicidx == 0x18) {
                 vic->vicreg[vicidx] = val;
                 adaptVICBaseAddrs(false);
+                vic->recordWrite(eff, 0x18, val, 0);
+            } else if ((vicidx >= 0x21) && (vicidx <= 0x24)) {
+                vic->vicreg[vicidx] = val;
+                vic->recordWrite(eff, vicidx, val, 0);
             } else if (vicidx == 0x19) {
                 // clear given bits
                 /*
@@ -558,10 +596,83 @@ void CPUC64::executeUntilCycle(uint8_t untilCycles) {
         uint8_t before = numofcycles;
         execute(getMem(pc++));
 
+        // An instruction that reads while BA is low stops on that cycle and
+        // finishes once the VIC lets go; the writes it ends with go ahead
+        // regardless. The rest of it may run into the next fetch, so look again
+        // from where it resumed.
+        uint8_t start  = before;
+        uint8_t length = numofcycles - before;
+        uint8_t writes = trailingWrites();
+        for (uint8_t guard = 0; guard < 4; guard++) {
+            uint8_t readEnd = start + length - ((writes < length) ? writes : length);
+            uint8_t p       = start;
+            while ((p < readEnd) && (p < BA_POSITIONS) && !baLow[p]) {
+                p++;
+            }
+            if ((p >= readEnd) || (p >= BA_POSITIONS)) {
+                break;
+            }
+            uint8_t q = p;
+            while ((q < BA_POSITIONS) && baLow[q]) {
+                q++;
+            }
+            length -= p - start;
+            start = q;
+        }
+        numofcycles = start + length;
+
         if (withDrive) {
-            // The drive owes itself whatever the C64 just spent.
+            // The drive owes itself whatever the C64 just spent, stall included.
             driveCycleDebt += static_cast<int>(static_cast<uint8_t>(numofcycles - before));
         }
+    }
+}
+
+// Where the VIC holds BA low in this line, so the CPU stops on its next read.
+// Positions count from 0 for the VIC's cycle 1, as numofcycles does.
+//
+// A bad line drops BA in cycle 12 and keeps it low to the end of cycle 54.
+// Each sprite drops it three cycles before its pointer fetch and lets go after
+// the two cycles of data that follow, so a sprite on its own takes five cycles
+// and the next one along only two more. PAL pointer fetches are in cycle 58,
+// 60 and 62 for sprites 0 to 2, and 1, 3, 5, 7 and 9 of the next line for 3 to
+// 7, which is why sprite 3 already takes the bus at the end of this one.
+// Frodo, src/VIC_SC.cpp, and Christian Bauer's VIC article, section 3.6.3.
+void CPUC64::buildBaMask() {
+    memset(baLow, 0, sizeof(baLow));
+    setBadLineBa(11, vic->badLineCondition());
+
+    uint8_t now  = vic->screenblank ? 0 : vic->spriteDmaSet(vic->rasterline);
+    uint8_t next = vic->screenblank ? 0 : vic->spriteDmaSet(vic->rasterline + 1);
+    for (uint8_t nr = 0; nr < 8; nr++) {
+        uint8_t bit = 1 << nr;
+        if (nr < 3) {
+            if (now & bit) {
+                markBa(55 + 2 * nr, 59 + 2 * nr);
+            }
+        } else {
+            int pcycle = 1 + 2 * (nr - 3);
+            // The cycles before 1 were marked by the previous line, as its tail.
+            if (now & bit) {
+                markBa((pcycle - 3 < 1) ? 1 : pcycle - 3, pcycle + 1);
+            }
+            if (next & bit) {
+                markBa(63 + pcycle - 3, 63 + pcycle + 1);
+            }
+        }
+    }
+}
+
+// Marks cycles first to last of the line, counted from 1, as BA low.
+void CPUC64::markBa(int first, int last) {
+    for (int c = first; (c <= last) && (c <= BA_POSITIONS); c++) {
+        baLow[c - 1] = true;
+    }
+}
+
+void CPUC64::setBadLineBa(uint8_t from, bool on) {
+    for (uint8_t p = from; p <= 53; p++) {
+        baLow[p] = on;
     }
 }
 
@@ -684,65 +795,53 @@ void IRAM_ATTR CPUC64::run() {
     debugstartaddr        = 0;
     debuggingstarted      = false;
     numofcycles           = 0;
-    static uint8_t badlinecycles = 0;
-    static uint8_t spritecycles = 0;
-    static int8_t cycles_extra  = 0;
     while (true) {
         if (cpuhalted) {
             continue;
         }
 
-        // prepare next rasterline
-        badlinecycles = vic->nextRasterline();
-        spritecycles = vic->spriteDmaCycles();
+        vic->nextRasterline();
+        buildBaMask();
 
-        if (badlinecycles) {
-            vic->screenHeight();
-        }
-        if (vic->screenblank) {
-            badlinecycles = 0;
-            spritecycles = 0;
-        }
-        // raster line interrupt?
+        // raster line interrupt? The VIC raises it in cycle 1, and the 6510
+        // only takes an interrupt that was pending two cycles before the end
+        // of the instruction it is in. If the instruction that ran over the
+        // line boundary ended sooner than that, one more runs first. VICE
+        // models the same two cycle rule (interrupt_check_irq_delay).
         if ((vic->vicreg[0x19] & 0x81) && (vic->vicreg[0x1a] & 1) && (!iflag)) {
-            setPCToIntVec(getMem(0xfffe) + (getMem(0xffff) << 8), false);
+            if (numofcycles < 2) {
+                executeUntilCycle(numofcycles + 1);
+            }
+            if (!iflag) {
+                setPCToIntVec(getMem(0xfffe) + (getMem(0xffff) << 8), false);
+            }
         }
-        // execute CPU cycles and check CIA timers
-        // (4 = average number of cycles for an instruction)
-        // numofcycles is *not* cleared here: the counter is reset at the end of
-        // the previous line, so the seven cycles of any interrupt entered since
-        // then - the raster IRQ just above included - are charged against this
-        // line's budget instead of being thrown away.
-        uint8_t numofcyclestoexe = 63 - badlinecycles - spritecycles - cycles_extra;
-        uint8_t n                = 1;
-        if (badlinecycles == 0) {
-            n = NUMCIACHECKS;
-        }
-        uint8_t tmp    = numofcyclestoexe / n;
-        uint8_t sumtmp = tmp > 0 ? tmp : n;
-        // Do CIA checks half way through the rasterline
-        // But not during bad lines
-        for (uint8_t i = 0; i < n - 1; i++) {
-            executeUntilCycle(sumtmp);
-            checkciatimers(tmp);
-            sumtmp += tmp;
-        }
-        // Finish the raster line
-        tmp = numofcyclestoexe - numofcycles;
-        executeUntilCycle(numofcyclestoexe);
 
-        emulateDriveCycles(numofcycles);
+        // numofcycles is the position in the line, counted from 0 for the
+        // VIC's cycle 1. It starts with what the last instruction of the
+        // previous line ran over by and the seven cycles of any interrupt
+        // entered since, the raster IRQ just above included. Where the VIC
+        // holds the CPU in the line is in baLow[], which setMem() keeps up to
+        // date when a write to $d011 starts or cancels a bad line.
 
-        // Make sure 63 cycles per rasterline on average
-        cycles_extra = numofcycles - numofcyclestoexe;
-        // Reset the counter here rather than at the top of the next line, so
-        // that everything charged from now on - the sprite collision IRQ and
-        // the restore NMI below, the CIA interrupts in checkciatimers, and the
-        // raster IRQ at the top of the next line - lands in the next line's
-        // count instead of being wiped out by the reset.
-        numofcycles = 0;
-        // TODO Add cycles access, > 63 gets subtracted from next rasterline
-        checkciatimers(tmp);
+        // The CIAs count every cycle of the line, the ones the VIC took from
+        // the CPU as well, so each chunk is charged its share of the 63.
+        uint8_t done = 0;
+        for (uint8_t i = 1; i <= NUMCIACHECKS; i++) {
+            uint8_t target = (63 * i) / NUMCIACHECKS;
+            executeUntilCycle(target);
+            checkciatimers(target - done);
+            done = target;
+        }
+
+        // The drive's timers run on, whatever the C64 was doing.
+        emulateDriveCycles(63);
+
+        // Carry what the last instruction ran past the end of the line, and
+        // charge everything from here on - the sprite collision IRQ and the
+        // restore NMI below, and the raster IRQ at the top of the next line -
+        // to the next one.
+        numofcycles = (numofcycles > 63) ? numofcycles - 63 : 0;
         // draw rasterline
         vic->drawRasterline();
         // sprite collision interrupt?

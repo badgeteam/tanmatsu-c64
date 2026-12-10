@@ -68,9 +68,10 @@ static int failures = 0;
 static uint8_t ram[65536];
 static uint8_t sidregs[32];
 
-// drawRasterline writes screen row (rasterline - 0x32), so this is the raster
-// line that lands on row 0 of the picture.
-static const int FIRST_LINE = 0x32;
+// drawRasterline writes screen row (rasterline - 0x33), so this is the raster
+// line that lands on row 0 of the picture: the first line of the 25 row
+// display window.
+static const int FIRST_LINE = 0x33;
 
 struct Machine {
     VIC vic;
@@ -97,7 +98,6 @@ struct Machine {
         vic.screenmemstart  = 0x0400;
         vic.charset         = charset_rom;
         vic.screenblank     = false;
-        vic.screenHeight();
     }
 
     // Draws a whole frame, raster line 0 to 311, the way the emulation does.
@@ -108,8 +108,11 @@ struct Machine {
     // a test reprograms a register mid-screen.
     void drawFrame(void (*perLine)(VIC&, int) = nullptr)
     {
+        // nextRasterline() starts each line: it is where line $30 samples DEN
+        // for bad lines and where VCBASE is cleared at the top.
+        vic.rasterline = 311;
         for (int r = 0; r < 312; r++) {
-            vic.rasterline = static_cast<uint16_t>(r);
+            vic.nextRasterline();
             if (perLine) perLine(vic, r);
             vic.drawRasterline();
         }
@@ -252,12 +255,11 @@ static void testBadLineSuppressionStopsTheRow()
 
     // Let the first character row start normally, then keep YSCROLL away from
     // the line the VIC actually compares against so no bad line can match
-    // again. The model tests hwline, which is rasterline + 1, so the value has
-    // to be chosen against that and not against the raster number itself.
+    // again: on every line from the second row on, YSCROLL is one more than
+    // the raster line's low three bits.
     m.drawFrame([](VIC& v, int raster) {
-        if (raster >= 0x39) {
-            int hw = (raster + 1) & 7;
-            v.vicreg[0x11] = static_cast<uint8_t>(0x18 | ((hw + 1) & 7));
+        if (raster >= 0x3a) {
+            v.vicreg[0x11] = static_cast<uint8_t>(0x18 | ((raster + 1) & 7));
         }
     });
 
@@ -578,6 +580,70 @@ static void testSpriteYExpansion()
     CHECK(expanded == 42, "a Y expanded sprite covered %d lines, expected 42", expanded);
 }
 
+// A raster split part way along a line. CPUC64 records each display write
+// with the cycle the VIC first sees it on, and a line written after cycle 11 is
+// drawn a column at a time: column k is drawn in cycle k+17, so a background
+// colour that changes in cycle 37 starts at column 20.
+static void testMidLineColourSplit()
+{
+    printf("VIC: a background colour written mid-line changes the line from that column on\n");
+    Machine m;
+    for (int i = 0; i < 1000; i++) {
+        ram[0x0400 + i] = 0x20;  // spaces: every pixel is background
+        m.vic.colormap[i] = 0x0e;
+    }
+    m.drawFrame([](VIC& v, int raster) {
+        if (raster == FIRST_LINE + 2) {
+            v.vicreg[0x21] = 0x02;
+            v.recordWrite(37, 0x21, 0x02, 0);
+        } else if (raster == FIRST_LINE + 3) {
+            v.vicreg[0x21] = 0x06;
+        }
+    });
+    uint16_t before = m.px(1, 0);
+    CHECK(m.px(2, 19 * 8) == before, "column 19 changed colour before the write reached it");
+    CHECK(m.px(2, 20 * 8) != before, "column 20 kept the old colour after the write in cycle 37");
+    CHECK(m.px(2, 39 * 8) == m.px(2, 20 * 8), "the new colour did not reach the end of the line");
+    CHECK(m.px(3, 20 * 8) == before, "the line after the split did not take the colour written back");
+}
+
+// DMA delay: a bad line started part way through a line. The VIC drops BA, and
+// for the three cycles before it has the bus it reads $ff instead of the screen
+// matrix (Frodo's aec_delay, src/VIC_SC.cpp). Inside a character row the fetch
+// otherwise matches what was there, so the visible result is three columns of
+// character $ff. Started in cycle 20, those are columns 5, 6 and 7: the column
+// drawn in cycle n+1 is the one fetched in cycle n, and the first $ff lands in
+// the line buffer one past the column being fetched.
+static void testMidLineBadLineReadsFF()
+{
+    printf("VIC: a bad line started in cycle 20 shows three columns of $ff\n");
+    Machine m;
+    for (int i = 0; i < 1000; i++) {
+        ram[0x0400 + i] = 0x01;  // A
+        m.vic.colormap[i] = 0x0e;
+    }
+    // Raster FIRST_LINE+3 is row 3 of the first character row. Make it a bad
+    // line from cycle 20 by moving YSCROLL onto it.
+    m.drawFrame([](VIC& v, int raster) {
+        if (raster == FIRST_LINE + 3) {
+            uint8_t d011 = static_cast<uint8_t>(0x18 | (raster & 7));
+            v.vicreg[0x11] = d011;
+            v.recordWrite(20, 0x11, d011, 0x0e);
+        } else if (raster == FIRST_LINE + 4) {
+            v.vicreg[0x11] = 0x1b;
+        }
+    });
+    uint16_t bg = m.px(0, 0);
+    uint8_t  a  = charset_rom[0x01 * 8 + 3];
+    uint8_t  ff = charset_rom[0xff * 8 + 3];
+    CHECK(a != ff, "the test needs row 3 of 'A' and of $ff to differ");
+    for (int col = 0; col < 40; col++) {
+        uint8_t want = (col >= 5 && col <= 7) ? ff : a;
+        uint8_t got  = cellBits(m, 3, col, bg);
+        CHECK(got == want, "column %d drew %02x, expected %02x", col, got, want);
+    }
+}
+
 int main()
 {
     fillCharset();
@@ -595,6 +661,8 @@ int main()
     testMulticolourBitmapColours();
     testMulticolourSpriteColours();
     testSpriteYExpansion();
+    testMidLineColourSplit();
+    testMidLineBadLineReadsFF();
     printf("\n%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

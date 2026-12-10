@@ -38,6 +38,15 @@ private:
   uint8_t iecTrapSavedByte[8] = {};
   bool iecTrapsActive = false;
   int  driveCycleDebt = 0;
+  // The positions, as numofcycles counts them, at which the VIC holds BA low
+  // and so stops the CPU on its next read: bad line and sprite fetches for
+  // this line, followed by the start of the next one so a stall can run on
+  // over the line boundary. See buildBaMask().
+  static const uint8_t BA_POSITIONS = 80;
+  bool    baLow[BA_POSITIONS] = {};
+  void    buildBaMask();
+  void    setBadLineBa(uint8_t from, bool on);
+  void    markBa(int first, int last);
   bool handleIecTrap(uint16_t addr);
   void onAtnChanged();
   C64Emu *c64emu;
