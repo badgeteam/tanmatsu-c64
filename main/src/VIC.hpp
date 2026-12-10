@@ -59,16 +59,18 @@ class VIC {
     inline void drawOnly38ColsFrame(uint32_t tmpidx) __attribute__((always_inline));
     inline void drawStdCharModeInt(uint8_t* screenMap, uint16_t bgcol, uint8_t row, uint8_t dx, uint16_t& xp,
                                    uint16_t idxmap, uint32_t& idx) __attribute__((always_inline));
-    void        drawStdCharMode(uint8_t* screenMap, uint8_t bgColor, uint8_t line, uint8_t dx, uint16_t vcline,
-                                uint8_t rcline);
+    // The character modes, and the colours of the bitmap modes, come from
+    // the 40 c-accesses of the last bad line, as the VIC buffers them, not
+    // from the screen RAM as it is now: the CPU can change that, or $d018
+    // can point elsewhere, before the next bad line.
+    void        drawStdCharMode(uint8_t* screenMap, uint8_t bgColor, uint8_t line, uint8_t dx, uint8_t rcline);
     inline void drawExtBGColCharModeInt(uint8_t* screenMap, uint8_t* bgColArr, uint8_t row, uint8_t dx, uint16_t& xp,
                                         uint16_t idxmap, uint32_t& idx) __attribute__((always_inline));
-    void        drawExtBGColCharMode(uint8_t* screenMap, uint8_t* bgColArr, uint8_t line, uint8_t dx, uint16_t vcline,
-                                     uint8_t rcline);
+    void        drawExtBGColCharMode(uint8_t* screenMap, uint8_t* bgColArr, uint8_t line, uint8_t dx, uint8_t rcline);
     inline void drawMCCharModeInt(uint8_t* screenMap, uint16_t bgcol, uint16_t* tftColArr, uint8_t row, uint8_t dx,
                                   uint16_t& xp, uint16_t idxmap, uint32_t& idx) __attribute__((always_inline));
     void        drawMCCharMode(uint8_t* screenMap, uint8_t bgColor1, uint8_t bgColor2, uint8_t bgColor3, uint8_t line,
-                               uint8_t dx, uint16_t vcline, uint8_t rcline);
+                               uint8_t dx, uint8_t rcline);
     inline void drawMCBitmapModeInt(uint8_t* multicolorBitmap, uint8_t* colorMap1, uint16_t* tftColArr, uint16_t cidx,
                                     uint16_t mcidx, uint8_t row, uint8_t dx, uint16_t& xp, uint32_t& idx)
         __attribute__((always_inline));

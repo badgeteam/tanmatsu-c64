@@ -138,15 +138,14 @@ void VIC::drawOnly38ColsFrame(uint32_t tmpidx)
 void VIC::drawStdCharModeInt(uint8_t* screenMap, uint16_t bgcol, uint8_t row, uint8_t dx, uint16_t& xp, uint16_t idxmap,
                              uint32_t& idx)
 {
-    uint16_t col      = tftColorFromC64ColorArr[colormap[idxmap] & 15];
+    uint16_t col      = tftColorFromC64ColorArr[colorLine[idxmap] & 15];
     uint8_t  ch       = screenMap[idxmap];
     uint16_t idxch    = ch << 3;
     uint8_t  chardata = charset[idxch + row];
     drawByteStdData(chardata, idx, xp, col, bgcol, dx);
 }
 
-void VIC::drawStdCharMode(uint8_t* screenMap, uint8_t bgColor, uint8_t line, uint8_t dx, uint16_t vcline,
-                          uint8_t rcline)
+void VIC::drawStdCharMode(uint8_t* screenMap, uint8_t bgColor, uint8_t line, uint8_t dx, uint8_t rcline)
 {
     uint16_t bgcol = tftColorFromC64ColorArr[bgColor & 15];
     shiftDy(line);
@@ -162,7 +161,7 @@ void VIC::drawStdCharMode(uint8_t* screenMap, uint8_t bgColor, uint8_t line, uin
         uint32_t idx = (uint32_t)idx2;
         shiftDx(dx, bgcol, idx);
         uint8_t  row    = rcline;
-        uint16_t idxmap = vcline;
+        uint16_t idxmap = 0;
         uint16_t xp     = 0;
         drawStdCharModeInt(screenMap, bgcol, row, 0, xp, idxmap++, idx);
         drawOnly38ColsFrame(idx - 8 - dx);
@@ -177,7 +176,7 @@ void VIC::drawStdCharMode(uint8_t* screenMap, uint8_t bgColor, uint8_t line, uin
 void VIC::drawMCCharModeInt(uint8_t* screenMap, uint16_t bgcol, uint16_t* tftColArr, uint8_t row, uint8_t dx,
                             uint16_t& xp, uint16_t idxmap, uint32_t& idx)
 {
-    uint8_t  colc64   = colormap[idxmap] & 15;
+    uint8_t  colc64   = colorLine[idxmap] & 15;
     uint8_t  ch       = screenMap[idxmap];
     uint16_t idxch    = ch << 3;
     uint8_t  chardata = charset[idxch + row];
@@ -190,7 +189,7 @@ void VIC::drawMCCharModeInt(uint8_t* screenMap, uint16_t bgcol, uint16_t* tftCol
 }
 
 void VIC::drawMCCharMode(uint8_t* screenMap, uint8_t bgColor, uint8_t color1, uint8_t color2, uint8_t line,
-                         uint8_t dx, uint16_t vcline, uint8_t rcline)
+                         uint8_t dx, uint8_t rcline)
 {
     uint16_t bgcol = tftColorFromC64ColorArr[bgColor & 15];
     shiftDy(line);
@@ -210,7 +209,7 @@ void VIC::drawMCCharMode(uint8_t* screenMap, uint8_t bgColor, uint8_t color1, ui
         tftColArr[1]    = tftColorFromC64ColorArr[color1 & 15];
         tftColArr[2]    = tftColorFromC64ColorArr[color2 & 15];
         uint8_t  row    = rcline;
-        uint16_t idxmap = vcline;
+        uint16_t idxmap = 0;
         uint16_t xp     = 0;
         drawMCCharModeInt(screenMap, bgcol, tftColArr, row, 0, xp, idxmap++, idx);
         drawOnly38ColsFrame(idx - 8 - dx);
@@ -225,7 +224,7 @@ void VIC::drawMCCharMode(uint8_t* screenMap, uint8_t bgColor, uint8_t color1, ui
 void VIC::drawExtBGColCharModeInt(uint8_t* screenMap, uint8_t* bgColArr, uint8_t row, uint8_t dx, uint16_t& xp,
                                   uint16_t idxmap, uint32_t& idx)
 {
-    uint16_t col      = tftColorFromC64ColorArr[colormap[idxmap] & 15];
+    uint16_t col      = tftColorFromC64ColorArr[colorLine[idxmap] & 15];
     uint8_t  ch       = screenMap[idxmap];
     uint8_t  ch6bits  = ch & 0x3f;
     uint16_t bgcol    = tftColorFromC64ColorArr[bgColArr[ch >> 6] & 15];
@@ -234,8 +233,7 @@ void VIC::drawExtBGColCharModeInt(uint8_t* screenMap, uint8_t* bgColArr, uint8_t
     drawByteStdData(chardata, idx, xp, col, bgcol, dx);
 }
 
-void VIC::drawExtBGColCharMode(uint8_t* screenMap, uint8_t* bgColArr, uint8_t line, uint8_t dx, uint16_t vcline,
-                               uint8_t rcline)
+void VIC::drawExtBGColCharMode(uint8_t* screenMap, uint8_t* bgColArr, uint8_t line, uint8_t dx, uint8_t rcline)
 {
     uint8_t bgcol0 = tftColorFromC64ColorArr[bgColArr[0]];
     shiftDy(line);
@@ -251,7 +249,7 @@ void VIC::drawExtBGColCharMode(uint8_t* screenMap, uint8_t* bgColArr, uint8_t li
         uint32_t idx = (uint32_t)idx2;
         shiftDx(dx, bgcol0, idx);
         uint8_t  row    = rcline;
-        uint16_t idxmap = vcline;
+        uint16_t idxmap = 0;
         uint16_t xp     = 0;
         drawExtBGColCharModeInt(screenMap, bgColArr, row, 0, xp, idxmap++, idx);
         drawOnly38ColsFrame(idx - 8 - dx);
@@ -267,7 +265,7 @@ void VIC::drawMCBitmapModeInt(uint8_t* multicolorBitmap, uint8_t* colorMap1, uin
                               uint16_t mcidx, uint8_t row, uint8_t dx, uint16_t& xp, uint32_t& idx)
 {
     uint8_t color1 = colorMap1[cidx];
-    uint8_t color2 = colormap[cidx];
+    uint8_t color2 = colorLine[cidx];
     tftColArr[1]   = tftColorFromC64ColorArr[(color1 >> 4) & 0x0f];
     tftColArr[2]   = tftColorFromC64ColorArr[color1 & 0x0f];
     tftColArr[3]   = tftColorFromC64ColorArr[color2 & 0x0f];
@@ -293,7 +291,7 @@ void VIC::drawMCBitmapMode(uint8_t* multicolorBitmap, uint8_t* colorMap1, uint8_
         uint32_t idx = (uint32_t)idx2;
         shiftDx(dx, tftColArr[0], idx);
         uint8_t  row   = rcline;
-        uint16_t cidx  = vcline;
+        uint16_t cidx  = 0;
         uint16_t mcidx = vcline << 3;
         uint16_t xp    = 0;
         drawMCBitmapModeInt(multicolorBitmap, colorMap1, tftColArr, cidx++, mcidx, row, 0, xp, idx);
@@ -337,7 +335,7 @@ void VIC::drawStdBitmapMode(uint8_t* hiresBitmap, uint8_t* colorMap, uint8_t lin
         uint32_t idx = (uint32_t)idx2;
         shiftDx(dx, 0, idx);
         uint8_t  row    = rcline;
-        uint16_t colidx = vcline;
+        uint16_t colidx = 0;
         uint16_t hiidx  = vcline << 3;
         uint16_t xp     = 0;
         drawStdBitmapModeInt(hiresBitmap, colorMap, hiidx, colidx, row, 0, xp, idx);
@@ -993,19 +991,18 @@ void IRAM_ATTR VIC::drawRasterline()
                 if (ecm) {
                     drawBlackLine(dline);
                 } else if (mcm) {
-                    drawMCBitmapMode(ram + bitmapstart, ram + screenmemstart, vicreg[0x21], dline, deltax, vc, rc);
+                    drawMCBitmapMode(ram + bitmapstart, matrixLine, vicreg[0x21], dline, deltax, vc, rc);
                 } else {
-                    drawStdBitmapMode(ram + bitmapstart, ram + screenmemstart, dline, deltax, vc, rc);
+                    drawStdBitmapMode(ram + bitmapstart, matrixLine, dline, deltax, vc, rc);
                 }
             } else {
                 if ((!ecm) && (!mcm)) {
-                    drawStdCharMode(ram + screenmemstart, vicreg[0x21], dline, deltax, vc, rc);
+                    drawStdCharMode(matrixLine, vicreg[0x21], dline, deltax, rc);
                 } else if ((!ecm) && mcm) {
-                    drawMCCharMode(ram + screenmemstart, vicreg[0x21], vicreg[0x22], vicreg[0x23], dline, deltax, vc,
-                                   rc);
+                    drawMCCharMode(matrixLine, vicreg[0x21], vicreg[0x22], vicreg[0x23], dline, deltax, rc);
                 } else if (ecm && (!mcm)) {
                     uint8_t bgColArr[] = {vicreg[0x21], vicreg[0x22], vicreg[0x23], vicreg[0x24]};
-                    drawExtBGColCharMode(ram + screenmemstart, bgColArr, dline, deltax, vc, rc);
+                    drawExtBGColCharMode(matrixLine, bgColArr, dline, deltax, rc);
                 } else {
                     // ECM and MCM together is one of the VIC's invalid modes:
                     // the chip outputs black.
