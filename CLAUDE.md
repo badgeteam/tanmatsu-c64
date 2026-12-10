@@ -332,12 +332,14 @@ Four traps, each of which cost a run:
 - A checkpoint pauses the machine, and it stays paused. Poll `vice_ping` for
   `execution` and call `vice_execution_run` again, or nothing moves and every
   reading is of a halted machine.
-- **Polling `vice_memory_read` crashes VICE** sooner or later, with a SIGSEGV
-  in `mcp_tools_dispatch` called from `mcp_trap_handler`. It happens at
-  normal speed and with a pause around each read. To wait for a demo part,
-  poll `vice_display_screenshot` instead, which stays up, and test the image
-  (a colour count with `magick ... histogram:info:` is enough). Read memory
-  once you are there. Pause and run-until stop only at the end of a frame, so
+- **Polling VICE over MCP crashes it** sooner or later, with a SIGSEGV in
+  `mcp_tools_dispatch` called from `mcp_trap_handler`. It is a use-after-free
+  in vice-mcp's trap dispatch, which can hit any tool; the analysis is in
+  `~/Projects/vice-mcp/docs/plans/2026-12-10-trap-dispatch-use-after-free.md`.
+  Until that is fixed, poll rarely: `vice_display_screenshot` once a second,
+  testing the image (a colour count with `magick ... histogram:info:` is
+  enough), survived where `vice_memory_read` did not. Read memory once you are
+  there. Pause and run-until stop only at the end of a frame, so
   for the raster line at which some code runs, patch a stub into RAM that
   stores `$d012`, and read that.
 
