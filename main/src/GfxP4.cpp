@@ -24,6 +24,7 @@
 extern "C" {
 #include <stddef.h>
 #include "bsp/display.h"
+#include "esp_lcd_mipi_dsi.h"
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_types.h"
 #include "freertos/idf_additions.h"
@@ -75,10 +76,25 @@ void GfxP4::init()
     border_width  = (display_v_res - vic_h_width) / 2;
     border_height = (display_h_res - vic_v_height) / 2;
 
-    // allocate raw framebuffer memory
-    // raw_fb = (uint16_t*)calloc(display_h_res * display_v_res, sizeof(uint16_t));
-    raw_fb = (uint16_t*)heap_caps_calloc(display_v_res * display_v_res, sizeof(uint16_t),
-                                         MALLOC_CAP_DMA | MALLOC_CAP_SPIRAM);
+    // Draw straight into the panel's own framebuffers when there are two,
+    // which saves copying 768K into one of them every frame: that copy is
+    // what held the display to every other 60 Hz refresh. Not
+    // bsp_display_get_framebuffer_n(), which passes its index as the number
+    // of buffers (badge-bsp 2.0.3).
+    void* fb0 = NULL;
+    void* fb1 = NULL;
+    if ((esp_lcd_dpi_panel_get_frame_buffer(display_lcd_panel, 2, &fb0, &fb1) == ESP_OK) && (fb1 != NULL) &&
+        (fb1 != fb0)) {
+        panel_fbs[0] = (uint16_t*)fb0;
+        panel_fbs[1] = (uint16_t*)fb1;
+        back_fb      = 1;
+        raw_fb       = panel_fbs[back_fb];
+        ESP_LOGI(TAG, "Drawing into the panel's two framebuffers");
+    } else {
+        raw_fb = (uint16_t*)heap_caps_calloc(display_h_res * display_v_res, sizeof(uint16_t),
+                                             MALLOC_CAP_DMA | MALLOC_CAP_SPIRAM);
+        ESP_LOGW(TAG, "No second panel framebuffer, so every frame is copied");
+    }
 
     ESP_LOGI(TAG, "Register PPA client for SRM operation");
     ppa_srm_config = {
@@ -96,10 +112,10 @@ void GfxP4::init()
 
     // Setup rotation and scale configuration
     // Initialize input configuration
-    GfxP4::active_config.in.pic_w          = 320;
-    GfxP4::active_config.in.pic_h          = 200;
-    GfxP4::active_config.in.block_w        = 320;
-    GfxP4::active_config.in.block_h        = 200;
+    GfxP4::active_config.in.pic_w          = vic_w;
+    GfxP4::active_config.in.pic_h          = vic_h;
+    GfxP4::active_config.in.block_w        = vic_w;
+    GfxP4::active_config.in.block_h        = vic_h;
     GfxP4::active_config.in.block_offset_x = 0;
     GfxP4::active_config.in.block_offset_y = 0;
     GfxP4::active_config.in.srm_cm         = PPA_SRM_COLOR_MODE_RGB565;
@@ -184,86 +200,17 @@ uint32_t GfxP4::rgb565ToRgb8888(uint16_t rgb565)
     return (0xFF << 24) | (r8 << 16) | (g8 << 8) | b8;  // ARGB8888
 }
 
+// The VIC draws the border into its own frame now, pixel by pixel, so there
+// is nothing left to draw around it.
 void IRAM_ATTR GfxP4::drawFrame(uint16_t* frameColors)
 {
-
-    if (!menu_overlay_enabled) {
-        // Left bar
-        // Use PPA to rotate and scale the bitmap to the display.
-        active_config.in.buffer                = frameColors;  // 34 is raster line 50 => 50 - 16
-        GfxP4::active_config.in.pic_w          = 270;
-        GfxP4::active_config.in.pic_h          = 1;
-        GfxP4::active_config.in.block_w        = 200;
-        GfxP4::active_config.in.block_h        = 1;
-        GfxP4::active_config.in.block_offset_x = 34;
-        GfxP4::active_config.in.block_offset_y = 0;
-
-        // Initialize output configuration
-        GfxP4::active_config.out.buffer         = raw_fb;
-        GfxP4::active_config.out.buffer_size    = display_h_res * display_v_res * 2;
-        GfxP4::active_config.out.pic_w          = display_h_res;
-        GfxP4::active_config.out.pic_h          = display_v_res;
-        GfxP4::active_config.out.block_offset_x = border_height;  // x_offset;
-        GfxP4::active_config.out.block_offset_y = 0;              // y_offset;
-
-        // Initialize other configuration parameters
-        GfxP4::active_config.rotation_angle = PPA_SRM_ROTATION_ANGLE_180;
-        GfxP4::active_config.scale_x        = 2.0;
-        GfxP4::active_config.scale_y        = border_width;
-        ESP_ERROR_CHECK(ppa_do_scale_rotate_mirror(ppa_srm_handle, &active_config));
-
-        // Right bar
-        GfxP4::active_config.out.block_offset_y = border_width + vic_h_width;  // y_offset;
-        ESP_ERROR_CHECK(ppa_do_scale_rotate_mirror(ppa_srm_handle, &active_config));
-
-        // Top bar
-        uint16_t top_border_height      = border_height / 2;
-        uint16_t top_border_start       = 34 - top_border_height;
-        active_config.in.block_w        = top_border_height;
-        active_config.in.block_offset_x = top_border_start;
-
-        active_config.out.block_offset_x = 0;
-
-        // TODO: Put into a function?
-        active_config.scale_x = 2.0;
-        uint16_t blits_left   = display_v_res;
-        while (blits_left > 0) {
-            if (blits_left >= 255) {
-                active_config.scale_y  = 255;
-                blits_left            -= 255;
-            } else {
-                active_config.scale_y = blits_left;
-                blits_left            = 0;
-            }
-            active_config.out.block_offset_y = blits_left;
-            ESP_ERROR_CHECK(ppa_do_scale_rotate_mirror(ppa_srm_handle, &active_config));
-        }
-
-        // GfxP4::copyColor(0, 0, display_v_res, border_height, frameColors[0]);
-        // Bottom bar
-        uint16_t bottom_border_start     = 32 + 200;
-        active_config.in.block_offset_x  = bottom_border_start;
-        active_config.out.block_offset_x = border_height + vic_v_height;
-        active_config.scale_x            = 2.0;
-        blits_left                       = display_v_res;
-        // TODO: Put into a function?
-        while (blits_left > 0) {
-            if (blits_left >= 255) {
-                active_config.scale_y  = 255;
-                blits_left            -= 255;
-            } else {
-                active_config.scale_y = blits_left;
-                blits_left            = 0;
-            }
-            active_config.out.block_offset_y = blits_left;
-            ESP_ERROR_CHECK(ppa_do_scale_rotate_mirror(ppa_srm_handle, &active_config));
-        }
-    }
+    (void)frameColors;
 }
 
 void GfxP4::drawMenuOverlay()
 {
     active_config.in.buffer                 = (uint16_t*)fb.buf_16bpp;
+    active_config.out.buffer                = raw_fb;
     GfxP4::active_config.in.pic_w           = 800;
     GfxP4::active_config.in.pic_h           = 480;
     GfxP4::active_config.in.block_w         = 800;
@@ -290,10 +237,10 @@ void GfxP4::drawBitmap(uint16_t* bitmap)
         active_config.in.buffer = bitmap;
 
         // Use PPA to rotate and scale the bitmap to the display.
-        GfxP4::active_config.in.pic_w          = 320;
-        GfxP4::active_config.in.pic_h          = 200;
-        GfxP4::active_config.in.block_w        = 320;
-        GfxP4::active_config.in.block_h        = 200;
+        GfxP4::active_config.in.pic_w          = vic_w;
+        GfxP4::active_config.in.pic_h          = vic_h;
+        GfxP4::active_config.in.block_w        = vic_w;
+        GfxP4::active_config.in.block_h        = vic_h;
         GfxP4::active_config.in.block_offset_x = 0;
         GfxP4::active_config.in.block_offset_y = 0;
 
@@ -314,6 +261,11 @@ void GfxP4::drawBitmap(uint16_t* bitmap)
 
     // Send the frame to the display over MIPI DSI.
     ESP_ERROR_CHECK(esp_lcd_panel_draw_bitmap(display_lcd_panel, 0, 0, display_h_res, display_v_res, raw_fb));
+    if (panel_fbs[0] != nullptr) {
+        back_fb                = back_fb ^ 1;
+        raw_fb                 = panel_fbs[back_fb];
+        fill_config.out.buffer = raw_fb;
+    }
 }
 
 void GfxP4::enableMenuOverlay(bool enable)

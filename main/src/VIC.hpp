@@ -24,60 +24,167 @@ class VIC {
    private:
     uint8_t*      ram;
     SID*          sid;
+   public:
+    // The picture handed to the display: 400 by 240, raster lines 31 to 270
+    // and 40 pixels either side of the 320 by 200 display window, which is
+    // what fills an 800 by 480 panel at twice the size. The border and
+    // anything shown in it once it is opened are drawn here as well.
+    static const uint16_t FRAME_W    = 400;
+    static const uint16_t FRAME_H    = 240;
+    static const uint16_t WIN_X      = 40;
+    static const uint16_t WIN_Y      = 20;
+    static const uint16_t ROW        = FRAME_W;
+    static const uint16_t FIRST_LINE = 0x33 - WIN_Y;
+
+   private:
+    uint16_t* frame;
+    // The display window inside frame: row y, column x is bitmap[y * ROW + x].
     uint16_t* bitmap;
-    uint8_t       spritespritecoll[320];
-    bool          spritedatacoll[320];
+    // Indexed by the pixel's X in the window, -40 to 359.
+    uint8_t   spritespritecollBuf[FRAME_W];
+    bool      spritedatacollBuf[FRAME_W];
+    uint8_t*  spritespritecoll = spritespritecollBuf + WIN_X;
+    bool*     spritedatacoll   = spritedatacollBuf + WIN_X;
+    void      drawIdleRow(uint16_t* row);
     uint8_t       startbyte;
     ConfigDisplay configDisplay;
-    uint16_t      wstart;
-    uint16_t      wend;
 
-    inline void drawByteStdData(uint8_t data, uint16_t& idx, uint16_t& xp, uint16_t col, uint16_t bgcol, uint8_t dx)
+    inline void drawByteStdData(uint8_t data, uint32_t& idx, uint16_t& xp, uint16_t col, uint16_t bgcol, uint8_t dx)
         __attribute__((always_inline));
-    inline void drawByteMCData(uint8_t data, uint16_t& idx, uint16_t& xp, uint16_t* tftColArr, bool* collArr,
+    inline void drawByteMCData(uint8_t data, uint32_t& idx, uint16_t& xp, uint16_t* tftColArr, bool* collArr,
                                uint8_t dx) __attribute__((always_inline));
     void        drawblankline(uint8_t line);
     inline void shiftDy(uint8_t line) __attribute__((always_inline));
-    inline void shiftDx(uint8_t dx, uint16_t bgcol, uint16_t& idx) __attribute__((always_inline));
-    inline void drawOnly38ColsFrame(uint16_t tmpidx) __attribute__((always_inline));
+    inline void shiftDx(uint8_t dx, uint16_t bgcol, uint32_t& idx) __attribute__((always_inline));
+    inline void drawOnly38ColsFrame(uint32_t tmpidx) __attribute__((always_inline));
     inline void drawStdCharModeInt(uint8_t* screenMap, uint16_t bgcol, uint8_t row, uint8_t dx, uint16_t& xp,
-                                   uint16_t idxmap, uint16_t& idx) __attribute__((always_inline));
+                                   uint16_t idxmap, uint32_t& idx) __attribute__((always_inline));
     void        drawStdCharMode(uint8_t* screenMap, uint8_t bgColor, uint8_t line, uint8_t dx, uint16_t vcline,
                                 uint8_t rcline);
     inline void drawExtBGColCharModeInt(uint8_t* screenMap, uint8_t* bgColArr, uint8_t row, uint8_t dx, uint16_t& xp,
-                                        uint16_t idxmap, uint16_t& idx) __attribute__((always_inline));
+                                        uint16_t idxmap, uint32_t& idx) __attribute__((always_inline));
     void        drawExtBGColCharMode(uint8_t* screenMap, uint8_t* bgColArr, uint8_t line, uint8_t dx, uint16_t vcline,
                                      uint8_t rcline);
     inline void drawMCCharModeInt(uint8_t* screenMap, uint16_t bgcol, uint16_t* tftColArr, uint8_t row, uint8_t dx,
-                                  uint16_t& xp, uint16_t idxmap, uint16_t& idx) __attribute__((always_inline));
+                                  uint16_t& xp, uint16_t idxmap, uint32_t& idx) __attribute__((always_inline));
     void        drawMCCharMode(uint8_t* screenMap, uint8_t bgColor1, uint8_t bgColor2, uint8_t bgColor3, uint8_t line,
                                uint8_t dx, uint16_t vcline, uint8_t rcline);
     inline void drawMCBitmapModeInt(uint8_t* multicolorBitmap, uint8_t* colorMap1, uint16_t* tftColArr, uint16_t cidx,
-                                    uint16_t mcidx, uint8_t row, uint8_t dx, uint16_t& xp, uint16_t& idx)
+                                    uint16_t mcidx, uint8_t row, uint8_t dx, uint16_t& xp, uint32_t& idx)
         __attribute__((always_inline));
     void        drawMCBitmapMode(uint8_t* multicolorBitmap, uint8_t* colorMap1, uint8_t backgroundColor, uint8_t line,
                                  uint8_t dx, uint16_t vcline, uint8_t rcline);
     inline void drawStdBitmapModeInt(uint8_t* hiresBitmap, uint8_t* colorMap, uint16_t hiidx, uint16_t& colidx,
-                                     uint8_t row, uint8_t dx, uint16_t& xp, uint16_t& idx)
+                                     uint8_t row, uint8_t dx, uint16_t& xp, uint32_t& idx)
         __attribute__((always_inline));
     void        drawStdBitmapMode(uint8_t* hiresBitmap, uint8_t* colorMap, uint8_t line, uint8_t dx, uint16_t vcline,
                                   uint8_t rcline);
     void        drawIdleMode(uint8_t bgColor, uint8_t line, uint8_t dx, bool ecm, bool bmm, bool mcm);
     void        drawBlackLine(uint8_t line);
-    void        drawSpriteDataSC(uint8_t bitnr, int16_t xpos, uint8_t ypos, uint8_t* data, uint8_t color);
-    void        drawSpriteDataSCDS(uint8_t bitnr, int16_t xpos, uint8_t ypos, uint8_t* data, uint8_t color);
-    inline void drawSpriteDataMC2Bits(uint8_t idxc, uint16_t& idx, int16_t& xpos, uint8_t bitnr, uint16_t* tftcolor)
-        __attribute__((always_inline));
-    void drawSpriteDataMC(uint8_t bitnr, int16_t xpos, uint8_t ypos, uint8_t* data, uint8_t color10, uint8_t color01,
-                          uint8_t color11);
-    void drawSpriteDataMCDS(uint8_t bitnr, int16_t xpos, uint8_t ypos, uint8_t* data, uint8_t color10, uint8_t color01,
-                            uint8_t color11);
+    void drawSpriteLine(uint8_t bitnr, int16_t xpos, uint16_t* row, const uint8_t* data, bool multicolour, bool wide,
+                        bool behind, uint8_t color, uint8_t color01, uint8_t color11);
 
-    void    drawSprites(uint8_t line);
+    // row is the line's display window origin, so the border is at -40.
+    void    drawSprites(uint16_t* row);
+    void    advanceSprites();
+
+    // Each sprite as the VIC tracks it, one bit per sprite in the masks:
+    // whether it is fetching data (DMA) and showing it, the flip-flop that
+    // decides whether MCBASE moves on in cycle 16, and the data counters.
+    // Writing $d017 part way through a line is what stretches or crunches a
+    // sprite, so its writes are kept with their cycle like the others.
+    // Frodo, src/VIC_SC.cpp; Christian Bauer's VIC article, section 3.8.1.
+    uint8_t spDma = 0, spDisp = 0, spAdv = 0;
+    uint8_t mcbase[8] = {}, mc[8] = {};
+    uint8_t spData[8][3] = {};
+    struct SpriteEvent {
+        uint8_t cycle;
+        uint8_t val;
+    };
+    static const uint8_t MAXSPEVENTS = 16;
+    SpriteEvent spEvents[MAXSPEVENTS];
+    uint8_t     numSpEvents = 0;
+    uint8_t     startd017   = 0;
+    uint8_t     dmaCheckY[8]   = {};
+    uint8_t     dmaCheckEnable = 0;
+    bool        dmaCheckKept   = false;
+
+    // Writes made this line to the registers that place, size and colour a
+    // sprite, with the cycle each takes effect from, and those registers as
+    // they were before the first of them. A sprite is drawn with the values
+    // it had when the beam reached its X, not those left at the end of the
+    // line: a demo moves a sprite on once it has been shown.
+    struct SpriteRegWrite {
+        uint8_t cycle;
+        uint8_t reg;
+        uint8_t val;
+    };
+    static const uint8_t MAXSPREGWRITES = 32;
+    SpriteRegWrite       spRegWrites[MAXSPREGWRITES];
+    uint8_t              numSpRegWrites = 0;
+    uint8_t              startSpRegs[0x2f];
+    static uint8_t       spriteStartCycle(const uint8_t* regs, uint8_t nr);
+
+    // The cycle exact path for a line on which the display registers were
+    // written while the VIC was fetching. See drawRasterline().
+    void        drawLineByCycles(bool visible, uint8_t dline);
+    inline uint8_t vicRead(uint16_t bank, uint16_t addr) __attribute__((always_inline));
+    void        drawColumn(uint16_t* out, bool* coll, uint8_t mode, uint8_t gfx, uint8_t ch, uint8_t col,
+                           const uint8_t* bg);
+    void        fetchMatrixLine();
+    bool        verticalBorder = true;
+
+    // The main border flip-flop. The right edge sets it, in cycle 56 for 38
+    // columns or 57 for 40, and the left edge of the next line clears it, in
+    // cycle 18 or 17, unless the vertical border is on. Switching to 38
+    // columns in between the two right edges means neither sets it: the side
+    // border is open. hBorderLeft and hBorderRight are what this line shows of
+    // it inside the 320 pixels. Frodo, src/VIC_SC.cpp, cycles 17, 18, 56, 57.
+    bool hBorderFF    = true;
+    bool hBorderLeft  = false;
+    bool hBorderRight = false;
+    // Whether the side border is drawn left of the window, as the flip-flop
+    // stood when the line began, and right of it, as the line left it.
+    bool hBorderWhole = false;
+    bool sideLeft  = true;
+    bool sideRight = true;
+    void sideBorder(bool csel17, bool csel18, bool csel56, bool csel57);
+
+    // The 40 screen codes and colours fetched on the last bad line, the VIC's
+    // own line buffer. A line that is not a bad line draws from it, and so do
+    // the columns of a DMA delayed line that come before the fetch begins.
+    uint8_t matrixLine[41];
+    uint8_t colorLine[41];
 
    public:
+    // Writes to the registers that shape the display, with the cycle of the
+    // raster line (1..63, as Frodo counts) from which the VIC sees each one.
+    // Reg 0x40 stands for the bank, from CIA 2; its values are vicmem >> 8.
+    struct LineEvent {
+        uint8_t cycle;
+        uint8_t reg;
+        uint8_t val;
+        uint8_t bus;  // colour nibble on the bus, for a DMA delayed fetch
+    };
+    static const uint8_t MAXEVENTS = 64;
+    LineEvent            events[MAXEVENTS];
+    uint8_t              numEvents;
+    bool                 lateEvent;  // a write at cycle 12 or later
+    // Register values as the line began, for replaying the events in order.
+    uint8_t              startd011, startd016, startd018;
+    uint8_t              startbg[4];
+    uint16_t             startvicmem;
+    void                 recordWrite(uint8_t cycle, uint8_t reg, uint8_t val, uint8_t bus);
+    // The bad line condition for the current raster line and register state,
+    // as Frodo's is_bad_line (src/VIC_SC.cpp).
+    bool badLineCondition() const;
+
     // profiling info
     uint8_t cntRefreshs;
+    // Set for a frame the emulation has no time to draw: the VIC still
+    // fetches and counts as ever, but no pixel is written.
+    bool    skipDraw = false;
+    uint8_t skipRun  = 0;  // frames skipped in a row
 
     uint8_t* colormap;
     uint8_t* charset;
@@ -107,8 +214,30 @@ class VIC {
     uint16_t* bordercolors;
 
     VIC();
-    uint8_t spriteDmaCycles();
-    void screenHeight();
+    // The sprites whose data the VIC fetches at the start of this line (3 to
+    // 7, set up in cycle 58 of the line before) and at its end (0 to 2 now,
+    // 3 to 7 for the next line). The second is a prediction made as the line
+    // starts, from the state the sprites are in then.
+    uint8_t spriteFetchHead() const { return spDma; }
+    uint8_t spriteFetchTail() const;
+    // Cycles 55 and 56 compare each sprite's Y with the line to start its
+    // DMA. A multiplexer moves the sprites while the line runs, so a write
+    // before then counts, and one after must not: call this before storing a
+    // Y register or $d015 written at `cycle`, and the values the comparison
+    // saw are kept.
+    void    noteSpriteDmaWrite(uint8_t cycle)
+    {
+        if ((cycle > 56) && !dmaCheckKept) {
+            for (uint8_t i = 0; i < 8; i++) {
+                dmaCheckY[i] = vicreg[0x01 + i * 2];
+            }
+            dmaCheckEnable = vicreg[0x15];
+            dmaCheckKept   = true;
+        }
+    }
+    void    recordSpriteYExpand(uint8_t cycle, uint8_t val);
+    // Call before storing val, so the value it replaces can be kept.
+    void    recordSpriteReg(uint8_t cycle, uint8_t reg, uint8_t val);
     void           initVarsAndRegs();
     void           initLCDController();
     void           init(uint8_t* ram, uint8_t* charrom, SID* sid);

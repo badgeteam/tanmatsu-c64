@@ -4,11 +4,11 @@
 #include "DisplayDriver.hpp"
 
 // Keeps the picture in memory instead of pushing it at a panel. The VIC hands
-// over 320x208 of screen and a colour per border line, which is all a
-// screenshot needs.
+// over the whole 400x240 frame, border included, which is all a screenshot
+// needs. The 320x200 display window is at (40, 20) in it.
 class HeadlessDisplay : public DisplayDriver {
    public:
-    static const int W = 320, H = 208, BORDER = 26;
+    static const int W = 400, H = 240;
 
     uint16_t screen[W * H];
     uint16_t border[260];

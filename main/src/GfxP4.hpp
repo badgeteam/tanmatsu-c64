@@ -48,13 +48,21 @@ class GfxP4 : public DisplayDriver {
     static const uint16_t c64_lightblue  = 0x043f;
     static const uint16_t c64_grey3      = 0xb5d6;
 
-    static const uint16_t vic_h_width  = 320 * 2;
-    static const uint16_t vic_v_height = 200 * 2;
+    // The VIC's frame, VIC::FRAME_W by VIC::FRAME_H, border included. At
+    // twice the size it fills the 800 by 480 panel.
+    static const uint16_t vic_w        = 400;
+    static const uint16_t vic_h        = 240;
+    static const uint16_t vic_h_width  = vic_w * 2;
+    static const uint16_t vic_v_height = vic_h * 2;
 
     pax_buf_t c64_buf;
 
     pax_buf_t                  fb;
-    uint16_t*                  raw_fb;
+    uint16_t*                  raw_fb;  // where the next frame is drawn
+    // The panel's two framebuffers, when it has them: the PPA draws into one
+    // while the other is on screen, and draw_bitmap() then only switches.
+    uint16_t*                  panel_fbs[2] = {nullptr, nullptr};
+    uint8_t                    back_fb      = 0;
     esp_lcd_panel_handle_t     display_lcd_panel;
     esp_lcd_panel_io_handle_t  display_lcd_panel_io;
     bsp_display_color_format_t display_color_format;

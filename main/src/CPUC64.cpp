@@ -18,6 +18,7 @@
 #include <esp_log.h>
 #include <esp_random.h>
 #include <cstdint>
+#include <cstring>
 #if defined(HOST_BUILD)
 #include "HostC64Emu.hpp"
 #else
@@ -29,7 +30,6 @@
 #include "freertos/idf_additions.h"
 #include "portmacro.h"
 
-static const uint8_t NUMCIACHECKS = 2;
 
 static const char* TAG = "CPUC64";
 
@@ -62,8 +62,20 @@ uint8_t CPUC64::getMem(uint16_t addr) {
                 uint8_t val         = vic->vicreg[vicidx];
                 vic->vicreg[vicidx] = 0;
                 return val;
-            } else if (vicidx == 0x11) {
-                uint8_t raster8 = (vic->rasterline >= 256) ? 0x80 : 0;
+            } else if ((vicidx == 0x11) || (vicidx == 0x12)) {
+                // The raster counter as of the cycle the read lands on. An
+                // absolute read takes the bus on its fourth cycle, and an
+                // instruction that runs past the end of the line reads the next
+                // line's number. A stable raster routine relies on exactly
+                // that: LDA $D012 / CMP / BEQ *+2 soaks up one cycle of jitter.
+                uint16_t line = vic->rasterline;
+                if (numofcycles + 3 >= 63) {
+                    line = (line >= 311) ? 0 : line + 1;
+                }
+                if (vicidx == 0x12) {
+                    return line & 0xff;
+                }
+                uint8_t raster8 = (line >= 256) ? 0x80 : 0;
                 return (vic->vicreg[0x11] & 0x7f) | raster8;
             } else {
                 return vic->vicreg[vicidx];
@@ -92,6 +104,9 @@ uint8_t CPUC64::getMem(uint16_t addr) {
         // ** CIA 1 **
         else if (addr <= 0xdcff) {
             uint8_t ciaidx = (addr - 0xdc00) % 0x10;
+            if (ciaidx >= 0x01) {
+                cia1.runTo(ioCycle(addr, false) + 1);
+            }
             if (ciaidx == 0x00) {
                 // port 2
                 uint8_t ddra = cia1.ciaReg[0x02];
@@ -117,7 +132,7 @@ uint8_t CPUC64::getMem(uint16_t addr) {
                     // no key pressed -> return the value of whatever drives port 1
                     input = (joystickmode == 1) ? joystick.getValue() : getVirtJoyValue(false);
                 }
-                return (cia1.ciaReg[0x01] | ~ddrb) & input;
+                return cia1.timerOnPB((cia1.ciaReg[0x01] | ~ddrb) & input);
             }
             return cia1.getCommonCIAReg(ciaidx);
         }
@@ -125,6 +140,8 @@ uint8_t CPUC64::getMem(uint16_t addr) {
         else if (addr <= 0xddff) {
             uint8_t ciaidx = (addr - 0xdd00) % 0x10;
             if (ciaidx == 0x00) {
+                // The read is on the instruction's last cycle.
+                syncDrive(baseCycles(curopcode) - 1);
                 uint8_t ddra  = cia2.ciaReg[0x02];
                 // Bits 0 to 5 read back the port; bits 6 and 7 are the serial
                 // bus, and are set when the line is released. Following
@@ -133,11 +150,11 @@ uint8_t CPUC64::getMem(uint16_t addr) {
                 if (!iecLines.clkLow()) value |= 0x40;
                 if (!iecLines.dataLow()) value |= 0x80;
                 return value;
-            } else if (ciaidx == 0x01) {
+            }
+            cia2.runTo(ioCycle(addr, false) + 1);
+            if (ciaidx == 0x01) {
                 uint8_t ddrb = cia2.ciaReg[0x03];
-                return cia2.ciaReg[0x01] | ~ddrb;
-            } else if (ciaidx == 0x0d) {
-                nmiAck = true;
+                return cia2.timerOnPB(cia2.ciaReg[0x01] | ~ddrb);
             }
             return cia2.getCommonCIAReg(ciaidx);
         }
@@ -256,6 +273,9 @@ void CPUC64::applyCia2PortA() {
             break;
     }
     adaptVICBaseAddrs(true);
+    uint8_t pos = stallTaken ? (numofcycles + writeCycleOffset())
+                             : (stalledEnd(numofcycles, writeCycleOffset() + 1, trailingWrites()) - 1);
+    vic->recordWrite(pos + 2, 0x40, vic->vicmem >> 8, 0);
 
     // The same register drives the serial bus, through inverting buffers. A
     // line is released only by driving its bit with a zero: a one pulls the
@@ -278,19 +298,49 @@ void CPUC64::setMem(uint16_t addr, uint8_t val) {
         // ** VIC **
         if (addr <= 0xd3ff) {
             uint8_t vicidx = (addr - 0xd000) % 0x40;
+            // The write lands on cycle pos+1 of the line (VIC numbering), and
+            // the VIC acts on it from the cycle after. The instruction is still
+            // running, so any wait for BA before its write is not in
+            // numofcycles yet.
+            uint8_t pos = stallTaken ? (numofcycles + writeCycleOffset())
+                                     : (stalledEnd(numofcycles, writeCycleOffset() + 1, trailingWrites()) - 1);
+            uint8_t eff = pos + 2;
             if (vicidx == 0x11) {
+                bool wasBad = vic->badLineCondition();
                 // only bit 7 of latch register d011 is used
                 vic->latchd011      = val;
                 vic->vicreg[vicidx] = val & 0x7f;
+                if ((vic->rasterline == 0x30) && (val & 0x10)) {
+                    vic->badlinesenabled = true;
+                }
                 adaptVICBaseAddrs(false);
+                bool isBad = vic->badLineCondition();
+                if (eff <= 12) {
+                    // In time for the VIC's decision in cycle 12.
+                    setBadLineBa(11, isBad);
+                } else if (isBad && !wasBad && (eff <= 54)) {
+                    // A bad line started part way through: DMA delay.
+                    setBadLineBa(eff - 1, true);
+                }
+                // The colour nibble of the next opcode is what the VIC reads
+                // in the three cycles before it has the bus to itself.
+                vic->recordWrite(eff, 0x11, val & 0x7f, ram[pc]);
             } else if (vicidx == 0x12) {
                 vic->latchd012 = val;
             } else if (vicidx == 0x16) {
                 vic->vicreg[vicidx] = val;
                 adaptVICBaseAddrs(false);
+                vic->recordWrite(eff, 0x16, val, 0);
             } else if (vicidx == 0x18) {
                 vic->vicreg[vicidx] = val;
                 adaptVICBaseAddrs(false);
+                vic->recordWrite(eff, 0x18, val, 0);
+            } else if (vicidx == 0x17) {
+                vic->vicreg[vicidx] = val;
+                vic->recordSpriteYExpand(eff, val);
+            } else if ((vicidx >= 0x21) && (vicidx <= 0x24)) {
+                vic->vicreg[vicidx] = val;
+                vic->recordWrite(eff, vicidx, val, 0);
             } else if (vicidx == 0x19) {
                 // clear given bits
                 /*
@@ -306,7 +356,20 @@ void CPUC64::setMem(uint16_t addr, uint8_t val) {
             } else if ((vicidx == 0x1e) || (vicidx == 0x1f)) {
                 vic->vicreg[vicidx] = 0;
             } else {
+                if ((vicidx <= 0x10) || ((vicidx >= 0x1b) && (vicidx <= 0x1d)) ||
+                    ((vicidx >= 0x25) && (vicidx <= 0x2e))) {
+                    vic->recordSpriteReg(eff, vicidx, val);
+                }
+                bool dmaReg = ((vicidx < 0x10) && (vicidx & 1)) || (vicidx == 0x15);
+                if (dmaReg) {
+                    vic->noteSpriteDmaWrite(eff);
+                }
                 vic->vicreg[vicidx] = val;
+                if (dmaReg && (eff <= 56)) {
+                    // In time for this line's DMA check: the fetches at its
+                    // end change.
+                    markSpriteTail();
+                }
             }
         }
         // ** SID **
@@ -329,12 +392,16 @@ void CPUC64::setMem(uint16_t addr, uint8_t val) {
                 uint8_t ddrb        = cia1.ciaReg[0x03];
                 cia1.ciaReg[ciaidx] = (cia1.ciaReg[ciaidx] & ~ddrb) | (val & ddrb);
             } else {
+                cia1.runTo(ioCycle(addr, true) + 1);
                 cia1.setCommonCIAReg(ciaidx, val);
             }
         }
         // ** CIA 2 **
         else if (addr <= 0xddff) {
             uint8_t ciaidx = (addr - 0xdd00) % 0x10;
+            if ((ciaidx == 0x00) || (ciaidx == 0x02)) {
+                syncDrive(writeCycleOffset());
+            }
             if (ciaidx == 0x00) {
                 cia2.ciaReg[ciaidx] = val;
                 applyCia2PortA();
@@ -349,6 +416,7 @@ void CPUC64::setMem(uint16_t addr, uint8_t val) {
                 cia2.setCommonCIAReg(ciaidx, val);
                 applyCia2PortA();
             } else {
+                cia2.runTo(ioCycle(addr, true) + 1);
                 cia2.setCommonCIAReg(ciaidx, val);
             }
         }
@@ -558,14 +626,148 @@ void CPUC64::executeUntilCycle(uint8_t untilCycles) {
             continue;
         }
 
+        // The CIAs raise their interrupts on any cycle, and the 6510 takes
+        // one between instructions if it came at least two cycles before.
+        if (takeInterrupt()) {
+            continue;
+        }
+
         logDebugInfo();
+        instrPC        = pc;
+        uint8_t opcode = getMem(pc++);
+
+        // Whether the VIC will stop this instruction. It stops on a read, so
+        // the reads after it, a fast loader's LDA $DD00 among them, see the
+        // bus as it is once the VIC lets go. Spend the stall first, and let
+        // the drive run through it, so that is what they see; counted after
+        // the instruction instead, they would read the bus up to eight cycles
+        // early and a timed loader takes the wrong bits.
+        uint8_t length = baseCycles(opcode);
+        uint8_t stall  = stalledEnd(numofcycles, length, trailingWritesOf(opcode)) - numofcycles - length;
+        if (stall != 0) {
+            numofcycles += stall;
+            if (withDrive) {
+                driveCycleDebt += stall;
+                while (driveCycleDebt > 0) {
+                    driveCycleDebt -= static_cast<int>(drive.stepInstruction());
+                }
+            }
+        }
         uint8_t before = numofcycles;
-        execute(getMem(pc++));
+        stallTaken     = (stall != 0);
+        execute(opcode);
+        stallTaken = false;
+        if ((stall == 0) && (static_cast<uint8_t>(numofcycles - before) != length)) {
+            // A page crossing or a taken branch can still run into a fetch.
+            numofcycles = stalledEnd(before, numofcycles - before, trailingWrites());
+        }
 
         if (withDrive) {
             // The drive owes itself whatever the C64 just spent.
             driveCycleDebt += static_cast<int>(static_cast<uint8_t>(numofcycles - before));
         }
+    }
+}
+
+// Lets the drive run up to `offset` cycles into the instruction the C64 is
+// executing, so a bus access sees the drive as it is on that very cycle. The
+// two otherwise take turns a whole instruction at a time, and a fast loader
+// that reads the bus on a fixed beat then reads it a few cycles early or late:
+// enough, once sprites take cycles from the C64, to pick up the wrong bits.
+void CPUC64::syncDrive(uint8_t offset) {
+    if (!trueDriveEnabled || !drive.ready()) return;
+    // Only the drive instructions that are over before the access: one still
+    // running then has not made its write yet, since a store writes on its
+    // last cycle.
+    while (driveCycleDebt + offset >= static_cast<int>(drive.nextLength())) {
+        driveCycleDebt -= static_cast<int>(drive.stepInstruction());
+    }
+}
+
+// Where an instruction of `length` cycles that starts at position `start`
+// really ends. One that reads while BA is low stops on that cycle and goes on
+// once the VIC lets go; the `writes` it ends with go ahead regardless. What is
+// left may run into the next fetch, so look again from where it resumed.
+uint8_t CPUC64::stalledEnd(uint8_t start, uint8_t length, uint8_t writes) const {
+    if (!baAny) {
+        return start + length;
+    }
+    for (uint8_t guard = 0; guard < 4; guard++) {
+        uint8_t readEnd = start + length - ((writes < length) ? writes : length);
+        uint8_t p       = start;
+        while ((p < readEnd) && (p < BA_POSITIONS) && !baLow[p]) {
+            p++;
+        }
+        if ((p >= readEnd) || (p >= BA_POSITIONS)) {
+            break;
+        }
+        uint8_t q = p;
+        while ((q < BA_POSITIONS) && baLow[q]) {
+            q++;
+        }
+        length -= p - start;
+        start = q;
+    }
+    return start + length;
+}
+
+// Where the VIC holds BA low in this line, so the CPU stops on its next read.
+// Positions count from 0 for the VIC's cycle 1, as numofcycles does.
+//
+// A bad line drops BA in cycle 12 and keeps it low to the end of cycle 54.
+// Each sprite drops it three cycles before its pointer fetch and lets go after
+// the two cycles of data that follow, so a sprite on its own takes five cycles
+// and the next one along only two more. PAL pointer fetches are in cycle 58,
+// 60 and 62 for sprites 0 to 2, and 1, 3, 5, 7 and 9 of the next line for 3 to
+// 7, which is why sprite 3 already takes the bus at the end of this one.
+// Frodo, src/VIC_SC.cpp, and Christian Bauer's VIC article, section 3.6.3.
+void CPUC64::buildBaMask() {
+    memset(baLow, 0, sizeof(baLow));
+    baAny = false;
+    setBadLineBa(11, vic->badLineCondition());
+
+    // Sprites 3 to 7 take the bus at the start of the line. The cycles before
+    // 1 were marked by the previous line, as its tail.
+    uint8_t now = vic->spriteFetchHead();
+    for (uint8_t nr = 3; nr < 8; nr++) {
+        if (now & (1 << nr)) {
+            int pcycle = 1 + 2 * (nr - 3);
+            markBa((pcycle - 3 < 1) ? 1 : pcycle - 3, pcycle + 1);
+        }
+    }
+    markSpriteTail();
+}
+
+void CPUC64::markSpriteTail() {
+    // Nothing else holds BA from cycle 55 on: the bad line ends at 54.
+    for (uint8_t p = 54; p < BA_POSITIONS; p++) {
+        baLow[p] = false;
+    }
+    uint8_t next = vic->spriteFetchTail();
+    for (uint8_t nr = 0; nr < 8; nr++) {
+        if (next & (1 << nr)) {
+            if (nr < 3) {
+                markBa(55 + 2 * nr, 59 + 2 * nr);
+            } else {
+                int pcycle = 1 + 2 * (nr - 3);
+                markBa(63 + pcycle - 3, 63 + pcycle + 1);
+            }
+        }
+    }
+}
+
+// Marks cycles first to last of the line, counted from 1, as BA low.
+void CPUC64::markBa(int first, int last) {
+    baAny = true;
+    for (int c = first; (c <= last) && (c <= BA_POSITIONS); c++) {
+        baLow[c - 1] = true;
+    }
+}
+
+void CPUC64::setBadLineBa(uint8_t from, bool on) {
+    baAny = baAny || on;
+    for (uint8_t p = from; p <= 53; p++) {
+        baLow[p] = on;
     }
 }
 
@@ -619,57 +821,54 @@ uint16_t CPUC64::getPC() {
     return pc;
 }
 
-void CPUC64::checkciatimers(uint8_t cycles) {
-    // CIA 1 TOD alarm
-    cia1.checkAlarm();
-    // check for CIA 1 TOD alarm interrupt
-    if (((cia1.latchDC0D & 0x84) == 0x84) && (!iflag)) {
-        setPCToIntVec(getMem(0xfffe) + (getMem(0xffff) << 8), false);
+uint32_t CPUC64::ioCycle(uint16_t addr, bool write) const {
+    uint8_t offset;
+    if (write) {
+        offset = writeCycleOffset();
+    } else if (static_cast<uint16_t>(addr + 1) == pc) {
+        // The opcode or an operand, fetched from I/O: code running in the
+        // timer registers. These come in order from the instruction's first
+        // cycle. curopcode is not this instruction's yet for the opcode, so
+        // the address is what tells.
+        offset = static_cast<uint8_t>(addr - instrPC);
+    } else {
+        // A data read is the last cycle, or for a read-modify-write the one
+        // before its two writes.
+        offset = baseCycles(curopcode) - 1 - trailingWrites();
     }
-    // CIA 1 Timer A
-    cia1.checkTimerA(cycles);
-    // check for CIA 1 Timer A interrupt
-    if (((cia1.latchDC0D & 0x81) == 0x81) && (!iflag)) {
-        setPCToIntVec(getMem(0xfffe) + (getMem(0xffff) << 8), false);
-    }
-    // CIA 1 Timer B
-    cia1.checkTimerB(cycles);
-    // check for CIA 1 Timer B interrupt
-    if (((cia1.latchDC0D & 0x82) == 0x82) && (!iflag)) {
-        setPCToIntVec(getMem(0xfffe) + (getMem(0xffff) << 8), false);
-    }
-    // check for CIA 1 SDR interrupt
-    if (((cia1.latchDC0D & 0x88) == 0x88) && (!iflag)) {
-        setPCToIntVec(getMem(0xfffe) + (getMem(0xffff) << 8), false);
-    }
+    return lineStart + numofcycles + offset;
+}
+
+bool CPUC64::takeInterrupt() {
+    uint32_t now = lineStart + numofcycles;
     if (!deactivateCIA2) {
-        // CIA 2 TOD alarm
-        cia2.checkAlarm();
-        // check for CIA 2 TOD alarm interrupt
-        if (((cia2.latchDC0D & 0x84) == 0x84) && nmiAck) {
-            nmiAck = false;
+        cia2.catchUp(now - 1);
+        if (cia2.edge && cia2.activeBy(now - 2)) {
+            cia2.edge = false;
             setPCToIntVec(getMem(0xfffa) + (getMem(0xfffb) << 8), false);
-        }
-        // CIA 2 Timer A
-        cia2.checkTimerA(cycles);
-        // check for CIA 2 Timer A interrupt
-        if (((cia2.latchDC0D & 0x81) == 0x81) && nmiAck) {
-            nmiAck = false;
-            setPCToIntVec(getMem(0xfffa) + (getMem(0xfffb) << 8), false);
-        }
-        // CIA 2 Timer B
-        cia2.checkTimerB(cycles);
-        // check for CIA 2 Timer B interrupt
-        if (((cia2.latchDC0D & 0x82) == 0x82) && nmiAck) {
-            nmiAck = false;
-            setPCToIntVec(getMem(0xfffa) + (getMem(0xfffb) << 8), false);
-        }
-        // check for CIA 2 SDR interrupt
-        if (((cia2.latchDC0D & 0x88) == 0x88) && nmiAck) {
-            nmiAck = false;
-            setPCToIntVec(getMem(0xfffa) + (getMem(0xfffb) << 8), false);
+            return true;
         }
     }
+    // The VIC's line is a level, like CIA 1's: an interrupt held off by the I
+    // flag comes in as soon as RTI or CLI clears it, not a line later. A
+    // change made by a write or a collision is seen here first.
+    bool vicLine = vicIrqLine();
+    if (vicLine && !vicIrqWas) {
+        vicIrqAt = now;
+    }
+    vicIrqWas = vicLine;
+    if (!iflag) {
+        if (vicLine && (static_cast<int32_t>(now - 2 - vicIrqAt) >= 0)) {
+            setPCToIntVec(getMem(0xfffe) + (getMem(0xffff) << 8), false);
+            return true;
+        }
+        cia1.catchUp(now - 1);
+        if (cia1.activeBy(now - 2)) {
+            setPCToIntVec(getMem(0xfffe) + (getMem(0xffff) << 8), false);
+            return true;
+        }
+    }
+    return false;
 }
 
 void CPUC64::logDebugInfo() {
@@ -688,85 +887,105 @@ void IRAM_ATTR CPUC64::run() {
     debugstartaddr        = 0;
     debuggingstarted      = false;
     numofcycles           = 0;
-    static uint8_t badlinecycles = 0;
-    static uint8_t spritecycles = 0;
-    static int8_t cycles_extra  = 0;
     while (true) {
         if (cpuhalted) {
             continue;
         }
 
-        // prepare next rasterline
-        badlinecycles = vic->nextRasterline();
-        spritecycles = vic->spriteDmaCycles();
+        vic->nextRasterline();
+        buildBaMask();
 
-        if (badlinecycles) {
-            vic->screenHeight();
+        // The raster interrupt goes up in cycle 1. takeInterrupt() lets it in
+        // once it has been up two cycles, which may be an instruction into the
+        // line; VICE has the same two cycle rule (interrupt_check_irq_delay).
+        if (vicIrqLine() && !vicIrqWas) {
+            vicIrqAt = lineStart;
         }
-        if (vic->screenblank) {
-            badlinecycles = 0;
-            spritecycles = 0;
-        }
-        // raster line interrupt?
-        if ((vic->vicreg[0x19] & 0x81) && (vic->vicreg[0x1a] & 1) && (!iflag)) {
-            setPCToIntVec(getMem(0xfffe) + (getMem(0xffff) << 8), false);
-        }
-        // execute CPU cycles and check CIA timers
-        // (4 = average number of cycles for an instruction)
-        // numofcycles is *not* cleared here: the counter is reset at the end of
-        // the previous line, so the seven cycles of any interrupt entered since
-        // then - the raster IRQ just above included - are charged against this
-        // line's budget instead of being thrown away.
-        uint8_t numofcyclestoexe = 63 - badlinecycles - spritecycles - cycles_extra;
-        uint8_t n                = 1;
-        if (badlinecycles == 0) {
-            n = NUMCIACHECKS;
-        }
-        uint8_t tmp    = numofcyclestoexe / n;
-        uint8_t sumtmp = tmp > 0 ? tmp : n;
-        // Do CIA checks half way through the rasterline
-        // But not during bad lines
-        for (uint8_t i = 0; i < n - 1; i++) {
-            executeUntilCycle(sumtmp);
-            checkciatimers(tmp);
-            sumtmp += tmp;
-        }
-        // Finish the raster line
-        tmp = numofcyclestoexe - numofcycles;
-        executeUntilCycle(numofcyclestoexe);
+        vicIrqWas = vicIrqLine();
 
-        emulateDriveCycles(numofcycles);
+        // numofcycles is the position in the line, counted from 0 for the
+        // VIC's cycle 1. It starts with what the last instruction of the
+        // previous line ran over by and the seven cycles of any interrupt
+        // entered since, the raster IRQ just above included. Where the VIC
+        // holds the CPU in the line is in baLow[], which setMem() keeps up to
+        // date when a write to $d011 starts or cancels a bad line.
 
-        // Make sure 63 cycles per rasterline on average
-        cycles_extra = numofcycles - numofcyclestoexe;
-        // Reset the counter here rather than at the top of the next line, so
-        // that everything charged from now on - the sprite collision IRQ and
-        // the restore NMI below, the CIA interrupts in checkciatimers, and the
-        // raster IRQ at the top of the next line - lands in the next line's
-        // count instead of being wiped out by the reset.
-        numofcycles = 0;
-        // TODO Add cycles access, > 63 gets subtracted from next rasterline
-        checkciatimers(tmp);
+        executeUntilCycle(63);
+
+        // The CIAs count every cycle, the ones the VIC took from the CPU as
+        // well; they are brought up to date when they are looked at. The TOD
+        // alarm is raised from the other core, so it is picked up here.
+        cia1.runTo(lineStart + 63);
+        cia1.checkAlarm();
+        cia2.runTo(lineStart + 63);
+        cia2.checkAlarm();
+
+        // The drive's timers run on, whatever the C64 was doing.
+        emulateDriveCycles(63);
+
+        // Carry what the last instruction ran past the end of the line, and
+        // charge everything from here on - the sprite collision IRQ and the
+        // restore NMI below, and the raster IRQ at the top of the next line -
+        // to the next one.
+        numofcycles = (numofcycles > 63) ? numofcycles - 63 : 0;
+        lineStart += 63;
         // draw rasterline
         vic->drawRasterline();
-        // sprite collision interrupt?
-        if ((vic->vicreg[0x19] & 0x86) && (vic->vicreg[0x1a] & 6) && (!iflag)) {
-            setPCToIntVec(getMem(0xfffe) + (getMem(0xffff) << 8), false);
-        }
-        if (restorenmi && nmiAck) {
-            nmiAck     = false;
+        // The NMI line is shared, and an edge on it is what counts.
+        if (restorenmi && !cia2.irqLine) {
             restorenmi = false;
             setPCToIntVec(getMem(0xfffa) + (getMem(0xfffb) << 8), false);
         }
 
         // throttle CPU at end of frame, and wait for the frame to be displayed
         if (vic->rasterline == 311) {
+#ifndef HOST_BUILD
+            // A frame that is already due before this one is finished means
+            // the emulation is behind. Drawing is the dearest part of it, so
+            // leave the next frame undrawn, though never more than three in a
+            // row. The host build keeps every frame, for screenshots that
+            // repeat.
+            bool behind = uxSemaphoreGetCount(frameRateMutex) > 0;
+            if (behind && (vic->skipRun < 3)) {
+                vic->skipDraw = true;
+                vic->skipRun++;
+            } else {
+                vic->skipDraw = false;
+                vic->skipRun  = 0;
+            }
+#endif
             xSemaphoreTake(frameRateMutex, 1000);
             // the menu can change the ports at any time, so pick the change up here
             // instead of hitting the data store on every single CIA 1 read
             updateJoystickPorts();
+            feedKeyboard();
         }
     }
+}
+
+// Types into the kernal's keyboard buffer rather than the matrix: the buffer
+// is what the matrix feeds anyway, and it needs no scancode table. $c6 is how
+// many characters are waiting and $0277 the buffer, ten long; the rest waits
+// until the kernal has taken those.
+void CPUC64::feedKeyboard() {
+    const char* text = typeAhead;
+    if (text == nullptr) {
+        return;
+    }
+    if (*text == 0) {
+        typeAhead = nullptr;
+        return;
+    }
+    if (ram[0x00c6] != 0) {
+        return;
+    }
+    uint8_t n = 0;
+    while ((n < 8) && (text[n] != 0)) {
+        ram[0x0277 + n] = static_cast<uint8_t>(text[n]);
+        n++;
+    }
+    ram[0x00c6] = n;
+    typeAhead   = text + n;
 }
 
 void CPUC64::initMemAndRegs() {
@@ -778,7 +997,6 @@ void CPUC64::initMemAndRegs() {
     iflag         = true;
     dflag         = false;
     bflag         = false;
-    nmiAck        = true;
     restorenmi    = false;
     uint16_t addr = 0xfffc - 0xe000;
     pc            = kernal_rom[addr] + (kernal_rom[addr + 1] << 8);

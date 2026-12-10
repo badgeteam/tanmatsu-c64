@@ -53,12 +53,9 @@ void IRAM_ATTR C64Emu::interruptProfilingBatteryCheckFunc()
     // Retrieve the battery voltage
     batteryVoltage = 0;
 
-    // profiling (if activated)
-    if (!perf) {
-        return;
-    }
-    // frames per second
-    if (vic.cntRefreshs != 0) {
+    // Frames per second: always when the emulation falls behind, since that
+    // is what starves the SID and makes it crackle; every second with perf.
+    if ((vic.cntRefreshs != 0) && (perf || (vic.cntRefreshs < 49))) {
         ESP_LOGI(TAG, "fps: %d batv: %d", vic.cntRefreshs, (int)batteryVoltage);
     }
     vic.cntRefreshs            = 0;
