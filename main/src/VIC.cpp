@@ -979,6 +979,28 @@ void VIC::recordWrite(uint8_t cycle, uint8_t reg, uint8_t val, uint8_t bus)
     }
 }
 
+// The window with no graphics data at all, under the upper or lower border:
+// the background, or black where the mode takes its colours from the data.
+uint16_t VIC::zeroColour() const
+{
+    bool ecm = vicreg[0x11] & 64;
+    bool bmm = vicreg[0x11] & 32;
+    bool mcm = vicreg[0x16] & 16;
+    if ((!ecm && !bmm) || (!ecm && bmm && mcm) || (ecm && !bmm && !mcm)) {
+        return tftColorFromC64ColorArr[vicreg[0x21] & 15];
+    }
+    return tftColorFromC64ColorArr[0];
+}
+
+void VIC::drawZeroRow(uint16_t* row)
+{
+    uint16_t c = zeroColour();
+    for (uint16_t x = 0; x < 320; x++) {
+        row[x]            = c;
+        spritedatacoll[x] = false;
+    }
+}
+
 // The idle picture across the window, for a line outside it that an opened
 // upper or lower border lets through. As drawIdleMode(), without XSCROLL.
 void VIC::drawIdleRow(uint16_t* row)
@@ -1171,7 +1193,11 @@ void IRAM_ATTR VIC::drawRasterline()
         uint16_t* full   = frame + (line - FIRST_LINE) * ROW;
         uint16_t* row    = full + WIN_X;
         uint16_t  border = tftColorFromC64ColorArr[vicreg[0x20] & 15];
-        if (verticalBorder || hBorderWhole) {
+        // What shows is the main border flip-flop. The upper and lower
+        // border only stop the left edge from clearing it, so a side border
+        // kept open from inside the window keeps the line open below it.
+        bool windowBorder = verticalBorder ? sideLeft : hBorderWhole;
+        if (windowBorder) {
             for (uint16_t i = 0; i < FRAME_W; i++) {
                 full[i] = border;
             }
@@ -1188,13 +1214,19 @@ void IRAM_ATTR VIC::drawRasterline()
                 drawSprites(nullptr);
             }
         } else {
-            // Past the window but with the upper or lower border opened, the
-            // VIC shows its idle picture.
-            if (!inFrame && !cyclePath) {
+            if (verticalBorder) {
+                // Open only through the side border: the graphics data is
+                // zero here (VICE, draw_graphics8()).
+                drawZeroRow(row);
+            } else if (!inFrame && !cyclePath) {
+                // Past the window but with the upper or lower border opened,
+                // the VIC shows its idle picture.
                 drawIdleRow(row);
             }
-            // An opened side border shows the background, and the sprites.
-            uint16_t bg = tftColorFromC64ColorArr[vicreg[0x21] & 15];
+            // An opened side border shows the graphics with no data, and the
+            // sprites: the background, or black in a mode that takes its
+            // colours from the data.
+            uint16_t bg = zeroColour();
             memset(spritedatacollBuf, false, WIN_X);
             memset(spritedatacollBuf + WIN_X + 320, false, WIN_X);
             for (uint16_t i = 0; i < WIN_X; i++) {

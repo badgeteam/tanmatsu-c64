@@ -129,6 +129,8 @@ class VIC {
     // written while the VIC was fetching. See drawRasterline().
     void        drawLineByCycles(bool visible, uint16_t* row);
     void        edges38(uint16_t* row);
+    void        drawZeroRow(uint16_t* row);
+    uint16_t    zeroColour() const;
     inline uint8_t vicRead(uint16_t bank, uint16_t addr) __attribute__((always_inline));
     static const uint8_t SRC_COLOUR = 0x10;
     void        drawColumn(uint8_t* out, bool* coll, uint8_t mode, uint8_t gfx, uint8_t ch, uint8_t col);

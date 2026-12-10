@@ -711,6 +711,37 @@ static void testLowerBorderOpensAfterF7()
     CHECK(m.px(200, 160) != border, "line $fb was border, though the border was opened");
 }
 
+// The side border opened on every line from $f0 on: 40 columns in cycle 56,
+// 38 in cycle 57, so the right edge never sets the main border flip-flop.
+// The lower border only stops the left edge from clearing it, so the lines
+// below the window stay open, showing the background (VICE).
+static void testSideBorderKeepsLowerBorderOpen()
+{
+    printf("VIC: a side border kept open from inside the window keeps the lower border open\n");
+    Machine m;
+    for (int i = 0; i < 1000; i++) {
+        ram[0x0400 + i] = 0x20;
+        m.vic.colormap[i] = 0x0e;
+    }
+    m.drawFrame([](VIC& v, int raster) {
+        if ((raster >= 0xf0) && (raster < 0x110)) {
+            v.vicreg[0x16] = 0x08;
+            v.recordWrite(1, 0x16, 0x08, 0);
+            v.vicreg[0x16] = 0x00;
+            v.recordWrite(57, 0x16, 0x00, 0);
+        }
+    });
+    uint16_t border = m.px(100, -8);
+    uint16_t bg     = m.px(100, 160);
+    CHECK(m.px(0xfc - FIRST_LINE, 160) == bg, "line $fc, under the lower border, was not open");
+    CHECK(m.px(0xfc - FIRST_LINE, 330) == bg, "line $fc's right border was not open");
+    CHECK(m.px(0xe0 - FIRST_LINE, 330) == border, "line $e0's right border was open before the trick");
+
+    Machine plain;
+    plain.drawFrame();
+    CHECK(plain.px(0xfc - FIRST_LINE, 160) == border, "line $fc was open without the trick");
+}
+
 // Two sprites on top of each other, sprite 0 and 1 at the same place.
 static void overlappingSprites(Machine& m, uint8_t y)
 {
@@ -798,6 +829,7 @@ int main()
     testLowerBorderClosesOnLineF7();
     testLowerBorderLateRselWaitsALine();
     testLowerBorderOpensAfterF7();
+    testSideBorderKeepsLowerBorderOpen();
     testSpritesCollideUnderTheBorder();
     testSpritesCollideInASkippedFrame();
     testLightPenLatches();
