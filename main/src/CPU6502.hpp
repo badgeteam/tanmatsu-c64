@@ -579,7 +579,7 @@ public:
   // A read-modify-write instruction writes twice: the value it read, and in
   // the next cycle the result. Only the last goes through setMem(); this is
   // told of the first, for the chips that react to it.
-  virtual void rmwDummyWrite(uint16_t addr, uint8_t val) {}
+  virtual void rmwDummyWrite(uint16_t /*addr*/, uint8_t /*val*/) {}
   // Whether the VIC stopped the CPU on the last read of the instruction now
   // running, the one before its write. SHA, SHX, SHY and TAS store something
   // else when it did.

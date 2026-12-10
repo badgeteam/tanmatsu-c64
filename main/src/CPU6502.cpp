@@ -1450,7 +1450,8 @@ void CPU6502::cmd6502incAbsoluteX() {
 }
 
 void CPU6502::cmd6502nopImmediate() {
-    uint8_t r    = getMem(pc++);
+    // The operand is read, and the read can have an effect of its own.
+    (void)getMem(pc++);
     numofcycles += 2;
 }
 

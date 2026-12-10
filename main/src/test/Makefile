@@ -15,13 +15,13 @@
 # `make c64`.
 
 CXX      ?= g++
-CXXFLAGS ?= -std=gnu++11 -Wall -Wextra -O2 -g
+CXXFLAGS ?= -std=gnu++17 -Wall -Wextra -O2 -g
 
 KLAUS_SRCS  = cpu_test.cpp ../CPU6502.cpp
 CYCLE_SRCS  = cycle_test.cpp ../CPU6502.cpp
 
 # The VIC drags in the display and the SID, so it builds against the same shim
-# the host build uses, and needs C++17 for it.
+# the host build uses.
 VIC_SRCS    = vic_test.cpp ../VIC.cpp ../sid/sid.cpp
 VIC_FLAGS   = -std=gnu++17 -O2 -g -DHOST_BUILD -I.. -I../../../host/shim
 
