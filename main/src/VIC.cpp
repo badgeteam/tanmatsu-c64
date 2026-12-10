@@ -737,7 +737,6 @@ uint8_t VIC::nextRasterline()
         // when DEN is set by a write later in this same line, as Frodo does.
         badlinesenabled = vicreg[0x11] & 0x10;
     }
-    uint8_t raster8 = (rasterline >= 256) ? 0x80 : 0;
     uint8_t raster7 = (rasterline & 0xff);
     vicreg[0x12]    = raster7;
     if (rasterCompareMatches(rasterline)) {
