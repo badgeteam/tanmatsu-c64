@@ -30,6 +30,7 @@
 #include <mutex>
 #include "freertos/idf_additions.h"
 #include "menuoverlay/MenuDataStore.hpp"
+#include "sid/SidReadback.hpp"
 
 class C64Emu;
 
@@ -55,9 +56,68 @@ private:
   // Marks where the sprites fetched at the end of the line hold BA, from the
   // VIC's state as it is now.
   void    markSpriteTail();
+  // The next line is a bad line, so BA stays low past the end of baLow[].
+  bool    tailBad = false;
+  // With tailBad, where the sprites the next line fetches at its end hold BA
+  // on from the bad line's: bit k is that line's position 54 + k. Worked out
+  // only when a stall gets that far, which is rare.
+  mutable uint32_t nextTailBa      = 0;
+  mutable bool     nextTailBaStale = true;
+  void             predictNextTail() const;
   void    setBadLineBa(uint8_t from, bool on);
   void    markBa(int first, int last);
+  // Whether BA is low at position p, which may be past the end of the line.
+  // Past baLow[] it is low only if the next line is a bad line: to that
+  // line's cycle 54, and then wherever its sprites hold it, as they can on
+  // into the line after (irqdma's tests, sprites 0, 2 and 5).
+  inline bool baLowAt(uint8_t p) const __attribute__((always_inline)) {
+      if (p < BA_POSITIONS) {
+          return baLow[p];
+      }
+      if (!tailBad) {
+          return false;
+      }
+      if (p < 63 + 54) {
+          return true;
+      }
+      if (nextTailBaStale) {
+          predictNextTail();
+      }
+      uint8_t k = p - (63 + 54);
+      return (k < 32) && ((nextTailBa >> k) & 1);
+  }
   uint8_t stalledEnd(uint8_t start, uint8_t length, uint8_t writes) const;
+// Where an instruction starting at `start` ends once the VIC has had its
+  // cycles. JSR and BRK read again after their pushes, so their reads and writes
+  // are taken in two parts, as interruptSequence() does for an interrupt.
+  inline uint8_t instrEnd(uint8_t start, uint8_t opcode, uint8_t length) const {
+      if (opcode == 0x20) {
+          // JSR: three reads, two pushes, then the high byte of the target.
+          return stalledEnd(stalledEnd(start, 5, 2), 1, 0);
+      }
+      if (opcode == 0x00) {
+          // BRK: two reads, three pushes, the two reads of the vector.
+          return stalledEnd(stalledEnd(start, 5, 3), 2, 0);
+      }
+      return stalledEnd(start, length, trailingWritesOf(opcode));
+  }
+  // Where the last instruction or interrupt sequence was held by BA, as
+  // clock cycles, for cyclesSeen(). stalledEnd() fills it in while
+  // recordStalls is set.
+  static const uint8_t MAX_STALLS = 8;
+  mutable bool     recordStalls = false;
+  mutable uint8_t  stallCount   = 0;
+  mutable uint32_t stallFrom[MAX_STALLS] = {};
+  mutable uint32_t stallTo[MAX_STALLS]   = {};
+  // SEI's own stalls, from stallNoCountFrom on, add nothing to the delay of
+  // an IRQ. An NMI's delay counts them as any other.
+  bool     stallNoCount     = false;
+  uint32_t stallNoCountFrom = 0;
+  uint32_t cyclesSeen(uint32_t rise, uint32_t now, bool nmi = false) const;
+  bool    dmaOnLastRead() const override;
+  bool    nmiHijacks() override;
+  // numofcycles when the instruction now running began, before any wait for BA.
+  uint8_t instrStart = 0;
   void    syncDrive(uint8_t offset);
   bool handleIecTrap(uint16_t addr);
   void onAtnChanged();
@@ -80,7 +140,16 @@ private:
   bool bankDRAM;
   bool bankERAM;
   bool bankDIO;
-  uint8_t register1;
+  // The 6510's port; see readPort().
+  uint8_t  portDir       = 0;
+  uint8_t  portData      = 0;
+  uint8_t  portOut       = 0;
+  uint8_t  portHeld      = 0;
+  bool     portFading[2] = {false, false};
+  uint32_t portFadeAt[2] = {0, 0};
+  void     chargePortBit(uint8_t bit, uint8_t level);
+  void     updatePort();
+  uint8_t  readPort();
 
   std::mutex pcMutex;
 
@@ -97,11 +166,42 @@ private:
   // Takes an NMI or IRQ that was raised two cycles before now, as the 6510
   // does. True if one was taken.
   bool takeInterrupt();
+  bool cia1LineAtPoll(uint32_t now, uint32_t lag);
+  void interruptSequence(bool nmi);
+  // The last instruction was a taken branch inside its page, which delays an
+  // interrupt that came in its last cycle.
+  bool branchHold = false;
+  // The I flag the last instruction polled the lines with, if iHeld.
+  bool iPolled = false;
+  bool iHeld   = false;
+  // An interrupt sequence (or BRK) just ended.
+  bool entered = false;
   // The VIC's interrupt output: a source flagged in $d019 and enabled in
   // $d01a. vicIrqAt is when it went up.
   bool vicIrqLine() const { return (vic->vicreg[0x19] & vic->vicreg[0x1a] & 0x0f) != 0; }
   bool     vicIrqWas = false;
   uint32_t vicIrqAt  = 0;
+  // A write to $d019 let the line go at vicFellAt. The CPU still takes an
+  // interrupt it had seen, if the instruction ends within three cycles of
+  // that (VICE's IK_IRQPEND and irq_pending_clk).
+  bool     vicFell   = false;
+  uint32_t vicFellAt = 0;
+  void     nextLineRasterIrq(uint8_t pos);
+  // The position in the line where the VIC raises the sprite-sprite
+  // collision interrupt, 0xff for none, and 0 to work it out again. Anything
+  // that can move it sets 0: a new line, a sprite register, a read of $d01e
+  // or a write to $d01a.
+  uint8_t  collPos = 0;
+  void     collisionIrq(uint8_t pos) __attribute__((noinline, cold));
+  inline void collisionIrqTo(uint8_t pos) __attribute__((always_inline)) {
+      if (__builtin_expect(pos >= collPos, 0)) {
+          collisionIrq(pos);
+      }
+  }
+  // Only when the interrupt is enabled is there anything to work out.
+  inline void collisionIrqMoved() __attribute__((always_inline)) {
+      collPos = (vic->vicreg[0x1a] & 4) ? 0 : 0xff;
+  }
   inline void logDebugInfo() __attribute__((always_inline));
   inline uint8_t getVirtJoyValue(bool port2) __attribute__((always_inline));
 
@@ -109,6 +209,8 @@ public:
   VIC *vic;
   CIA cia1;
   CIA cia2;
+  // What the CPU reads back from the SID. The sound is the SID class's.
+  SidReadback sidReadback;
 
   CPUC64() : cia1(true), cia2(false) {}
 
@@ -119,6 +221,10 @@ public:
   uint8_t getSP();
   uint8_t getSR();
   uint16_t getPC();
+  // The C64's clock: every cycle so far.
+  uint32_t clock() const { return lineStart + numofcycles; }
+  // Whether $d000-$dfff shows the I/O chips, for the host build's debug cartridge.
+  bool ioVisible() const { return bankDIO; }
 
   uint32_t numofcyclespersecond;
   std::atomic<uint16_t> adjustcycles;
@@ -141,11 +247,25 @@ public:
 
   uint8_t getMem(uint16_t addr) override;
   void setMem(uint16_t addr, uint8_t val) override;
+  void rmwDummyWrite(uint16_t addr, uint8_t val) override;
+  void dummyRead(uint16_t addr, uint8_t offset) override;
+  void ackVicIrq(uint8_t val, uint8_t pos);
+  uint8_t  vicWriteCycle() const;
+  uint16_t vicWriteLine(uint8_t eff) const;
+  void     rasterCompareOnWrite(uint8_t eff, uint16_t line, uint8_t old11, uint8_t old12);
   SemaphoreHandle_t getFrameRateMutex() { return frameRateMutex; }
 
   uint8_t *getSidRegs();
 
   void cmd6502halt() override;
+  // A JAM opcode stops the CPU until a reset, and nothing else: the VIC, the
+  // CIAs and the drive run on, and frames keep coming. cpuhalted is a
+  // different thing, the pause the menu takes to change memory under the
+  // CPU, which stops the whole machine.
+  bool jammed = false;
+  // Host build only: leave this many frames undrawn in every this many
+  // plus one, the way the badge does when it falls behind (--skip).
+  uint8_t hostSkip = 0;
   void run() override;
 
   // Serial bus, and the Kernal routines we stand in for.

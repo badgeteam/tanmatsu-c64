@@ -3,6 +3,7 @@
 // cSID by Hermit (Mihaly Horvath), (Year 2017) http://hermit.sidrip.com
 // (based on jsSID, this version has much lower CPU-usage, as mainloop runs at samplerate)
 // License: WTF - Do what the fuck you want with this code, but please mention me as its original author.
+#include <algorithm>
 #include "sid.hpp"
 #include <string.h>
 #include <cmath>
@@ -325,13 +326,15 @@ int IRAM_ATTR SID::cycle(unsigned char num,
                 else if (tmp < pw) {
                     lim = (0xFFFF - pw) * step;
                     if (lim > 0xFFFF) lim = 0xFFFF;
-                    tmp   = lim - (pw - tmp) * step;
+                    // In 64 bits: at a low pitch the step is near 0xFFFF,
+                    // and the product overflows 32.
+                    tmp   = (int32_t)std::max<int64_t>(lim - (int64_t)(pw - tmp) * step, -1);
                     wfout = (tmp < 0) ? 0 : tmp;
                 }  // rising edge
                 else {
                     lim = pw * step;
                     if (lim > 0xFFFF) lim = 0xFFFF;
-                    tmp   = (0xFFFF - tmp) * step - lim;
+                    tmp   = (int32_t)std::min<int64_t>((int64_t)(0xFFFF - tmp) * step - lim, 0);
                     wfout = (tmp >= 0) ? 0xFFFF : tmp;
                 }  // falling edge
             } else {  // combined pulse
@@ -397,11 +400,8 @@ int IRAM_ATTR SID::cycle(unsigned char num,
         } else if ((FILTSW[channel] != 4) || !(sReg[0x18] & OFF3_BITMASK))
             nonfilt += ((int)wfout - 0x8000) * envcnt[channel] / 256 + digi_dc[num];
     }
-    // update readable SID1-registers (some SID tunes might use 3rd channel ENV3/OSC3 value as control)
-    if (num == 0 && memory[1] & 3) {
-        sReg[0x1B] = wfout >> 8;
-        sReg[0x1C] = envcnt[3];
-    }  // OSC3, ENV3 (some players rely on it)
+    // OSC3 and ENV3, which programs read back, come from SidReadback, exact to
+    // the cycle.
 
     // FILTER: two integrator loop bi-quadratic filter, workings learned from resid code, but I kindof simplified the
     // equations The phases of lowpass and highpass outputs are inverted compared to the input, but bandpass IS in phase

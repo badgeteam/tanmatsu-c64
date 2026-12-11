@@ -373,6 +373,51 @@ static void testMulticolourZeroOneIsBackground()
 }
 
 
+// The foreground that hides a sprite with background priority, and that
+// $d01f collides with, is where the graphics are drawn, XSCROLL included. The
+// fast path shifted the pixels by XSCROLL but not that mask, so a sprite
+// behind the text showed through the left XSCROLL pixels of every glyph and
+// hid behind backdrop instead. The Lab's end logo has XSCROLL 7 and five
+// sprites behind it, and came out torn.
+static void testForegroundFollowsXScroll()
+{
+    printf("VIC: the foreground a sprite hides behind moves with XSCROLL\n");
+
+    for (int dx = 0; dx < 8; dx++) {
+        Machine m;
+        // Every cell is character 0, whose glyph is its leftmost pixel only,
+        // in black ink on blue.
+        for (int i = 0; i < 8; i++) ram[0x0800 + i] = 0x80;
+        for (int i = 0; i < 1000; i++) {
+            ram[0x0400 + i]   = 0x00;
+            m.vic.colormap[i] = 0x00;
+        }
+        for (int i = 0; i < 63; i++) ram[0x0a00 + i] = 0xff;
+        ram[0x0400 + 1016] = 0x28;  // sprite data at $28 * 64 = $0a00
+
+        m.vic.vicreg[0x16] = static_cast<uint8_t>(0x08 | dx);
+        m.vic.vicreg[0x18] = 0x12;  // screen $0400, charset $0800
+        m.vic.charset      = ram + 0x0800;
+        m.vic.vicreg[0x15] = 0x01;  // sprite 0 on,
+        m.vic.vicreg[0x1b] = 0x01;  // behind the foreground
+        m.vic.vicreg[0x00] = 0x50;  // screen columns 56..79
+        m.vic.vicreg[0x01] = 0x60;  // screen rows 45..65
+        m.vic.vicreg[0x27] = 0x01;  // white
+        m.drawFrame();
+
+        // Under the sprite, the ink pixel of each cell, now at column 8n+dx,
+        // stays black, and every other pixel is the white sprite.
+        const uint16_t white = HeadlessDisplay::colors[1];
+        const uint16_t black = HeadlessDisplay::colors[0];
+        int            wrong = 0;
+        for (int c = 56; c < 80; c++) {
+            uint16_t want = ((c % 8) == dx) ? black : white;
+            if (m.px(50, c) != want) wrong++;
+        }
+        CHECK(wrong == 0, "XSCROLL %d: %d of the 24 pixels under the sprite wrong", dx, wrong);
+    }
+}
+
 // Multicolour text takes its four colours from four different places, and
 // getting one of them from the wrong register is invisible until a demo uses
 // it: 00 is the background, 01 is $d022, 10 is $d023 and 11 is the low three
@@ -580,13 +625,56 @@ static void testSpriteYExpansion()
     CHECK(expanded == 42, "a Y expanded sprite covered %d lines, expected 42", expanded);
 }
 
+// A $d017 write late in a line lands in the next one, and is carried into
+// it. The sequence from sequencer-bug: on a Y expanded sprite, $d017 cleared
+// in the sprite's first line lands in cycle 15 of the second, cleared again
+// to land in cycle 16 of the third (the crunch), and set later in it. The
+// crunch moves MCBASE from 3 to 7, the sprite never reaches 63 the way it
+// should, and it runs on to cover 82 lines rather than 42.
+static void testSpriteCrunchCarriedIntoNextLine()
+{
+    printf("VIC: a $d017 write landing in the next line crunches the sprite there\n");
+    Machine m;
+    for (int i = 0; i < 64; i++) ram[0x0800 + i] = 0xff;
+    ram[0x0400 + 1016] = 0x20;
+    for (int i = 0; i < 1000; i++) m.vic.colormap[i] = 0x00;
+    m.vic.vicreg[0x21] = 0x06;
+    m.vic.vicreg[0x15] = 0x01;
+    m.vic.vicreg[0x17] = 0x01;
+    m.vic.vicreg[0x00] = 0x40;
+    m.vic.vicreg[0x01] = 0x60;
+    m.vic.vicreg[0x27] = 0x01;
+    m.drawFrame([](VIC& v, int raster) {
+        if (raster == 0x60) {
+            v.vicreg[0x17] = 0x00;
+            v.recordSpriteYExpand(78, 0x00);
+        } else if (raster == 0x61) {
+            v.vicreg[0x17] = 0x01;
+            v.recordSpriteYExpand(29, 0x01);
+            v.vicreg[0x17] = 0x00;
+            v.recordSpriteYExpand(79, 0x00);
+        } else if (raster == 0x62) {
+            v.vicreg[0x17] = 0x01;
+            v.recordSpriteYExpand(37, 0x01);
+        }
+    });
+    const uint16_t white = HeadlessDisplay::colors[1];
+    int rows = 0;
+    for (int r = 0; r < 200; r++) {
+        for (int c = 0; c < 320; c++) {
+            if (m.px(r, c) == white) { rows++; break; }
+        }
+    }
+    CHECK(rows == 82, "the crunched sprite covered %d lines, expected 82", rows);
+}
+
 // A raster split part way along a line. CPUC64 records each display write
 // with the cycle the VIC first sees it on, and a line written after cycle 11 is
-// drawn a column at a time: column k is drawn in cycle k+17, so a background
-// colour that changes in cycle 37 starts at column 20.
+// replayed a cycle at a time. A background colour recorded for cycle 37 shows
+// from the second pixel of column 19.
 static void testMidLineColourSplit()
 {
-    printf("VIC: a background colour written mid-line changes the line from that column on\n");
+    printf("VIC: a background colour written mid-line changes the line from the second pixel of its cycle\n");
     Machine m;
     for (int i = 0; i < 1000; i++) {
         ram[0x0400 + i] = 0x20;  // spaces: every pixel is background
@@ -600,11 +688,131 @@ static void testMidLineColourSplit()
             v.vicreg[0x21] = 0x06;
         }
     });
+    // Recorded for cycle 37, the cycle after the write itself, it lands in
+    // the eight pixels of column 19. The first of them was settled a cycle
+    // before: the 6569 keeps the old colour there, the 8565 shows grey.
     uint16_t before = m.px(1, 0);
-    CHECK(m.px(2, 19 * 8) == before, "column 19 changed colour before the write reached it");
-    CHECK(m.px(2, 20 * 8) != before, "column 20 kept the old colour after the write in cycle 37");
-    CHECK(m.px(2, 39 * 8) == m.px(2, 20 * 8), "the new colour did not reach the end of the line");
+    uint16_t after  = m.px(2, 39 * 8);
+    uint16_t grey   = m.px(1, 0) == m.px(2, 19 * 8) ? 0 : m.px(2, 19 * 8);
+    CHECK(after != before, "the new colour did not reach the end of the line");
+    CHECK(m.px(2, 19 * 8 - 1) == before, "column 18 changed colour before the write reached it");
+    CHECK(m.px(2, 19 * 8 + 1) == after, "the second pixel of column 19 kept the old colour");
+    CHECK(m.vic.newVic ? (m.px(2, 19 * 8) != before && m.px(2, 19 * 8) != after && grey != 0)
+                       : (m.px(2, 19 * 8) == before),
+          "the first pixel of column 19 was neither the old colour on a 6569 nor grey on an 8565");
     CHECK(m.px(3, 20 * 8) == before, "the line after the split did not take the colour written back");
+}
+
+// Multicolour bitmap with XSCROLL 3: the last column starts at 315 and the
+// window ends at 319, half way through its third pair. That pixel was left
+// as it was, showing whatever the frame held before (VICE's colorsplit).
+static void testOddXScrollLastMulticolourPixel()
+{
+    printf("VIC: an odd XSCROLL still draws the last pixel of a multicolour line\n");
+    Machine m;
+    m.vic.vicreg[0x11] = 0x3b;
+    m.vic.vicreg[0x16] = 0x1b;
+    m.vic.vicreg[0x18] = 0x18;
+    m.vic.bitmapstart  = 0x2000;
+    for (int i = 0; i < 1000; i++) {
+        ram[0x0400 + i] = 0x27;  // 01 is red, 10 yellow
+    }
+    for (int i = 0; i < 8000; i++) {
+        ram[0x2000 + i] = 0x55;  // 01 01 01 01
+    }
+    m.drawFrame();
+    CHECK(m.px(0, 319) == m.px(0, 315), "pixel 319 is %04x, the rest of the column %04x", m.px(0, 319),
+          m.px(0, 315));
+}
+
+// The bitmap address is VC times eight plus RC, thirteen bits, so VC past
+// 1023 wraps to the start of the bitmap. A line crunch every few lines takes
+// VC that far (VICE's colorfetchbug bitmap.prg); the fast path read on past
+// the bitmap's eight kilobytes instead.
+static void testBitmapWrapsAtVc1024()
+{
+    printf("VIC: the bitmap address wraps when VC passes 1023\n");
+    Machine m;
+    m.vic.vicreg[0x11] = 0x3b;
+    m.vic.vicreg[0x18] = 0x18;
+    m.vic.bitmapstart  = 0x2000;
+    for (int i = 0; i < 1000; i++) {
+        ram[0x0400 + i] = 0x10;  // set bits white, clear ones black
+    }
+    for (int i = 0; i < 8; i++) {
+        ram[0x2000 + i] = 0xff;  // only the first cell has pixels
+    }
+    m.drawFrame([](VIC& v, int raster) {
+        if (raster == 0x33) {
+            v.vcbase = 1016;  // columns 8 on are VC 1024 on: cell 0 again
+        }
+    });
+    CHECK(m.px(0, 64) != m.px(0, 0), "column 8, at VC 1024, did not show the bitmap's first cell");
+}
+
+// With 24 rows the window's first four and last four lines are normally
+// under the border, and the fast path did not draw them at all. Opened from
+// $f8 on (25 rows at $f7, 24 from $f8), the last ones showed what the frame
+// held before.
+static void testOpenBorderDrawsLast24RowLines()
+{
+    printf("VIC: the last lines of a 24 row window are drawn when the border is open\n");
+    Machine m;
+    for (int i = 0; i < 1000; i++) {
+        ram[0x0400 + i] = 0x20;
+    }
+    m.drawFrame([](VIC& v, int raster) {
+        if (raster == 0xf7) {
+            v.vicreg[0x11] = 0x1b;
+        } else if (raster == 0xf8) {
+            v.vicreg[0x11] = 0x13;
+        }
+    });
+    uint16_t bg = m.px(100, 100);
+    CHECK(m.px(0xf9 - 0x33, 100) == bg, "line $f9 was not drawn: %04x, want the background %04x",
+          m.px(0xf9 - 0x33, 100), bg);
+}
+
+// The border colour written mid-line, in the upper border. It changes on the
+// same pixel as the background would: column 12 for cycle 30. It used to be
+// one colour per line, the value at the end of the line. On the 8565 any
+// write, even of the colour already there, shows a grey dot: rasterirq_hold
+// writes $d020 with black on black every line and shows a grey stripe.
+static void testMidLineBorderSplit()
+{
+    printf("VIC: a border colour written mid-line changes the line from the second pixel of its cycle\n");
+    // Rows of the picture count from line $33: line $22 is row -17, in the
+    // upper border.
+    const int B = 0x22 - FIRST_LINE;
+    for (int vic8565 = 0; vic8565 < 2; vic8565++) {
+        Machine m;
+        m.vic.newVic = vic8565;
+        m.drawFrame([](VIC& v, int raster) {
+            if (raster == 0x22) {
+                v.vicreg[0x20] = 0x02;
+                v.recordWrite(30, 0x20, 0x02, 0);
+            } else if (raster == 0x23) {
+                v.vicreg[0x20] = 0x0e;
+                v.recordWrite(30, 0x20, 0x0e, 0);
+            } else if (raster == 0x24) {
+                v.recordWrite(30, 0x20, 0x0e, 0);
+            }
+        });
+        uint16_t before = m.px(B - 1, 0);
+        uint16_t after  = m.px(B, 300);
+        CHECK(after != before, "the new border colour did not reach the end of the line");
+        CHECK(m.px(B, 95) == before, "the border changed colour before the write reached it");
+        CHECK(m.px(B, 97) == after, "the second pixel of column 12 kept the old border colour");
+        CHECK(m.px(B, -30) == before, "the left border took the colour written later in the line");
+        CHECK(m.px(B + 1, 95) == after, "the next line did not start in the colour written");
+        if (vic8565) {
+            CHECK((m.px(B, 96) != before) && (m.px(B, 96) != after), "the 8565 showed no grey dot");
+            CHECK(m.px(B + 2, 96) == m.px(B, 96), "rewriting the same colour showed no grey dot on the 8565");
+        } else {
+            CHECK(m.px(B, 96) == before, "the 6569 did not keep the old colour in the first pixel");
+            CHECK(m.px(B + 2, 96) == before, "rewriting the same colour changed a pixel on the 6569");
+        }
+    }
 }
 
 // DMA delay: a bad line started part way through a line. The VIC drops BA, and
@@ -644,6 +852,833 @@ static void testMidLineBadLineReadsFF()
     }
 }
 
+// The lower border, by when RSEL is cleared. The VIC compares the raster line
+// with the last line of the window in every cycle, and the left border check
+// in cycle 17 or 18 decides whether the line shows the display (VICE,
+// src/viciisc/vicii-cycle.c). Line $f7 is the last line of a 24 row window,
+// $fb the line after a 25 row one.
+static int lowerBorderCase;
+
+static void lowerBorderFrame(Machine& m, int which)
+{
+    for (int i = 0; i < 1000; i++) {
+        ram[0x0400 + i] = 0x20;  // spaces: the display is all background
+        m.vic.colormap[i] = 0x0e;
+    }
+    lowerBorderCase = which;
+    m.drawFrame([](VIC& v, int raster) {
+        if ((lowerBorderCase == 0) && (raster == 0xf6)) {
+            // Already 24 rows when line $f7 begins. No event: the next line
+            // starts from it.
+            v.vicreg[0x11] = 0x13;
+        } else if ((lowerBorderCase == 1) && (raster == 0xf7)) {
+            v.vicreg[0x11] = 0x13;
+            v.recordWrite(40, 0x11, 0x13, 0);
+        } else if ((lowerBorderCase == 2) && (raster == 0xf9)) {
+            v.vicreg[0x11] = 0x13;
+            v.recordWrite(42, 0x11, 0x13, 0);
+        }
+    });
+}
+
+static void testLowerBorderClosesOnLineF7()
+{
+    printf("VIC: 24 rows from the start of line $f7 closes the border on that line\n");
+    Machine m;
+    lowerBorderFrame(m, 0);
+    uint16_t border = m.px(100, -8);
+    CHECK(m.px(195, 160) != border, "line $f6 was border");
+    CHECK(m.px(196, 160) == border, "line $f7 was not border");
+}
+
+static void testLowerBorderLateRselWaitsALine()
+{
+    printf("VIC: 24 rows written in cycle 40 of line $f7 closes the border from $f8\n");
+    Machine m;
+    lowerBorderFrame(m, 1);
+    uint16_t border = m.px(100, -8);
+    CHECK(m.px(196, 160) != border, "line $f7 was border, after its left border check had passed");
+    CHECK(m.px(197, 160) == border, "line $f8 was not border");
+}
+
+static void testLowerBorderOpensAfterF7()
+{
+    printf("VIC: 24 rows written after line $f7 leaves the lower border open\n");
+    Machine m;
+    lowerBorderFrame(m, 2);
+    uint16_t border = m.px(100, -8);
+    CHECK(m.px(199, 160) != border, "line $fa, the last of the window, was border");
+    CHECK(m.px(200, 160) != border, "line $fb was border, though the border was opened");
+}
+
+// The side border opened on every line from $f0 on: 40 columns in cycle 56,
+// 38 in cycle 57, so the right edge never sets the main border flip-flop.
+// The lower border only stops the left edge from clearing it, so the lines
+// below the window stay open, showing the background (VICE).
+static void testSideBorderKeepsLowerBorderOpen()
+{
+    printf("VIC: a side border kept open from inside the window keeps the lower border open\n");
+    Machine m;
+    for (int i = 0; i < 1000; i++) {
+        ram[0x0400 + i] = 0x20;
+        m.vic.colormap[i] = 0x0e;
+    }
+    m.drawFrame([](VIC& v, int raster) {
+        if ((raster >= 0xf0) && (raster < 0x110)) {
+            v.vicreg[0x16] = 0x08;
+            v.recordWrite(1, 0x16, 0x08, 0);
+            v.vicreg[0x16] = 0x00;
+            v.recordWrite(57, 0x16, 0x00, 0);
+        }
+    });
+    uint16_t border = m.px(100, -8);
+    uint16_t bg     = m.px(100, 160);
+    CHECK(m.px(0xfc - FIRST_LINE, 160) == bg, "line $fc, under the lower border, was not open");
+    CHECK(m.px(0xfc - FIRST_LINE, 330) == bg, "line $fc's right border was not open");
+    CHECK(m.px(0xe0 - FIRST_LINE, 330) == border, "line $e0's right border was open before the trick");
+
+    Machine plain;
+    plain.drawFrame();
+    CHECK(plain.px(0xfc - FIRST_LINE, 160) == border, "line $fc was open without the trick");
+}
+
+// With 38 columns the border ends at X $1f on the left and starts at X $14f
+// on the right: seven pixels of the window on one side, nine on the other
+// (VICE's hvborder1).
+static void testThirtyEightColumnEdges()
+{
+    printf("VIC: 38 columns cover seven pixels on the left and nine on the right\n");
+    Machine m;
+    for (int i = 0; i < 1000; i++) {
+        ram[0x0400 + i] = 0x20;
+    }
+    m.vic.vicreg[0x16] = 0x00;
+    m.drawFrame();
+    int      row    = 100;
+    uint16_t border = m.px(row, -8);
+    uint16_t bg     = m.px(row, 160);
+    CHECK(m.px(row, 6) == border, "pixel 6 is not border");
+    CHECK(m.px(row, 7) == bg, "pixel 7 is not the window");
+    CHECK(m.px(row, 310) == bg, "pixel 310 is not the window");
+    CHECK(m.px(row, 311) == border, "pixel 311 is not border");
+}
+
+// An opened right border shows the background as it is in each cycle, not
+// as the line leaves it, grey dot included (VICE's vicii_reg_timing). And
+// with XSCROLL the last column's first pixels go on past the window's
+// right edge into it.
+static void testOpenRightBorderPerCycle()
+{
+    printf("VIC: an opened right border shows the background cycle by cycle, and the last column\n");
+    Machine m;
+    for (int i = 0; i < 1000; i++) {
+        ram[0x0400 + i]   = 0x20;
+        m.vic.colormap[i] = 0x01;
+    }
+    ram[0x0400 + 9 * 40 + 39] = 0xa0;  // all pixels set, in column 39 of row 9
+    m.drawFrame([](VIC& v, int raster) {
+        if ((raster >= 0x7b) && (raster <= 0x82)) {  // character row 9
+            v.vicreg[0x16] = 0x0b;
+            v.recordWrite(1, 0x16, 0x0b, 0);
+            v.vicreg[0x16] = 0x03;
+            v.recordWrite(57, 0x16, 0x03, 0);  // the right edge never closes
+            v.vicreg[0x21] = 0x06;
+            v.recordWrite(1, 0x21, 0x06, 0);
+            v.vicreg[0x21] = 0x02;
+            v.recordWrite(60, 0x21, 0x02, 0);  // window pixels 336 on
+        } else {
+            v.vicreg[0x16] = 0x08;
+            v.vicreg[0x21] = 0x06;
+        }
+    });
+    int      row    = 0x7c - FIRST_LINE;
+    uint16_t was    = m.px(0x60 - FIRST_LINE, 160);
+    uint16_t ink    = m.px(row, 316);
+    uint16_t grey   = m.px(row, 336);
+    uint16_t now    = m.px(row, 337);
+    CHECK(ink != was, "column 39 shows no ink");
+    CHECK(m.px(row, 322) == ink, "pixel 322, pushed out of the window by XSCROLL 3, is not the ink");
+    CHECK(m.px(row, 323) == was, "pixel 323 is not the background as it was");
+    CHECK(m.px(row, 335) == was, "pixel 335, before the write, is not the old background");
+    CHECK((grey != was) && (grey != now), "pixel 336, where the write lands, is not grey");
+    CHECK((now != was) && (m.px(row, 350) == now), "the background written in cycle 60 did not show");
+}
+
+// MCM switched on mid-line reaches the colour lookup at pixel 4 of a cycle's
+// eight and the pixel decoding at pixel 7 (VICE, draw_graphics8()). Between
+// the two, a set pixel of a multicolour character is looked up as a
+// multicolour pair 10: $d023, VICE's "$d023 glitch". Written for cycle 30, it
+// shows in window pixels 96 to 103: four hires, four $d023, then multicolour.
+static void testMulticolourSwitchedOnMidCycle()
+{
+    printf("VIC: MCM switched on mid-line shows four pixels of $d023 before multicolour\n");
+    Machine m;
+    for (int i = 0; i < 1000; i++) {
+        ram[0x0400 + i]   = 0x01;
+        m.vic.colormap[i] = 0x0e;  // multicolour, ink 6 in multicolour
+    }
+    for (int i = 0; i < 8; i++) {
+        ram[0x2008 + i] = 0xff;  // character 1 at $2000: every pixel set
+    }
+    m.vic.vicreg[0x18] = 0x18;
+    m.vic.vicreg[0x20] = 0x02;
+    m.vic.vicreg[0x23] = 0x02;  // as the border, to recognise it by
+    m.drawFrame([](VIC& v, int raster) {
+        if (raster == 0x88) {
+            v.vicreg[0x16] = 0x18;
+            v.recordWrite(30, 0x16, 0x18, 0);
+        } else {
+            v.vicreg[0x16] = 0x08;
+        }
+    });
+    int      row   = 0x88 - FIRST_LINE;
+    uint16_t hires = m.px(row - 1, 100);
+    uint16_t d023  = m.px(row, -8);
+    CHECK(m.px(row, 99) == hires, "pixel 99, before pixel 4 of the cycle, is not hires");
+    CHECK(m.px(row, 100) == d023, "pixel 100 is not $d023");
+    CHECK(m.px(row, 103) == d023, "pixel 103 is not $d023");
+    uint16_t multi = m.px(row, 104);
+    CHECK((multi != hires) && (multi != d023), "pixel 104 is not multicolour");
+    CHECK(m.px(row, 200) == multi, "the line after the switch is not multicolour");
+}
+
+// In a hires bitmap an opened side border takes its colour from the last
+// character byte the VIC read, which it keeps past the window, not black
+// (VICE's border-bm-idle). Here every byte is $57: a clear bitmap pixel is 7.
+static void testOpenBorderInBitmapKeepsCharacter()
+{
+    printf("VIC: an opened border in a hires bitmap shows the last character's low nibble\n");
+    Machine m;
+    for (int i = 0; i < 1000; i++) {
+        ram[0x0400 + i] = 0x57;
+    }
+    memset(ram + 0x2000, 0, 8000);
+    m.vic.bitmapstart  = 0x2000;
+    m.vic.vicreg[0x18] = 0x18;
+    m.drawFrame([](VIC& v, int raster) {
+        v.vicreg[0x11] = 0x3b;
+        if ((raster >= 0x80) && (raster <= 0x88)) {
+            v.vicreg[0x16] = 0x08;
+            v.recordWrite(1, 0x16, 0x08, 0);
+            v.vicreg[0x16] = 0x00;
+            v.recordWrite(57, 0x16, 0x00, 0);  // the right edge never closes
+        } else {
+            v.vicreg[0x16] = 0x08;
+        }
+    });
+    int      row  = 0x84 - FIRST_LINE;
+    uint16_t clear = m.px(row, 100);
+    CHECK(m.px(row, 330) == clear, "the opened right border is not the bitmap's clear colour");
+    CHECK(m.px(row + 1, -20) == clear, "the next line's opened left border is not the bitmap's clear colour");
+}
+
+// Two sprites on top of each other, sprite 0 and 1 at the same place.
+static void overlappingSprites(Machine& m, uint8_t y)
+{
+    for (int i = 0; i < 63; i++) ram[0x0800 + i] = 0xff;
+    ram[0x0400 + 1016] = 0x20;
+    ram[0x0400 + 1017] = 0x20;
+    m.vic.vicreg[0x15] = 0x03;
+    m.vic.vicreg[0x00] = 0x60;
+    m.vic.vicreg[0x02] = 0x60;
+    m.vic.vicreg[0x01] = y;
+    m.vic.vicreg[0x03] = y;
+    m.vic.vicreg[0x1e] = 0;
+}
+
+// The sprite with the lowest number that has a pixel decides it. Sprite 0
+// behind the foreground over sprite 1 in front: the foreground shows, sprite
+// 1 does not (VICE's spritepriorities).
+static void testLowestSpriteDecidesPriority()
+{
+    printf("VIC: a lower sprite behind the foreground hides a higher one in front\n");
+    Machine m;
+    for (int i = 0; i < 1000; i++) {
+        ram[0x0400 + i]   = 0x01;
+        m.vic.colormap[i] = 0x05;
+    }
+    for (int i = 0; i < 8; i++) {
+        ram[0x2008 + i] = 0xff;  // character 1 at $2000: all foreground
+    }
+    m.vic.vicreg[0x18] = 0x18;
+    overlappingSprites(m, 0x80);
+    m.vic.vicreg[0x27] = 0x02;
+    m.vic.vicreg[0x28] = 0x07;
+    m.vic.vicreg[0x1b] = 0x01;  // sprite 0 behind, sprite 1 in front
+    m.drawFrame();
+    int      row = 0x88 - FIRST_LINE;
+    uint16_t fg  = m.px(row - 0x10, 80);  // above the sprites
+    CHECK(m.px(row, 80) == fg, "sprite 1 showed through sprite 0 behind the foreground");
+}
+
+// The DMA check runs in cycle 55 and again in 56, and either starts the DMA.
+// INC $D015 from $07 to $08 enables sprites 0 to 2 for cycle 55 and takes
+// them away for 56: their DMA still starts (VICE's spriteenable1).
+static uint8_t dmaSeen;
+static void testSpriteDmaCheckedInCycle55()
+{
+    printf("VIC: a sprite enabled only for cycle 55's DMA check still starts its DMA\n");
+    Machine m;
+    overlappingSprites(m, 0x80);
+    m.vic.vicreg[0x15] = 0x00;
+    dmaSeen            = 0;
+    m.drawFrame([](VIC& v, int raster) {
+        if (raster == 0x80) {
+            v.noteSpriteDmaWrite(55);
+            v.vicreg[0x15] = 0x01;
+            v.noteSpriteDmaWrite(56);
+            v.vicreg[0x15] = 0x00;
+        } else if (raster == 0x81) {
+            dmaSeen = v.spriteFetchHead();
+        }
+    });
+    CHECK(dmaSeen & 1, "sprite 0's DMA did not start");
+}
+
+// Enabled only for cycle 56's check, sprite 0's DMA starts too, but BA goes
+// low only two cycles before its first data fetch in cycle 58, while the CPU
+// still has the bus, and the VIC reads $ff for the first byte (VICE's
+// spriteenable2).
+static void testSpriteZeroStartedLateReadsFF()
+{
+    printf("VIC: sprite 0 started by cycle 56's check alone reads $ff for its first byte\n");
+    Machine m;
+    for (int i = 0; i < 1000; i++) {
+        ram[0x0400 + i] = 0x20;
+    }
+    overlappingSprites(m, 0x80);
+    memset(ram + 0x0800, 0, 63);  // an empty sprite
+    m.vic.vicreg[0x15] = 0x00;
+    m.vic.vicreg[0x00] = 80;  // window pixels 56 on
+    m.drawFrame([](VIC& v, int raster) {
+        if (raster == 0x80) {
+            v.noteSpriteDmaWrite(56);
+            v.vicreg[0x15] = 0x01;
+        }
+    });
+    int      row = 0x81 - FIRST_LINE;
+    uint16_t bg  = m.px(row, 200);
+    CHECK(m.px(row, 56) != bg, "the first eight pixels are not $ff");
+    CHECK(m.px(row, 63) != bg, "pixel 7 is not set");
+    CHECK(m.px(row, 64) == bg, "pixel 8, from memory, is set");
+    CHECK(m.px(row + 1, 56) == bg, "the second line also starts with $ff");
+}
+
+// A read of $d01e during a line takes the collisions the beam has passed
+// and leaves the rest of the line's to come. It clears the register only
+// after the VIC has drawn the next cycle, so a collision within twelve pixels
+// of the read is lost (VICE's spritevssprite and
+// sprite-sprite-collision-cycle). Sprites 0 and 1 overlap by one pixel, at
+// beam position 219, and the read is in their last line.
+static int16_t collisionReadAt;
+static uint8_t collisionRead;
+static void testCollisionReadMidLine(int16_t to, uint8_t left)
+{
+    printf("VIC: $d01e read mid-line up to beam %d leaves $%02x\n", to, left);
+    Machine m;
+    overlappingSprites(m, 0x80);
+    m.vic.vicreg[0x02] = 0x60 + 23;
+    collisionReadAt    = to;
+    collisionRead      = 0;
+    m.drawFrame([](VIC& v, int raster) {
+        if (raster == 0x95) {
+            collisionRead = v.readSpriteSpriteCollisions(collisionReadAt);
+        }
+    });
+    CHECK(collisionRead == 0x03, "the read gave $%02x, expected the lines before", collisionRead);
+    CHECK(m.vic.vicreg[0x1e] == left, "$d01e is $%02x after the frame, expected $%02x", m.vic.vicreg[0x1e], left);
+}
+
+// Collisions the read takes still raise the interrupt: they happened before
+// it. Here the read takes all there are, at the end of the first line.
+static void testCollisionReadRaisesInterrupt()
+{
+    printf("VIC: collisions a mid-line $d01e read takes raise the interrupt\n");
+    Machine m;
+    overlappingSprites(m, 0x80);
+    m.vic.vicreg[0x1a] = 0x04;
+    m.drawFrame([](VIC& v, int raster) {
+        if (raster == 0x81) {
+            v.vicreg[0x19] = 0;
+            collisionRead  = v.readSpriteSpriteCollisions(0x7fff);
+        } else if (raster > 0x81) {
+            v.vicreg[0x02] = 0xc0;  // sprite 1 away from sprite 0
+        }
+    });
+    CHECK(collisionRead == 0x03, "the read gave $%02x, expected sprites 0 and 1", collisionRead);
+    CHECK((m.vic.vicreg[0x19] & 0x84) == 0x84, "$d019 is $%02x, expected the interrupt", m.vic.vicreg[0x19]);
+}
+
+// The interrupt comes when $d01e goes from empty to not, as on the chip
+// (VICE, vicii-cycle.c): a program that acknowledges it in $d019 without
+// reading $d01e is not interrupted again by the sprites still colliding.
+static void testCollisionInterruptOnlyFromEmpty()
+{
+    printf("VIC: a collision raises the interrupt only when $d01e was empty\n");
+    Machine m;
+    overlappingSprites(m, 0x80);
+    m.vic.vicreg[0x1a] = 0x04;
+    m.drawFrame([](VIC& v, int raster) {
+        if (raster == 0x82) {
+            v.vicreg[0x19] = 0;
+        }
+    });
+    CHECK(m.vic.vicreg[0x1e] == 0x03, "$d01e is $%02x, expected sprites 0 and 1", m.vic.vicreg[0x1e]);
+    CHECK((m.vic.vicreg[0x19] & 0x04) == 0, "$d019 is $%02x: the sprites raised it again", m.vic.vicreg[0x19]);
+}
+
+// Where in the line the first collision is, for the CPU to raise the
+// interrupt there: the overlap at beam 219, and none once a read of $d01e
+// has taken it.
+static int16_t firstBeam;
+static int16_t firstBeamAfterRead;
+static void testFirstCollisionBeam()
+{
+    printf("VIC: the first sprite-sprite collision of the line is found by beam position\n");
+    Machine m;
+    overlappingSprites(m, 0x80);
+    m.vic.vicreg[0x02] = 0x60 + 23;
+    firstBeam          = 0;
+    firstBeamAfterRead = 0;
+    m.drawFrame([](VIC& v, int raster) {
+        if (raster == 0x95) {
+            firstBeam = v.firstSpriteSpriteBeam();
+            v.readSpriteSpriteCollisions(300);
+            firstBeamAfterRead = v.firstSpriteSpriteBeam();
+        }
+    });
+    CHECK(firstBeam == 219, "the first collision is at beam %d, want 219", firstBeam);
+    CHECK(firstBeamAfterRead == 0x7fff, "after the read, a collision at beam %d is left", firstBeamAfterRead);
+}
+
+// A read of $d01f during a line takes the sprite-background collisions the
+// beam has passed, as one of $d01e does: the graphics are worked out ahead of
+// the line for it. Sprite 0 has pixels in its fifth row only, line $85, at
+// beam positions 196 to 219, over characters that are solid.
+static int16_t dataReadAt;
+static uint8_t dataRead;
+static void testDataCollisionReadMidLine(int16_t to, uint8_t got, uint8_t left)
+{
+    printf("VIC: $d01f read mid-line up to beam %d gives $%02x, leaves $%02x\n", to, got, left);
+    Machine m;
+    uint8_t keep[8];
+    memcpy(keep, charset_rom + 8, sizeof(keep));
+    memset(charset_rom + 8, 0xff, 8);
+    memset(ram + 0x0400, 0x01, 1000);
+    memset(ram + 0x0800, 0, 63);
+    memset(ram + 0x0800 + 3 * 4, 0xff, 3);
+    ram[0x0400 + 1016] = 0x20;
+    m.vic.vicreg[0x15] = 0x01;
+    m.vic.vicreg[0x00] = 0x60;
+    m.vic.vicreg[0x01] = 0x80;
+    m.vic.vicreg[0x1f] = 0;
+    dataReadAt         = to;
+    dataRead           = 0xee;
+    m.drawFrame([](VIC& v, int raster) {
+        if (raster == 0x85) {
+            dataRead = v.readSpriteDataCollisions(dataReadAt);
+        }
+    });
+    memcpy(charset_rom + 8, keep, sizeof(keep));
+    CHECK(dataRead == got, "the read gave $%02x, expected $%02x", dataRead, got);
+    CHECK(m.vic.vicreg[0x1f] == left, "$d01f is $%02x after the frame, expected $%02x", m.vic.vicreg[0x1f], left);
+}
+
+// What the VIC leaves on the bus in each cycle's first half, set up the way
+// VICE's phi1timing sets up memory: the sprite pointers hold their own
+// number, $3f00-$3ffe $55, $3fff $ff and $39ff $aa. With DEN clear and ECM
+// set, every line is idle, and the graphics cycles read $39ff.
+static void testPhi1Fetches()
+{
+    printf("VIC: the phi1 fetch of each cycle\n");
+    Machine m;
+    for (uint8_t i = 0; i < 8; i++) {
+        ram[0x07f8 + i] = i;
+    }
+    memset(&ram[0x3f00], 0x55, 0xff);
+    ram[0x3fff]          = 0xff;
+    ram[0x39ff]          = 0xaa;
+    m.vic.vicreg[0x11]   = 0x4b;
+    m.vic.vicreg[0x18]   = 0x14;
+    m.vic.rasterline     = 4;
+    m.vic.displaystate   = false;
+    const char* want = "3i4i5i6i7irrrrrggggggggggggggggggggggggggggggggggggggggii0i1i2i";
+    char        got[64];
+    for (uint8_t c = 1; c <= 63; c++) {
+        uint8_t b = m.vic.phi1Byte(c);
+        got[c - 1] = (b == 0xaa) ? 'g' : (b == 0x55) ? 'r' : (b == 0xff) ? 'i' : (b < 8) ? '0' + b : '?';
+    }
+    got[63] = 0;
+    CHECK(strcmp(got, want) == 0, "phi1 fetches\n    got  %s\n    want %s", got, want);
+    // The refresh counter starts at $ff in line 0 and counts down by one
+    // for each of the five refreshes in a line.
+    memset(&ram[0x3f00], 0, 0x100);
+    ram[0x3f00 | (uint8_t)(0xff - 5 * 4 - 2)] = 0x42;
+    CHECK(m.vic.phi1Byte(13) == 0x42, "line 4, cycle 13 refreshes $3f%02x", (uint8_t)(0xff - 5 * 4 - 2));
+}
+
+// DMA delay the second way: YSCROLL 0 and DEN clear as line $30 begins, and
+// DEN set part way through it. The bad line starts in the cycle the write
+// lands in, not at the start of the line, and the VIC fetches only the
+// columns after it: 35 for cycle 20 (dmadelay's test3).
+static uint16_t vcAfter30;
+static void testDenSetMidLine30DelaysDma()
+{
+    printf("VIC: DEN set part way through line $30 starts the bad line there\n");
+    Machine m;
+    vcAfter30 = 0;
+    m.drawFrame([](VIC& v, int raster) {
+        if (raster == 0x2f) {
+            v.vicreg[0x11] = 0x08;
+            v.latchd011    = 0x08;
+        } else if (raster == 0x30) {
+            v.recordWrite(20, 0x11, 0x18, 0);
+            v.vicreg[0x11]    = 0x18;
+            v.latchd011       = 0x18;
+            v.badlinesenabled = true;
+        } else if (raster == 0x31) {
+            vcAfter30 = v.vc;
+        }
+    });
+    CHECK(vcAfter30 == 35, "line $30 fetched %d columns, want 35", vcAfter30);
+}
+
+// Sprite 0 with one pixel set in every row, its second, at X, and sprite 1
+// with its first set at X + 1: the two pixels meet at X + 1, wherever in the
+// line that is. $d01e as the frame leaves it.
+static uint8_t collideAtX(uint16_t x)
+{
+    Machine m;
+    memset(ram + 0x0800, 0, 128);
+    for (int r = 0; r < 21; r++) {
+        ram[0x0800 + 3 * r] = 0x40;
+        ram[0x0840 + 3 * r] = 0x80;
+    }
+    ram[0x0400 + 1016] = 0x20;
+    ram[0x0400 + 1017] = 0x21;
+    m.vic.vicreg[0x15] = 0x03;
+    m.vic.vicreg[0x00] = x & 0xff;
+    m.vic.vicreg[0x02] = (x + 1) & 0xff;
+    m.vic.vicreg[0x10] = ((x & 0x100) ? 1 : 0) | (((x + 1) & 0x100) ? 2 : 0);
+    m.vic.vicreg[0x01] = 0x80;
+    m.vic.vicreg[0x03] = 0x80;
+    m.vic.vicreg[0x1e] = 0;
+    m.drawFrame();
+    return m.vic.vicreg[0x1e];
+}
+
+// The sprites collide all along the line, outside what is drawn too, but a
+// sprite's own DMA halts its shift register and then ends it, and it does not
+// start while halted. Sprite 0 is halted from X $163 to $16e, sprite 1 from
+// $173 to $17e (VICE's spritegap2, the real chips' log, which gives sprite
+// 1's X). At X $193 sprite 0 runs on into the next line, where sprite 1
+// starts.
+static void testSpritesCollideAllAlongTheLine()
+{
+    printf("VIC: sprites collide along the whole line, but not in their DMA halt\n");
+    static const struct {
+        uint16_t x;
+        bool     hit;
+    } cases[] = {{0x001, true},  {0x161, true},  {0x162, false}, {0x16e, false}, {0x16f, true},
+                 {0x171, true},  {0x172, false}, {0x17d, false}, {0x17e, true},  {0x190, true},
+                 {0x193, true},  {0x194, true},  {0x1c0, true},  {0x1f6, true}};
+    for (const auto& c : cases) {
+        uint8_t got = collideAtX(c.x);
+        CHECK((got == 0x03) == c.hit, "X $%03x: $d01e is $%02x, expected %s", c.x, got, c.hit ? "$03" : "$00");
+    }
+}
+
+// Sprite 0 solid at X $150 runs into its own DMA halt at X $163: it holds
+// the pixel it had for seven pixels, to $169, and ends. Sprite 1 has only
+// its first pixel set.
+static uint8_t collideWithHeldPixel(uint16_t x1)
+{
+    Machine m;
+    memset(ram + 0x0800, 0xff, 63);
+    memset(ram + 0x0840, 0, 64);
+    for (int r = 0; r < 21; r++) {
+        ram[0x0840 + 3 * r] = 0x80;
+    }
+    ram[0x0400 + 1016] = 0x20;
+    ram[0x0400 + 1017] = 0x21;
+    m.vic.vicreg[0x15] = 0x03;
+    m.vic.vicreg[0x00] = 0x50;
+    m.vic.vicreg[0x02] = x1 & 0xff;
+    m.vic.vicreg[0x10] = 0x03;
+    m.vic.vicreg[0x01] = 0x80;
+    m.vic.vicreg[0x03] = 0x80;
+    m.vic.vicreg[0x1e] = 0;
+    m.drawFrame();
+    return m.vic.vicreg[0x1e];
+}
+
+static void testSpriteHeldByItsDma()
+{
+    printf("VIC: a sprite halted by its own DMA holds its pixel for seven pixels\n");
+    CHECK(collideWithHeldPixel(0x169) == 0x03, "sprite 0 did not hold its pixel to X $169");
+    CHECK(collideWithHeldPixel(0x16a) == 0x00, "sprite 0 still showed at X $16a");
+}
+
+// Sprites a and b, both at X x, with only their first pixel of one row set,
+// row 20 unless said otherwise: they collide only if they show that row in
+// the same line. $d01e as the frame leaves it.
+static uint8_t collideLastRow(uint8_t a, uint8_t b, uint16_t x, int row = 20)
+{
+    Machine m;
+    memset(ram + 0x0800, 0, 64);
+    ram[0x0800 + 3 * row] = 0x80;
+    for (uint8_t nr : {a, b}) {
+        ram[0x0400 + 1016 + nr]     = 0x20;
+        m.vic.vicreg[nr * 2]        = x & 0xff;
+        m.vic.vicreg[nr * 2 + 1]    = 0x80;
+        m.vic.vicreg[0x10]         |= (x & 0x100) ? (1 << nr) : 0;
+    }
+    m.vic.vicreg[0x15] = (1 << a) | (1 << b);
+    m.vic.vicreg[0x1e] = 0;
+    m.drawFrame();
+    return m.vic.vicreg[0x1e];
+}
+
+// Sprites 4 to 7 fetch at the start of the line, sprite 4 from X $1a3.
+// Started before that, it shows the row it fetched in the line before, so a
+// line after sprite 0 does (VICE's spritegap3, the real chips' log). Its
+// display is off by the line after row 20, so that row never shows.
+static void testSpriteBeforeItsFetchShowsTheRowBefore()
+{
+    printf("VIC: sprite 4 started before its fetch shows the row before\n");
+    CHECK(collideLastRow(0, 4, 0x194) == 0x00, "sprites 0 and 4 at X $194 showed row 20 in the same line");
+    CHECK(collideLastRow(0, 4, 0x1b0) == 0x11, "sprites 0 and 4 at X $1b0 did not collide");
+    CHECK(collideLastRow(4, 5, 0x194, 19) == 0x30, "sprites 4 and 5 at X $194 did not collide in row 19");
+}
+
+// The VIC takes the sprite display bits at X $164. In the line where a
+// sprite's DMA has ended, one started from there on is not shown: row 20 of
+// sprites at X $170 never shows, though at X $150 it does (VICE's
+// spritegap3, the real chips' log).
+static void testSpriteDisplayEndsAtX164()
+{
+    printf("VIC: a sprite in its last line is not shown from X $164 on\n");
+    CHECK(collideLastRow(1, 2, 0x150) == 0x06, "sprites 1 and 2 at X $150 did not collide");
+    CHECK(collideLastRow(1, 2, 0x170) == 0x00, "sprites 1 and 2 at X $170 showed row 20");
+}
+
+static void testSpritesCollideUnderTheBorder()
+{
+    printf("VIC: sprites under the lower border still collide with each other\n");
+    Machine m;
+    overlappingSprites(m, 0xfc);  // shown from line $fd, below the window
+    m.drawFrame();
+    CHECK((m.vic.vicreg[0x1e] & 0x03) == 0x03, "$d01e is %02x, expected sprites 0 and 1", m.vic.vicreg[0x1e]);
+}
+
+// Off the picture they collide as well, but that is only looked for once
+// the program looks at collisions. The VIC compares Y with the low 8 bits of
+// the line, so a sprite at $10 shows from line $11 and again from $111; with
+// only its first 13 rows set, both are wholly off the picture.
+static void testSpritesCollideOffThePicture()
+{
+    printf("VIC: sprites off the picture collide, once collisions are watched\n");
+    Machine m;
+    overlappingSprites(m, 0x10);
+    memset(ram + 0x0800 + 13 * 3, 0, 63 - 13 * 3);
+    m.vic.collisionsWatched = false;
+    m.drawFrame();
+    CHECK(m.vic.vicreg[0x1e] == 0, "unwatched, $d01e is %02x, expected none", m.vic.vicreg[0x1e]);
+    m.vic.collisionsWatched = true;
+    m.drawFrame();
+    CHECK((m.vic.vicreg[0x1e] & 0x03) == 0x03, "watched, $d01e is %02x, expected sprites 0 and 1", m.vic.vicreg[0x1e]);
+}
+
+// The same for a sprite over the graphics, $d01f. A skipped frame finds it
+// against the graphics the fast path gives, without drawing the line.
+static void testSpriteHitsGraphicsInASkippedFrame()
+{
+    printf("VIC: a sprite collides with the graphics in a frame that is not drawn\n");
+    Machine m;
+    for (int i = 0; i < 63; i++) ram[0x0800 + i] = 0xff;
+    ram[0x0400 + 1016] = 0x20;
+    for (int i = 0; i < 1000; i++) ram[0x0400 + i] = 0x01;
+    uint8_t saved[8];
+    memcpy(saved, charset_rom + 8, 8);
+    memset(charset_rom + 8, 0xff, 8);
+    m.vic.vicreg[0x15] = 0x01;
+    m.vic.vicreg[0x00] = 0x60;
+    m.vic.vicreg[0x01] = 0x80;
+    m.vic.vicreg[0x1f]      = 0;
+    m.vic.skipDraw          = true;
+    m.vic.collisionsWatched = true;
+    m.drawFrame();
+    memcpy(charset_rom + 8, saved, 8);
+    CHECK((m.vic.vicreg[0x1f] & 0x01) == 0x01, "$d01f is %02x, expected sprite 0", m.vic.vicreg[0x1f]);
+}
+
+static void testSpritesCollideInASkippedFrame()
+{
+    printf("VIC: sprites collide in a frame that is not drawn\n");
+    Machine m;
+    overlappingSprites(m, 0x80);
+    m.vic.skipDraw          = true;
+    m.vic.collisionsWatched = true;
+    m.drawFrame();
+    CHECK((m.vic.vicreg[0x1e] & 0x03) == 0x03, "$d01e is %02x, expected sprites 0 and 1", m.vic.vicreg[0x1e]);
+}
+
+// A sprite X written while the beam is near the sprite: the VIC compares X
+// with the beam at every pixel, and the write lands half way through the
+// cycle before the one it is recorded for. Recorded for cycle 26, it lands at
+// X 96: a sprite at 95 has started already, one at 96 has not and starts at
+// its new X (VICE's spritex testsuite, tests 2 to 13).
+static void testSpriteXWrittenMidLine()
+{
+    printf("VIC: a sprite X written mid-line takes effect from the pixel the write lands on\n");
+    Machine m;
+    overlappingSprites(m, 0x80);
+    m.vic.vicreg[0x15] = 0x01;
+    m.vic.vicreg[0x00] = 95;
+    m.vic.vicreg[0x27] = 0x02;
+    m.drawFrame([](VIC& v, int raster) {
+        if (raster == 0x88) {
+            v.recordSpriteReg(26, 0x00, 96);  // 95 to 96: already started at 95
+            v.vicreg[0x00] = 96;
+        } else if (raster == 0x89) {
+            v.recordSpriteReg(26, 0x00, 97);  // 96 to 97: starts at 97
+            v.vicreg[0x00] = 97;
+        }
+    });
+    uint16_t bg = m.px(0x88 - 0x33, 200);
+    // Window x is sprite X minus 24.
+    CHECK(m.px(0x88 - 0x33, 71) != bg, "the sprite moved from 95 did not start at 95");
+    CHECK(m.px(0x88 - 0x33, 95) == bg, "the sprite moved from 95 reached past 95 + 23");
+    CHECK(m.px(0x89 - 0x33, 72) == bg, "the sprite moved from 96 still started at 96");
+    CHECK(m.px(0x89 - 0x33, 73) != bg, "the sprite moved from 96 did not start at 97");
+}
+
+// A sprite colour written while the sprite is drawn changes it from the
+// second pixel of that cycle's eight, as with the background; the first is
+// light grey on the 8565 and keeps the old colour on the 6569 (VICE's
+// spritesplit ss-hires-color). Cycle 26 is window pixels 64 to 71.
+static void testSpriteColourWrittenMidSprite(bool vic8565)
+{
+    printf("VIC: a sprite colour written mid-sprite, %s\n", vic8565 ? "8565" : "6569");
+    Machine m;
+    m.vic.newVic = vic8565;
+    for (int i = 0; i < 1000; i++) {
+        ram[0x0400 + i] = 0x20;
+    }
+    overlappingSprites(m, 0x80);
+    m.vic.vicreg[0x15] = 0x01;
+    m.vic.vicreg[0x00] = 80;  // window pixels 56 to 79
+    m.vic.vicreg[0x27] = 0x02;
+    m.drawFrame([](VIC& v, int raster) {
+        if (raster == 0x88) {
+            v.recordSpriteReg(26, 0x27, 0x05);
+            v.vicreg[0x27] = 0x05;
+        } else if (raster == 0x89) {
+            v.vicreg[0x27] = 0x02;
+        } else if (raster == 0x8a) {
+            v.vicreg[0x27] = 0x05;  // only to read the colour from
+        }
+    });
+    int      row  = 0x88 - 0x33;
+    uint16_t was  = m.px(row + 1, 70);
+    uint16_t now  = m.px(row + 2, 70);
+    uint16_t at64 = m.px(row, 64);
+    CHECK(m.px(row, 63) == was, "pixel 63, before the write, changed colour");
+    if (vic8565) {
+        CHECK((at64 != was) && (at64 != now), "pixel 64, the first of the cycle, is not grey");
+    } else {
+        CHECK(at64 == was, "pixel 64, the first of the cycle, did not keep the old colour");
+    }
+    CHECK(m.px(row, 65) == now, "pixel 65 is not the new colour");
+    CHECK(m.px(row, 79) == now, "pixel 79 is not the new colour");
+}
+
+// $d01d set while an unexpanded sprite is drawn: from that pixel on, the
+// expansion flip-flop shifts the data out every other pixel, so the rest of
+// the sprite comes out twice as wide (VICE's spritesplit ss-unexp-exp).
+// Written for cycle 26 it is read at pixel 14 of a sprite at X 80.
+static void testSpriteExpandedMidSprite()
+{
+    printf("VIC: a sprite expanded mid-sprite stretches from that pixel on\n");
+    Machine m;
+    for (int i = 0; i < 1000; i++) {
+        ram[0x0400 + i] = 0x20;
+    }
+    overlappingSprites(m, 0x80);
+    m.vic.vicreg[0x15] = 0x01;
+    m.vic.vicreg[0x00] = 80;  // window pixels 56 on
+    m.drawFrame([](VIC& v, int raster) {
+        if (raster == 0x88) {
+            v.recordSpriteReg(26, 0x1d, 0x01);
+            v.vicreg[0x1d] = 0x01;
+        } else if (raster == 0x89) {
+            v.vicreg[0x1d] = 0x00;
+        }
+    });
+    int      row = 0x88 - 0x33;
+    uint16_t bg  = m.px(row, 200);
+    // Fourteen pixels as they were, and the last ten bits twice each.
+    CHECK(m.px(row, 56 + 33) != bg, "the sprite ended before pixel 33");
+    CHECK(m.px(row, 56 + 34) == bg, "the sprite reached past pixel 33");
+}
+
+// Sprite 0 is fetched in cycles 58 and 59. Moved, after it has been shown,
+// to where the beam gets after that fetch, it shows a second time in the same
+// line with the data just fetched: the nine sprite trick of Krestage 3. X 367
+// is the first pixel that works (VICE's spritex testsuite, tests 14 to 17).
+static void testSpriteShownTwice(uint16_t moveTo, bool twice)
+{
+    printf("VIC: sprite 0 moved to X %d after it was shown %s again\n", moveTo, twice ? "shows" : "does not show");
+    Machine m;
+    overlappingSprites(m, 0x80);
+    m.vic.vicreg[0x10] = 0x03;
+    m.vic.vicreg[0x00] = 0x00;  // 256
+    m.vic.vicreg[0x02] = 367 - 256;
+    static uint8_t to;
+    to = moveTo - 256;
+    m.drawFrame([](VIC& v, int raster) {
+        if (raster == 0x88) {
+            v.recordSpriteReg(50, 0x00, to);
+            v.vicreg[0x00] = to;
+        } else if (raster == 0x89) {
+            v.vicreg[0x00] = 0x00;
+        }
+    });
+    CHECK(((m.vic.vicreg[0x1e] & 0x03) == 0x03) == twice, "$d01e is %02x", m.vic.vicreg[0x1e]);
+}
+
+// The light pen: CIA 1 PB4 going low latches the beam into $d013 and $d014,
+// once a frame. The values follow the 8565 dump of the testprogs'
+// split-tests/lightpen, which this emulation matches.
+static void testLightPenLatches()
+{
+    printf("VIC: the light pen latches X and Y once a frame\n");
+    Machine m;
+    m.vic.vicreg[0x1a] = 0x08;  // light pen interrupt enabled
+    // Cycle 20 is X $30 to the eight pixels: $18, plus one for the 8565.
+    m.vic.lightPenLine(true, 0x40, 20);
+    CHECK(m.vic.vicreg[0x13] == 0x19, "$d013 is %02x, expected 19", m.vic.vicreg[0x13]);
+    CHECK(m.vic.vicreg[0x14] == 0x40, "$d014 is %02x, expected 40", m.vic.vicreg[0x14]);
+    CHECK((m.vic.vicreg[0x19] & 0x88) == 0x88, "$d019 is %02x, expected the light pen interrupt", m.vic.vicreg[0x19]);
+    m.vic.lightPenLine(false, 0x41, 10);
+    m.vic.lightPenLine(true, 0x42, 30);
+    CHECK(m.vic.vicreg[0x14] == 0x40, "a second edge in the frame latched line %02x", m.vic.vicreg[0x14]);
+}
+
+static void testLightPenLastLine()
+{
+    printf("VIC: the light pen does not latch on line 311, and latches again at a new frame\n");
+    Machine m;
+    m.vic.rasterline = 311;
+    m.vic.lightPenLine(true, 311, 5);
+    CHECK((m.vic.vicreg[0x19] & 0x08) == 0, "line 311 cycle 5 raised $d019 to %02x", m.vic.vicreg[0x19]);
+    // Still held low when the next frame begins: it latches with X $d1.
+    m.vic.nextRasterline();
+    m.vic.nextRasterline();
+    CHECK(m.vic.vicreg[0x13] == 0xd1, "$d013 is %02x after the frame began, expected d1", m.vic.vicreg[0x13]);
+    CHECK(m.vic.vicreg[0x14] == 0x00, "$d014 is %02x after the frame began, expected 00", m.vic.vicreg[0x14]);
+}
+
 int main()
 {
     fillCharset();
@@ -655,6 +1690,7 @@ int main()
     testBadLineSuppressionStopsTheRow();
     testSpritesIgnoreYScroll();
     testMulticolourZeroOneIsBackground();
+    testForegroundFollowsXScroll();
     testMulticolourTextColours();
     testInvalidModeIsBlack();
     testHiresBitmapColours();
@@ -663,6 +1699,49 @@ int main()
     testSpriteYExpansion();
     testMidLineColourSplit();
     testMidLineBadLineReadsFF();
+    testLowerBorderClosesOnLineF7();
+    testLowerBorderLateRselWaitsALine();
+    testLowerBorderOpensAfterF7();
+    testSideBorderKeepsLowerBorderOpen();
+    testMidLineBorderSplit();
+    testOddXScrollLastMulticolourPixel();
+    testBitmapWrapsAtVc1024();
+    testOpenBorderDrawsLast24RowLines();
+    testSpritesCollideUnderTheBorder();
+    testSpritesCollideOffThePicture();
+    testSpriteXWrittenMidLine();
+    testSpriteShownTwice(367, true);
+    testSpriteShownTwice(366, false);
+    testThirtyEightColumnEdges();
+    testMulticolourSwitchedOnMidCycle();
+    testOpenBorderInBitmapKeepsCharacter();
+    testLowestSpriteDecidesPriority();
+    testCollisionReadMidLine(200, 0x03);  // the overlap is still to come
+    testCollisionReadMidLine(210, 0x00);  // within the twelve pixels lost
+    testCollisionReadMidLine(300, 0x00);  // the read took it
+    testCollisionReadMidLine(0x7fff, 0x00);  // read at the end of the line
+    testCollisionReadRaisesInterrupt();
+    testCollisionInterruptOnlyFromEmpty();
+    testDenSetMidLine30DelaysDma();
+    testPhi1Fetches();
+    testSpriteCrunchCarriedIntoNextLine();
+    testDataCollisionReadMidLine(150, 0x00, 0x01);  // the sprite is still to come
+    testDataCollisionReadMidLine(300, 0x01, 0x00);  // the read took it
+    testFirstCollisionBeam();
+    testSpritesCollideAllAlongTheLine();
+    testSpriteHeldByItsDma();
+    testSpriteBeforeItsFetchShowsTheRowBefore();
+    testSpriteDisplayEndsAtX164();
+    testSpriteDmaCheckedInCycle55();
+    testSpriteZeroStartedLateReadsFF();
+    testOpenRightBorderPerCycle();
+    testSpriteColourWrittenMidSprite(true);
+    testSpriteColourWrittenMidSprite(false);
+    testSpriteExpandedMidSprite();
+    testSpritesCollideInASkippedFrame();
+    testSpriteHitsGraphicsInASkippedFrame();
+    testLightPenLatches();
+    testLightPenLastLine();
     printf("\n%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

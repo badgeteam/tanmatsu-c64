@@ -16,16 +16,89 @@
 */
 #include "CIA.hpp"
 
+#include <cstring>
 #include <initializer_list>
 
-void CIA::checkAlarm() {
-    if (isAlarm.load(std::memory_order_acquire)) {
-        isAlarm.store(false, std::memory_order_release);
+// A PAL C64 counts 985248 cycles a second, and the mains ticks 50 times in
+// it. Spreading the remainder over the second keeps the TOD exact.
+static const uint32_t CYCLES_PER_SECOND = 985248;
+static const uint8_t  MAINS_HZ          = 50;
+
+void CIA::todCheckAlarm() {
+    if (memcmp(todAlarm, ciaReg + 0x08, sizeof(todAlarm)) == 0) {
         icr |= 0x04;
-        if (intMask & 0x04) {
-            quietUntil = clk;
+        quietUntil = clk;
+    }
+}
+
+// One tick of the mains, at cycle todNext. The ring counter divides it by 5
+// or 6, as CRA bit 7 says 50 or 60 Hz; it reaches its match one tick before
+// the tenths step, and while the clock is stopped it stands still.
+void CIA::todPowerTick() {
+    todPowerCount++;
+    if (todPowerCount == MAINS_HZ) {
+        todPowerCount   = 0;
+        todSecondStart += CYCLES_PER_SECOND;
+    }
+    todNext = todSecondStart + ((todPowerCount + 1) * CYCLES_PER_SECOND) / MAINS_HZ;
+
+    if (todStopped) {
+        return;
+    }
+    if (todTickCounter != ((ciaReg[0x0e] & 0x80) ? 4 : 5)) {
+        todTickCounter++;
+        if (todTickCounter > 5) {
+            todTickCounter = 0;
+        }
+        return;
+    }
+    todTickCounter = 0;
+
+    // Each digit is a counter of its own, four bits wide, or three for the
+    // tens of seconds and minutes; the hours go 12, 1 .. 11 and flip AM/PM
+    // on the way to 12.
+    uint8_t ts = ciaReg[0x08] & 0x0f;
+    uint8_t sl = ciaReg[0x09] & 0x0f;
+    uint8_t sh = (ciaReg[0x09] >> 4) & 0x07;
+    uint8_t ml = ciaReg[0x0a] & 0x0f;
+    uint8_t mh = (ciaReg[0x0a] >> 4) & 0x07;
+    uint8_t hl = ciaReg[0x0b] & 0x0f;
+    uint8_t hh = (ciaReg[0x0b] >> 4) & 0x01;
+    uint8_t pm = ciaReg[0x0b] & 0x80;
+    ts = (ts + 1) & 0x0f;
+    if (ts == 10) {
+        ts = 0;
+        sl = (sl + 1) & 0x0f;
+        if (sl == 10) {
+            sl = 0;
+            sh = (sh + 1) & 0x07;
+            if (sh == 6) {
+                sh = 0;
+                ml = (ml + 1) & 0x0f;
+                if (ml == 10) {
+                    ml = 0;
+                    mh = (mh + 1) & 0x07;
+                    if (mh == 6) {
+                        mh = 0;
+                        if (((hh == 1) && (hl == 2)) || ((hh == 0) && (hl == 9))) {
+                            hl = hh;
+                            hh ^= 1;
+                        } else {
+                            hl = (hl + 1) & 0x0f;
+                            if ((hh == 1) && (hl == 2)) {
+                                pm ^= 0x80;
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
+    ciaReg[0x08] = ts;
+    ciaReg[0x09] = sl | (sh << 4);
+    ciaReg[0x0a] = ml | (mh << 4);
+    ciaReg[0x0b] = hl | (hh << 4) | pm;
+    todCheckAlarm();
 }
 
 // One cycle of a timer, as Frodo's MOS6526::emulate_timer(). The delay lines
@@ -56,6 +129,107 @@ void CIA::emulateTimer(Timer& t, uint8_t& cr, bool input) {
     }
 }
 
+// The bits of sdrDelay. Each group of four is a countdown to an event, which
+// happens when it reaches ...0, or the CNT output of the last four cycles.
+enum : uint32_t {
+    SDR_TOGGLE_CNT2 = 0x0001,  // toggle CNT
+    SDR_TOGGLE_CNT1 = 0x0002,
+    SDR_TOGGLE_CNT0 = 0x0004,
+    SDR_TOGGLE_CNT_1 = 0x0008,
+    SDR_NOGGLE_CNT1 = 0x0020,  // a timer A underflow too close to toggle CNT
+    SDR_NOGGLE_CNT0 = 0x0040,
+    SDR_NOGGLE_CNT2 = 0x0010,
+    SDR_SET_IRQ3    = 0x0100,  // set the SDR flag in ICR
+    SDR_SET_IRQ2    = 0x0200,
+    SDR_SET_IRQ0    = 0x0800,
+    SDR_CNT0        = 0x1000,
+    SDR_CNT1        = 0x2000,
+    SDR_CNT2        = 0x4000,
+    SDR_CNT3        = 0x8000,
+    SDR_SET3        = 0x00010000,  // load the shifter from SDR
+    SDR_SET1        = 0x00040000,
+    SDR_SET0        = 0x00080000,
+    SDR_LEFTMOST    = 0x00100000,
+    SDR_CLEAR       = SDR_NOGGLE_CNT2 | SDR_SET_IRQ3 | SDR_CNT0 | SDR_SET3 | SDR_LEFTMOST,
+    SDR_ALL_CNT     = SDR_CNT0 | SDR_CNT1 | SDR_CNT2 | SDR_CNT3,
+};
+
+// One cycle of the serial port, as VICE's ciacore_intsdr(), after timer A.
+void CIA::sdrTick() {
+    uint32_t feed = 0;
+    if (sdrDelay & SDR_SET0) {
+        if (srBits == 0) {
+            srBits  = 16;
+            shifter = sdr << 1;
+        } else if (srBits == 1) {
+            shifter |= sdr;
+            srBits = 17;
+        } else {
+            sdrValid = true;
+        }
+    }
+    if (sdrDelay & SDR_TOGGLE_CNT0) {
+        if (srBits && (--srBits & 1)) {
+            cntOut = false;
+            if (srBits == 1) {
+                feed |= SDR_SET_IRQ2;
+                if (sdrValid) {
+                    shifter |= sdr;
+                    sdrValid = false;
+                    srBits   = 17;
+                }
+            }
+        } else {
+            shifter <<= 1;
+            cntOut = true;
+        }
+    }
+    if (sdrDelay & SDR_SET_IRQ0) {
+        icr |= 0x08;
+    }
+    sdrDelay = ((sdrDelay | feed) << 1) & ~SDR_CLEAR;
+    if (cntOut) {
+        sdrDelay |= SDR_CNT0;
+    }
+}
+
+// Nothing is under way, and the CNT history has settled. Every bit outside
+// the CNT history is an event under way, or cleared by the shift.
+bool CIA::sdrQuiet() const {
+    return (sdrDelay == 0) || (sdrDelay == SDR_ALL_CNT);
+}
+
+// The serial port switching direction, as VICE's strange_extra_sdr_flags()
+// and what follows it in the write of CRA. See VICE bug 1219.
+void CIA::sdrModeChange(uint8_t cra) {
+    if (((srBits > 1) && (srBits < 15)) || ((srBits == 15) && !(sdrDelay & SDR_CNT2))) {
+        sdrDelay |= SDR_SET_IRQ2;
+    }
+    if (!(cra & 0x40)) {
+        // From output to input.
+        const uint32_t wanted = SDR_CNT1 | SDR_CNT2;
+        bool force = (sdrDelay & wanted) != wanted;
+        if (!force && (srBits != 2) && !(sdrDelay & (SDR_TOGGLE_CNT1 | 0x0001)) &&
+            (sdrDelay & SDR_TOGGLE_CNT0)) {
+            force = true;
+        }
+        sdrForceFinish = force;
+    } else {
+        // From input to output.
+        if (!cntOut && (srBits != 0)) {
+            shifter <<= 1;
+        }
+        if (sdrForceFinish) {
+            sdrDelay |= SDR_SET_IRQ2;
+            sdrForceFinish = false;
+        }
+    }
+    srBits   = 0;
+    sdrValid = false;
+    sdrDelay &= ~0xffu;  // every TOGGLE and NOGGLE
+    cntOut = true;
+}
+
 void CIA::raise() {
     if (!irqLine) {
         irqLine = true;
@@ -73,13 +247,14 @@ void CIA::tick() {
         emulateTimer(ta, ciaReg[0x0e], (ciaReg[0x0e] & 0x20) == 0);
         if (ta.output) {
             icr |= 0x01;
-            if (ciaReg[0x0e] & 0x40) {
-                if (sdrShiftCounter > 0) {
-                    --sdrShiftCounter;
-                    if (sdrShiftCounter == 0) {
-                        icr |= 0x08;
-                    }
-                }
+            // In output mode each underflow toggles CNT, half a bit, a little
+            // later. This is a stage earlier than VICE, which feeds
+            // TOGGLE_CNT1: its timer A alarm seems to run a cycle after this
+            // tick sees the underflow, and the cia-sdr-icr samplings come out
+            // right only so.
+            if ((ciaReg[0x0e] & 0x40) && (srBits || sdrValid)) {
+                sdrDelay |= (sdrDelay & (SDR_TOGGLE_CNT1 | SDR_NOGGLE_CNT1)) ? SDR_NOGGLE_CNT2
+                                                                             : SDR_TOGGLE_CNT2;
             }
             if (ciaReg[0x0f] & 0x40) {
                 tb.idle = false;
@@ -88,6 +263,10 @@ void CIA::tick() {
         if ((ta.countDelay | ta.loadDelay) == 0) {
             ta.idle = true;
         }
+    }
+
+    if (!sdrQuiet()) {
+        sdrTick();
     }
 
     bool tbBug = triggerTbBug;
@@ -157,7 +336,7 @@ static bool steady(const CIA::Timer& t, uint8_t cr, bool input, uint32_t& cycles
 
 void CIA::setQuietUntil() {
     uint32_t cycles = 0x40000000;
-    bool     quiet  = !triggerTbBug && (clearIrDelay == 0);
+    bool     quiet  = !triggerTbBug && (clearIrDelay == 0) && sdrQuiet();
     // tick() sets bit 0 of these and then shifts, so a source that stays
     // pending leaves them at 6.
     if (icr & intMask) {
@@ -169,14 +348,24 @@ void CIA::setQuietUntil() {
     // Timer B counting timer A is woken by it, so it is quiet when idle.
     quiet = quiet && steady(tb, ciaReg[0x0f], (ciaReg[0x0f] & 0x60) == 0, cycles);
     quietUntil = quiet ? clk + cycles : clk;
+    // Stop at the next mains tick, which may set the alarm.
+    if (static_cast<int32_t>(quietUntil - todNext) > 0) {
+        quietUntil = todNext;
+    }
 }
 
 void CIA::runTo(uint32_t now) {
     if (resync) {
-        resync = false;
-        clk    = now;
+        resync         = false;
+        clk            = now;
+        todSecondStart = now;
+        todPowerCount  = 0;
+        todNext        = now + CYCLES_PER_SECOND / MAINS_HZ;
     }
     while (static_cast<int32_t>(now - clk) > 0) {
+        if (clk == todNext) {
+            todPowerTick();
+        }
         setQuietUntil();
         uint32_t skip = quietUntil - clk;
         if (skip > 0) {
@@ -226,7 +415,12 @@ void CIA::init(bool isCIA1) {
         t->oneshotDelay = 0;
     }
     sdr             = 0;
-    sdrShiftCounter = 0;
+    srBits          = 0;
+    shifter         = 0;
+    sdrValid        = false;
+    sdrForceFinish  = false;
+    cntOut          = true;
+    sdrDelay        = SDR_ALL_CNT;
     icr             = 0;
     intMask         = 0;
     setIrDelay      = 0;
@@ -236,30 +430,32 @@ void CIA::init(bool isCIA1) {
     irqLine         = false;
     edge            = false;
     riseAt          = 0;
+    fallAt          = 0;
+    fell            = false;
     clk             = 0;
     quietUntil      = 0;
     // The CPU's clock is wherever it is; take it up from there.
     resync          = true;
 
-    isTODRunning.store(false, std::memory_order_release);
-    isTODFreezed = false;
-    isAlarm.store(false, std::memory_order_release);
-    latchRunDC08.store(0, std::memory_order_release);
-    latchRunDC09.store(0, std::memory_order_release);
-    latchRunDC0A.store(0, std::memory_order_release);
-    latchRunDC0B.store(0, std::memory_order_release);
-    latchAlarmDC08.store(0, std::memory_order_release);
-    latchAlarmDC09.store(0, std::memory_order_release);
-    latchAlarmDC0A.store(0, std::memory_order_release);
-    latchAlarmDC0B.store(0, std::memory_order_release);
+    // Stopped at 1:00:00.0 AM, as VICE starts it.
+    memset(todAlarm, 0, sizeof(todAlarm));
+    ciaReg[0x0b]   = 0x01;
+    memcpy(todLatch, ciaReg + 0x08, sizeof(todLatch));
+    todLatched     = false;
+    todStopped     = true;
+    todTickCounter = 0;
+    todSecondStart = 0;
+    todPowerCount  = 0;
+    todNext        = CYCLES_PER_SECOND / MAINS_HZ;
 
+    // Port A and its direction as the kernal sets them up. Port B is left as
+    // the reset leaves it, 0: the kernal never writes it, and a program that
+    // makes it an output sees that (VICE's autostart/defaults test).
     if (isCIA1) {
         ciaReg[0] = 127;
-        ciaReg[1] = 255;
         ciaReg[2] = 255;
     } else {
         ciaReg[0] = 151;
-        ciaReg[1] = 255;
         ciaReg[2] = 63;
     }
 }
@@ -277,34 +473,18 @@ uint8_t CIA::getCommonCIAReg(uint8_t ciaIdx) {
         return tb.counter & 0xff;
     } else if (ciaIdx == 0x07) {
         return tb.counter >> 8;
-    } else if (ciaIdx == 0x08) {
-        uint8_t val;
-        if (isTODFreezed) {
-            val = ciaReg[ciaIdx];
-        } else {
-            val = latchRunDC08.load(std::memory_order_acquire);
+    } else if ((ciaIdx >= 0x08) && (ciaIdx <= 0x0b)) {
+        // Reading the hours latches the time, reading the tenths lets go; the
+        // clock itself runs on underneath.
+        if (!todLatched) {
+            memcpy(todLatch, ciaReg + 0x08, sizeof(todLatch));
         }
-        isTODFreezed = false;
-        return val;
-    } else if (ciaIdx == 0x09) {
-        if (isTODFreezed) {
-            return ciaReg[ciaIdx];
-        } else {
-            return latchRunDC09.load(std::memory_order_acquire);
+        if (ciaIdx == 0x08) {
+            todLatched = false;
+        } else if (ciaIdx == 0x0b) {
+            todLatched = true;
         }
-    } else if (ciaIdx == 0x0a) {
-        if (isTODFreezed) {
-            return ciaReg[ciaIdx];
-        } else {
-            return latchRunDC0A.load(std::memory_order_acquire);
-        }
-    } else if (ciaIdx == 0x0b) {
-        isTODFreezed = true;
-        ciaReg[0x08] = latchRunDC08.load(std::memory_order_acquire);
-        ciaReg[0x09] = latchRunDC09.load(std::memory_order_acquire);
-        ciaReg[0x0a] = latchRunDC0A.load(std::memory_order_acquire);
-        ciaReg[0x0b] = latchRunDC0B.load(std::memory_order_acquire);
-        return ciaReg[ciaIdx];
+        return todLatch[ciaIdx - 0x08];
     } else if (ciaIdx == 0x0c) {
         return sdr;
     } else if (ciaIdx == 0x0d) {
@@ -313,6 +493,10 @@ uint8_t CIA::getCommonCIAReg(uint8_t ciaIdx) {
         icr &= 0x80;
         clearIrDelay |= 1;
         irqDelay &= ~2;
+        if (irqLine) {
+            fallAt = clk;
+            fell   = true;
+        }
         irqLine    = false;
         quietUntil = clk;
         return val;
@@ -340,41 +524,43 @@ void CIA::setCommonCIAReg(uint8_t ciaIdx, uint8_t val) {
         if (t.loadDelay & 4) {
             t.counter = t.latch;  // cut through while a load is under way
         }
-    } else if (ciaIdx == 0x08) {
-        if (ciaReg[0x0f] & 128) {
-            latchAlarmDC08.store(val, std::memory_order_release);
-        } else {
-            ciaReg[0x08] = val;
-            latchRunDC08.store(val, std::memory_order_release);
-            latchRunDC09.store(ciaReg[0x09], std::memory_order_release);
-            latchRunDC0A.store(ciaReg[0x0a], std::memory_order_release);
-            latchRunDC0B.store(ciaReg[0x0b], std::memory_order_release);
+    } else if ((ciaIdx >= 0x08) && (ciaIdx <= 0x0b)) {
+        // The unused bits read back as 0. Writing 12 to the hours flips AM/PM,
+        // but only for the time, not for the alarm.
+        static const uint8_t mask[4] = {0x0f, 0x7f, 0x7f, 0x9f};
+        val &= mask[ciaIdx - 0x08];
+        bool alarm = ciaReg[0x0f] & 0x80;
+        if ((ciaIdx == 0x0b) && ((val & 0x1f) == 0x12) && !alarm) {
+            val ^= 0x80;
         }
-        isTODRunning.store(true, std::memory_order_release);
-    } else if (ciaIdx == 0x09) {
-        if (ciaReg[0x0f] & 128) {
-            latchAlarmDC09.store(val, std::memory_order_release);
+        bool changed;
+        if (alarm) {
+            changed                   = todAlarm[ciaIdx - 0x08] != val;
+            todAlarm[ciaIdx - 0x08]   = val;
         } else {
-            ciaReg[0x09] = val;
+            // Writing the hours stops the clock, and writing the tenths starts
+            // it again, with the divider from the beginning.
+            if ((ciaIdx == 0x08) && todStopped) {
+                todTickCounter = 0;
+                todStopped     = false;
+            }
+            if (ciaIdx == 0x0b) {
+                todStopped = true;
+            }
+            changed        = ciaReg[ciaIdx] != val;
+            ciaReg[ciaIdx] = val;
         }
-    } else if (ciaIdx == 0x0a) {
-        if (ciaReg[0x0f] & 128) {
-            latchAlarmDC0A.store(val, std::memory_order_release);
-        } else {
-            ciaReg[0x0a] = val;
-        }
-    } else if (ciaIdx == 0x0b) {
-        isTODRunning.store(false, std::memory_order_release);
-        if (ciaReg[0x0f] & 128) {
-            latchAlarmDC0B.store(val, std::memory_order_release);
-        } else {
-            ciaReg[0x0b] = val;
+        if (changed) {
+            todCheckAlarm();
         }
     } else if (ciaIdx == 0x0c) {
-        sdr = val;
-        if ((ciaReg[0x0e] & 0x40) && (sdrShiftCounter == 0)) {
-            sdrShiftCounter = 15;
+        // In output mode the byte reaches the shifter in the next cycle.
+        // VICE feeds SET1, but its step for the write's own cycle comes
+        // after the write, where this one's has already been counted.
+        if (ciaReg[0x0e] & 0x40) {
+            sdrDelay |= SDR_SET0;
         }
+        sdr = val;
     } else if (ciaIdx == 0x0d) {
         // Sets or clears mask bits. The pending flags and the line stay as
         // they are until $0d is read, except that clearing the mask right
@@ -392,6 +578,9 @@ void CIA::setCommonCIAReg(uint8_t ciaIdx, uint8_t val) {
         }
     } else if ((ciaIdx == 0x0e) || (ciaIdx == 0x0f)) {
         Timer& t = (ciaIdx == 0x0e) ? ta : tb;
+        if ((ciaIdx == 0x0e) && ((val ^ ciaReg[0x0e]) & 0x40)) {
+            sdrModeChange(val);
+        }
         if (!(ciaReg[ciaIdx] & 1) && (val & 1)) {
             t.pbToggle = true;  // starting a timer resets its PB toggle
         }
@@ -400,9 +589,6 @@ void CIA::setCommonCIAReg(uint8_t ciaIdx, uint8_t val) {
             t.loadDelay |= 1;  // force load, two cycles on
         }
         ciaReg[ciaIdx] = val;
-        if ((ciaIdx == 0x0e) && !(val & 0x40)) {
-            sdrShiftCounter = 0;
-        }
         t.idle = false;
     } else {
         ciaReg[ciaIdx] = val;

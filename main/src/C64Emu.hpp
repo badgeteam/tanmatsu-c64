@@ -36,13 +36,6 @@ extern "C" {
 class C64Emu {
    private:
     static C64Emu* instance;  // needed for wrapper methods
-    static void    interruptTODFuncWrapper()
-    {
-        if (instance != nullptr) {
-            instance->interruptTODFunc();
-        }
-    }
-
     static void handleKeyboardFuncWrapper(void* parameter)
     {
         while (true) {
@@ -81,7 +74,6 @@ class C64Emu {
     uint16_t cntSecondsForBatteryCheck;
 
     esp_timer_handle_t* interruptProfilingBatteryCheck = NULL;
-    esp_timer_handle_t* interruptTOD                   = NULL;
     esp_timer_handle_t* interruptSystem                = NULL;
     TaskHandle_t        cpuTask;
     TaskHandle_t        interruptTask;
@@ -89,11 +81,9 @@ class C64Emu {
     esp_timer_handle_t  profiling_timer;
 
     void handleKeyboardFunc();
-    void interruptTODFunc();
     void interruptSystemFunc();
     void interruptProfilingBatteryCheckFunc();
     void cpuCode(void* parameter);
-    bool updateTOD(CIA& cia);
 
     adc_oneshot_unit_handle_t adc1_handle;
     adc_cali_handle_t         adc_cali_handle;
@@ -104,7 +94,11 @@ class C64Emu {
     MenuController menuController;
     ExternalCmds   externalCmds;
     bool           perf           = false;
-    void           setSidModel(int model) { sid.setModel(model); }
+    void           setSidModel(int model)
+    {
+        sid.setModel(model);
+        cpu.sidReadback.setModel(model == SIDMODEL_6581);
+    }
     void           setSidDigiBoost(bool enabled) { sid.setDigiBoost(enabled); }
     uint32_t       batteryVoltage = 0;
 

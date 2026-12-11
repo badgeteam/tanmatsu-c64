@@ -31,6 +31,7 @@ idf_component_register(
 		"src/menuoverlay/MenuDataStore.cpp"
 		"src/menuoverlay/PetsciiText.cpp"
 		"src/sid/sid.cpp"
+		"src/sid/SidReadback.cpp"
 		"src/sid/i2s.cpp"
 		"sdcard.c"
 		"global_event_handler.c"
@@ -51,7 +52,7 @@ idf_component_register(
 
 # add_subdirectory(src)
 
-target_compile_options(${COMPONENT_LIB} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-std=gnu++11>)
+target_compile_options(${COMPONENT_LIB} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-std=gnu++26>)
 
 
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fexceptions")

@@ -77,7 +77,7 @@ std::string SDCard::fullPath(const char* filename) {
 
 // Reads a .prg into RAM: two byte load address followed by the data. Returns
 // the address one past the last byte written, or 0 if nothing was loaded.
-uint16_t SDCard::readPrg(const char* full_path, uint8_t* ram)
+uint16_t SDCard::readPrg(const char* full_path, uint8_t* ram, uint16_t* start)
 {
     int fd = open(full_path, O_RDONLY);
     if (fd < 0) return 0;
@@ -88,6 +88,7 @@ uint16_t SDCard::readPrg(const char* full_path, uint8_t* ram)
         return 0;
     }
     uint16_t addr = hdr[0] | (hdr[1] << 8);
+    if (start != nullptr) *start = addr;
 
     // A program longer than the space above its load address would otherwise
     // run straight off the end of the 64K RAM buffer, so stop at $FFFF.

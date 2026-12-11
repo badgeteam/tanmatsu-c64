@@ -55,6 +55,29 @@ class TestCpu : public CPU6502 {
     void setMem(uint16_t addr, uint8_t val) override
     {
         mem[addr] = val;
+        logWrite(addr, val, false);
+    }
+    void rmwDummyWrite(uint16_t addr, uint8_t val) override
+    {
+        logWrite(addr, val, true);
+    }
+
+    // Every write the instruction made, in order. A read-modify-write's first
+    // write, of the value it read, is marked as the dummy one.
+    struct Write {
+        uint16_t addr;
+        uint8_t  val;
+        bool     dummy;
+    };
+    Write writes[4];
+    int   numWrites = 0;
+
+    void logWrite(uint16_t addr, uint8_t val, bool dummy)
+    {
+        if (numWrites < 4) {
+            writes[numWrites] = {addr, val, dummy};
+        }
+        numWrites++;
     }
 
     // How many write cycles end the given opcode; see CPU6502::trailingWrites().
@@ -129,6 +152,7 @@ class TestCpu : public CPU6502 {
     uint8_t step()
     {
         numofcycles = 0;
+        numWrites   = 0;
         execute(getMem(pc++));
         return numofcycles;
     }
@@ -696,6 +720,67 @@ static void testTrailingWrites()
     }
 }
 
+// A read-modify-write writes twice: first the value it read, then the result.
+// CPUC64 needs the first one, because to $d012 it is the raster line, and
+// INC $D012 running into the next line fires the raster compare with it.
+// Every read-modify-write opcode, documented or not, in every addressing mode,
+// has to report that first write before it stores the result, and a plain
+// store must not report one.
+static void testRmwDummyWrite()
+{
+    printf("read-modify-write writes the old value first\n");
+    static const uint8_t rmw[] = {
+        0x06, 0x16, 0x0e, 0x1e,                    // ASL
+        0x46, 0x56, 0x4e, 0x5e,                    // LSR
+        0x26, 0x36, 0x2e, 0x3e,                    // ROL
+        0x66, 0x76, 0x6e, 0x7e,                    // ROR
+        0xe6, 0xf6, 0xee, 0xfe,                    // INC
+        0xc6, 0xd6, 0xce, 0xde,                    // DEC
+        0x03, 0x07, 0x0f, 0x13, 0x17, 0x1b, 0x1f,  // SLO
+        0x23, 0x27, 0x2f, 0x33, 0x37, 0x3b, 0x3f,  // RLA
+        0x43, 0x47, 0x4f, 0x53, 0x57, 0x5b, 0x5f,  // SRE
+        0x63, 0x67, 0x6f, 0x73, 0x77, 0x7b, 0x7f,  // RRA
+        0xc3, 0xc7, 0xcf, 0xd3, 0xd7, 0xdb, 0xdf,  // DCP
+        0xe3, 0xe7, 0xef, 0xf3, 0xf7, 0xfb, 0xff,  // ISC
+    };
+    static TestCpu cpu;
+    for (uint8_t op : rmw) {
+        memset(cpu.mem, 0, sizeof(cpu.mem));
+        // Operand $44 for the zero page modes, $1234 for the absolute ones.
+        // The pointer at $44 also points at $1234, for (zp,X) and (zp),Y.
+        // X and Y stay 0, so every mode lands on $44 or $1234.
+        cpu.mem[0x0200] = op;
+        cpu.mem[0x0201] = 0x34;
+        cpu.mem[0x0202] = 0x12;
+        cpu.mem[0x0034] = 0x34;
+        cpu.mem[0x0035] = 0x12;
+        cpu.mem[0x1234] = 0x41;
+        cpu.begin(0x0200);
+        uint8_t before[65536];
+        memcpy(before, cpu.mem, sizeof(before));
+        cpu.step();
+        bool ok = (cpu.numWrites == 2) && cpu.writes[0].dummy && !cpu.writes[1].dummy &&
+                  (cpu.writes[0].addr == cpu.writes[1].addr) &&
+                  (cpu.writes[0].val == before[cpu.writes[0].addr]) &&
+                  ((cpu.writes[0].addr == 0x0034) || (cpu.writes[0].addr == 0x1234));
+        CHECK(ok, "opcode $%02x: %d writes, first %s$%04x=$%02x (held $%02x)", op, cpu.numWrites,
+              (cpu.numWrites > 0 && cpu.writes[0].dummy) ? "dummy " : "",
+              cpu.numWrites > 0 ? cpu.writes[0].addr : 0, cpu.numWrites > 0 ? cpu.writes[0].val : 0,
+              cpu.numWrites > 0 ? before[cpu.writes[0].addr] : 0);
+    }
+    // A store writes once, with no dummy write.
+    static const uint8_t stores[] = {0x85, 0x95, 0x8d, 0x9d, 0x99, 0x81, 0x91, 0x87, 0x8f};
+    for (uint8_t op : stores) {
+        memset(cpu.mem, 0, sizeof(cpu.mem));
+        cpu.mem[0x0200] = op;
+        cpu.mem[0x0201] = 0x34;
+        cpu.mem[0x0202] = 0x12;
+        cpu.begin(0x0200);
+        cpu.step();
+        CHECK((cpu.numWrites == 1) && !cpu.writes[0].dummy, "store $%02x: %d writes", op, cpu.numWrites);
+    }
+}
+
 int main()
 {
     printf("6502 cycle counts, checked against masswerk.at/6502/6502_instruction_set.html\n\n");
@@ -708,6 +793,7 @@ int main()
     testJmpIndirectWrap();
     testLoopTotal();
     testTrailingWrites();
+    testRmwDummyWrite();
 
     printf("\n%d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;

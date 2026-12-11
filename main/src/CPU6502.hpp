@@ -25,10 +25,6 @@ private:
   uint8_t zl;
   uint8_t zh;
   uint16_t z;
-  // 1 when the last indexed address mode carried the index into the high
-  // byte. Read instructions in those modes spend an extra cycle when it does,
-  // because the chip has to redo the read with the corrected high byte.
-  uint8_t pagecrossed = 0;
 
   inline void modeZeropage() __attribute__((always_inline));
   inline void modeZeropageX() __attribute__((always_inline));
@@ -240,7 +236,8 @@ private:
   void cmd6502isbAbsoluteY();
   void cmd6502skwAbsolute();
   void cmd6502skwAbsoluteX();
-  void cmd6502shaZeropageY();
+  void cmd6502shaIndirectY();
+  void shStore(uint8_t index, uint8_t reg);
   void cmd6502shaAbsoluteY();
   void cmd6502shxAbsoluteY();
   void cmd6502rraZeropage();
@@ -380,7 +377,7 @@ private:
       &CPU6502::cmd6502saxAbsolute,
       // 0x90
       &CPU6502::cmd6502bcc, &CPU6502::cmd6502staIndirectY,
-      &CPU6502::cmd6502halt, &CPU6502::cmd6502shaZeropageY,
+      &CPU6502::cmd6502halt, &CPU6502::cmd6502shaIndirectY,
       &CPU6502::cmd6502styZeropageX, &CPU6502::cmd6502staZeropageX,
       &CPU6502::cmd6502stxZeropageY, &CPU6502::cmd6502saxZeropageY,
       &CPU6502::cmd6502tya, &CPU6502::cmd6502staAbsoluteY, &CPU6502::cmd6502txs,
@@ -442,6 +439,10 @@ private:
       &CPU6502::cmd6502incAbsoluteX, &CPU6502::cmd6502isbAbsoluteX};
 
 protected:
+  // 1 when the last indexed address mode carried the index into the high
+  // byte. Read instructions in those modes spend an extra cycle when it does,
+  // because the chip has to redo the read with the corrected high byte.
+  uint8_t pagecrossed = 0;
   const char *cmdName[256] = {
       // 0x00
       "brk", "oraIndirectX", "hlt", "asoIndirectX", "nopZeropage",
@@ -488,7 +489,7 @@ protected:
       "nopImmediate", "txa", "xaaImmediate", "styAbsolute", "staAbsolute",
       "stxAbsolute", "saxAbsolute",
       // 0x90
-      "bcc", "staIndirectY", "hlt", "shaZeropageY", "styZeropageX",
+      "bcc", "staIndirectY", "hlt", "shaIndirectY", "styZeropageX",
       "staZeropageX", "stxZeropageY", "saxZeropageY", "tya", "staAbsoluteY",
       "txs", "tas", "shy", "staAbsoluteX", "shxAbsoluteY", "shaAbsoluteY",
       // 0xa0
@@ -563,6 +564,9 @@ protected:
   // What an opcode takes without a page crossing or a taken branch, which
   // is enough to tell before running it whether it will meet the VIC.
   static uint8_t baseCycles(uint8_t opcode);
+  // Whether the opcode is a read whose index carrying into the high byte
+  // costs a cycle (pagecrossed), the read itself coming in that cycle.
+  static bool pageCrossDelaysRead(uint8_t opcode);
 
 public:
   // number of cycles since last adjustment
@@ -575,6 +579,28 @@ public:
   virtual void run() = 0;
   virtual uint8_t getMem(uint16_t addr) = 0;
   virtual void setMem(uint16_t addr, uint8_t val) = 0;
+  // A read-modify-write instruction writes twice: the value it read, and in
+  // the next cycle the result. Only the last goes through setMem(); this is
+  // told of the first, for the chips that react to it.
+  virtual void rmwDummyWrite(uint16_t /*addr*/, uint8_t /*val*/) {}
+  // An indexed access reads the address before its high byte is fixed, in
+  // cycle `offset` of the instruction: a read only when the index carries,
+  // a store or a read-modify-write always. The value is thrown away, but a
+  // chip whose registers react to being read still sees it.
+  virtual void dummyRead(uint16_t /*addr*/, uint8_t /*offset*/) {}
+  // Only addresses with (addr & dummyReadMask) == dummyReadMatch get as far
+  // as dummyRead(), which spares the call for the indexed stores that make
+  // up much of any demo. Nothing matches until a subclass says.
+  uint16_t dummyReadMask  = 0;
+  uint16_t dummyReadMatch = 1;
+  // Whether the VIC stopped the CPU on the last read of the instruction now
+  // running, the one before its write. SHA, SHX, SHY and TAS store something
+  // else when it did.
+  virtual bool dmaOnLastRead() const { return false; }
+  // Whether an NMI has come in time to take over the vector of a BRK or an
+  // IRQ whose entry starts on the current cycle. That happens when it came
+  // by the cycle the status is pushed; the NMI is then used up.
+  virtual bool nmiHijacks() { return false; }
 };
 
 #endif // CPU6502_H

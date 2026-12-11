@@ -41,7 +41,66 @@ static unsigned char* loadRom(const std::string& path, size_t size)
 
 // The sixteen C64 colours as RGB565, matching the board driver's table.
 static uint8_t  ram[65536];
-static CPUC64   cpu;
+// Screen RAM at $0400 as text, screen codes mapped to what they show.
+static void printScreen()
+{
+    printf("--- screen memory at $0400 ---\n");
+    for (int row = 0; row < 25; row++) {
+        char line[41];
+        for (int col = 0; col < 40; col++) {
+            uint8_t sc = ram[0x0400 + row * 40 + col];
+            char    ch;
+            if (sc == 0x20) ch = ' ';
+            else if (sc <= 0x1a) ch = (char)('@' + sc);       // @ and A-Z
+            else if (sc >= 0x30 && sc <= 0x39) ch = (char)sc; // digits
+            else if (sc == 0x2e) ch = '.';
+            else if (sc == 0x2c) ch = ',';
+            else if (sc == 0x2f) ch = '/';
+            else if (sc == 0x1b) ch = '[';
+            else if (sc == 0x1d) ch = ']';
+            else if (sc == 0x3a) ch = ':';
+            else ch = (sc == 0) ? ' ' : '.';
+            line[col] = ch;
+        }
+        line[40] = 0;
+        printf("|%s|\n", line);
+    }
+}
+
+// VICE's debug cartridge (-debugcart, src/c64/cart/debugcart.c): a write to
+// $d7ff ends the run, and the value written is the exit code. The VICE test
+// programs report that way, 0 for pass and $ff for fail. It is an I/O device,
+// so it only sees the write while the I/O area is mapped in.
+static bool debugCart = false;
+static uint8_t skipFrames = 0;
+
+// --dumpmem: all 64K of RAM, written at the end of the run, however it ends.
+static const char* memDump = nullptr;
+static void dumpMemory()
+{
+    if (memDump != nullptr) {
+        FILE* mf = fopen(memDump, "wb");
+        if (mf) { fwrite(ram, 1, sizeof(ram), mf); fclose(mf); fprintf(stderr, "wrote %s\n", memDump); }
+    }
+}
+
+class HostCPU : public CPUC64 {
+   public:
+    void setMem(uint16_t addr, uint8_t val) override
+    {
+        if (debugCart && (addr == 0xd7ff) && ioVisible()) {
+            // The test programs say what went wrong on the screen.
+            printScreen();
+            dumpMemory();
+            printf("DBGCART: exit(%d)\n", val);
+            fflush(nullptr);
+            _exit(val);
+        }
+        CPUC64::setMem(addr, val);
+    }
+};
+
+static HostCPU  cpu;
 static VIC      vic;
 static SID      sid;
 static C64Emu   emu;
@@ -95,6 +154,10 @@ static bool injectPrg(const char* path)
     // Point BASIC at the end so RUN works for a BASIC program.
     ram[0x2d] = (uint8_t)(pos & 0xff);
     ram[0x2e] = (uint8_t)(pos >> 8);
+    // The kernal's LOAD leaves the end address in $ae/$af as well, and
+    // programs read it (VICE's autostart/basic tests).
+    ram[0xae] = ram[0x2d];
+    ram[0xaf] = ram[0x2e];
     return true;
 }
 
@@ -146,19 +209,20 @@ int main(int argc, char** argv)
 {
     long        frames    = 200;
     const char* shot      = "screen.ppm";
+    long        shotEvery = 0;
     const char* diskPath  = nullptr;
     const char* prgPath   = nullptr;
     const char* romPath   = nullptr;
     bool        trueDrive = false;
     uint16_t    sysAddr   = 0;
     bool        autostart = false;
-    const char* memDump   = nullptr;
     std::string romDir    = "/usr/share/vice/C64";
 
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         if (a == "--frames" && i + 1 < argc) frames = atol(argv[++i]);
         else if (a == "--screenshot" && i + 1 < argc) shot = argv[++i];
+        else if (a == "--shot-every" && i + 1 < argc) shotEvery = atol(argv[++i]);
         else if (a == "--seed" && i + 1 < argc) hostRandomState = (uint32_t)atol(argv[++i]);
         else if (a == "--disk" && i + 1 < argc) diskPath = argv[++i];
         else if (a == "--disk2" && i + 1 < argc) {
@@ -183,13 +247,18 @@ int main(int argc, char** argv)
         else if (a == "--autostart") autostart = true;
         else if (a == "--dumpmem" && i + 1 < argc) memDump = argv[++i];
         else if (a == "--rom-dir" && i + 1 < argc) romDir = argv[++i];
+        else if (a == "--debugcart") debugCart = true;
+        else if (a == "--skip" && i + 1 < argc) skipFrames = (uint8_t)atoi(argv[++i]);
         else {
             fprintf(stderr,
-                    "usage: %s [--frames N] [--screenshot out.ppm] [--seed N]\n"
+                    "usage: %s [--frames N] [--screenshot out.ppm] [--shot-every N] [--seed N]\n"
                     "          [--disk d.d64] [--truedrive] [--drive-rom 1541.rom]\n"
                     "          [--disk2 next.d64 --swap-at N] ...\n"
                     "          [--prg p.prg] [--type \"LOAD*,8,1\\rRUN\\r\"]\n"
                     "          [--sys addr] [--autostart] [--dumpmem out.bin]\n"
+                    "          [--debugcart]   (a write to $d7ff exits with that value, as in VICE)\n"
+                    "          [--skip N]   (leave N frames in every N+1 undrawn, as the badge does\n"
+                    "                        when it falls behind; 3 is its most)\n"
                     "          [--rom-dir dir]   (kernal-901227-03.bin, basic-901226-01.bin,\n"
                     "                             chargen-901225-01.bin; default /usr/share/vice/C64)\n"
                     "\n"
@@ -213,6 +282,7 @@ int main(int argc, char** argv)
     memset(ram, 0, sizeof(ram));
     vic.init(ram, charset_rom, &sid);
     cpu.init(ram, charset_rom, &vic, &emu);
+    cpu.hostSkip = skipFrames;
 
     // The VIC ticks the SID once a rasterline, so it has to be set up even
     // though nothing here listens. The samples go nowhere.
@@ -303,7 +373,9 @@ int main(int argc, char** argv)
             fprintf(stderr, "starting at $%04x\n", sysAddr);
             cpu.setPC(sysAddr);
         }
-        if (i > 100) feedKeyboard();
+        // With a program injected, wait for it before typing: a RUN typed
+        // before frame 150 runs an empty program.
+        if (i > ((prgPath != nullptr) ? 155 : 100)) feedKeyboard();
         for (int s = 0; s < numSwapDisks; s++) {
             if (i != swapFrame[s]) continue;
             fprintf(stderr, "frame %ld: swapping in %s\n", i, swapPath[s]);
@@ -318,6 +390,13 @@ int main(int argc, char** argv)
             cpu.drive.swapDisk(&swapDisks[s]);
         }
         vic.refresh(true);
+        // A film of the run: shot.NNNNNN.ppm every so many frames, for an
+        // effect that goes wrong part way through a demo.
+        if ((shotEvery > 0) && (i > 0) && ((i % shotEvery) == 0)) {
+            char name[512];
+            snprintf(name, sizeof(name), "%s.%06ld.ppm", shot, i);
+            writePPM(name, display);
+        }
         xSemaphoreGive(cpu.getFrameRateMutex());
     }
 
@@ -348,32 +427,9 @@ int main(int argc, char** argv)
 
     // The text screen says more than the pixels do: if the machine booted, the
     // banner is sitting in screen RAM at $0400 as screen codes.
-    printf("--- screen memory at $0400 ---\n");
-    for (int row = 0; row < 25; row++) {
-        char line[41];
-        for (int col = 0; col < 40; col++) {
-            uint8_t sc = ram[0x0400 + row * 40 + col];
-            char    ch;
-            if (sc == 0x20) ch = ' ';
-            else if (sc <= 0x1a) ch = (char)('@' + sc);       // @ and A-Z
-            else if (sc >= 0x30 && sc <= 0x39) ch = (char)sc; // digits
-            else if (sc == 0x2e) ch = '.';
-            else if (sc == 0x2c) ch = ',';
-            else if (sc == 0x2f) ch = '/';
-            else if (sc == 0x1b) ch = '[';
-            else if (sc == 0x1d) ch = ']';
-            else if (sc == 0x3a) ch = ':';
-            else ch = (sc == 0) ? ' ' : '.';
-            line[col] = ch;
-        }
-        line[40] = 0;
-        printf("|%s|\n", line);
-    }
+    printScreen();
 
-    if (memDump != nullptr) {
-        FILE* mf = fopen(memDump, "wb");
-        if (mf) { fwrite(ram, 1, sizeof(ram), mf); fclose(mf); fprintf(stderr, "wrote %s\n", memDump); }
-    }
+    dumpMemory();
 
     writePPM(shot, display);
     fprintf(stderr, "%ld frames asked for, display drew %ld\n", frames, display->frames);

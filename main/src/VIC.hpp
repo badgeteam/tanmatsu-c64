@@ -41,9 +41,14 @@ class VIC {
     // The display window inside frame: row y, column x is bitmap[y * ROW + x].
     uint16_t* bitmap;
     // Indexed by the pixel's X in the window, -40 to 359.
-    uint8_t   spritespritecollBuf[FRAME_W];
+    // The sprites collide with each other all along the line, not only in
+    // the part of it drawn, so by beam position. A sprite that runs on past
+    // the end of the line meets those that start the next one: what it left
+    // past 504 is carried into the next line (VICE's spritegap).
+    uint8_t   spritespritecoll[504 + 48];
+    uint8_t   spriteCollCarry[48];
+    bool      spriteCollDrawn = false;
     bool      spritedatacollBuf[FRAME_W];
-    uint8_t*  spritespritecoll = spritespritecollBuf + WIN_X;
     bool*     spritedatacoll   = spritedatacollBuf + WIN_X;
     void      drawIdleRow(uint16_t* row);
     uint8_t       startbyte;
@@ -53,22 +58,22 @@ class VIC {
         __attribute__((always_inline));
     inline void drawByteMCData(uint8_t data, uint32_t& idx, uint16_t& xp, uint16_t* tftColArr, bool* collArr,
                                uint8_t dx) __attribute__((always_inline));
-    void        drawblankline(uint8_t line);
-    inline void shiftDy(uint8_t line) __attribute__((always_inline));
     inline void shiftDx(uint8_t dx, uint16_t bgcol, uint32_t& idx) __attribute__((always_inline));
     inline void drawOnly38ColsFrame(uint32_t tmpidx) __attribute__((always_inline));
     inline void drawStdCharModeInt(uint8_t* screenMap, uint16_t bgcol, uint8_t row, uint8_t dx, uint16_t& xp,
                                    uint16_t idxmap, uint32_t& idx) __attribute__((always_inline));
-    void        drawStdCharMode(uint8_t* screenMap, uint8_t bgColor, uint8_t line, uint8_t dx, uint16_t vcline,
-                                uint8_t rcline);
+    // The character modes, and the colours of the bitmap modes, come from
+    // the 40 c-accesses of the last bad line, as the VIC buffers them, not
+    // from the screen RAM as it is now: the CPU can change that, or $d018
+    // can point elsewhere, before the next bad line.
+    void        drawStdCharMode(uint8_t* screenMap, uint8_t bgColor, uint8_t line, uint8_t dx, uint8_t rcline);
     inline void drawExtBGColCharModeInt(uint8_t* screenMap, uint8_t* bgColArr, uint8_t row, uint8_t dx, uint16_t& xp,
                                         uint16_t idxmap, uint32_t& idx) __attribute__((always_inline));
-    void        drawExtBGColCharMode(uint8_t* screenMap, uint8_t* bgColArr, uint8_t line, uint8_t dx, uint16_t vcline,
-                                     uint8_t rcline);
+    void        drawExtBGColCharMode(uint8_t* screenMap, uint8_t* bgColArr, uint8_t line, uint8_t dx, uint8_t rcline);
     inline void drawMCCharModeInt(uint8_t* screenMap, uint16_t bgcol, uint16_t* tftColArr, uint8_t row, uint8_t dx,
                                   uint16_t& xp, uint16_t idxmap, uint32_t& idx) __attribute__((always_inline));
     void        drawMCCharMode(uint8_t* screenMap, uint8_t bgColor1, uint8_t bgColor2, uint8_t bgColor3, uint8_t line,
-                               uint8_t dx, uint16_t vcline, uint8_t rcline);
+                               uint8_t dx, uint8_t rcline);
     inline void drawMCBitmapModeInt(uint8_t* multicolorBitmap, uint8_t* colorMap1, uint16_t* tftColArr, uint16_t cidx,
                                     uint16_t mcidx, uint8_t row, uint8_t dx, uint16_t& xp, uint32_t& idx)
         __attribute__((always_inline));
@@ -82,7 +87,7 @@ class VIC {
     void        drawIdleMode(uint8_t bgColor, uint8_t line, uint8_t dx, bool ecm, bool bmm, bool mcm);
     void        drawBlackLine(uint8_t line);
     void drawSpriteLine(uint8_t bitnr, int16_t xpos, uint16_t* row, const uint8_t* data, bool multicolour, bool wide,
-                        bool behind, uint8_t color, uint8_t color01, uint8_t color11);
+                        bool behind, uint8_t color, uint8_t color01, uint8_t color11, int16_t at, int16_t halt);
 
     // row is the line's display window origin, so the border is at -40.
     void    drawSprites(uint16_t* row);
@@ -97,6 +102,9 @@ class VIC {
     uint8_t spDma = 0, spDisp = 0, spAdv = 0;
     uint8_t mcbase[8] = {}, mc[8] = {};
     uint8_t spData[8][3] = {};
+    // spData as it was in the line before: sprites 3 to 7 fetch at the start
+    // of the line, so up to their fetch they still show this.
+    uint8_t spDataBefore[8][3] = {};
     struct SpriteEvent {
         uint8_t cycle;
         uint8_t val;
@@ -105,9 +113,17 @@ class VIC {
     SpriteEvent spEvents[MAXSPEVENTS];
     uint8_t     numSpEvents = 0;
     uint8_t     startd017   = 0;
+    // $d017 as cycle 63 left it, for a write carried into the next line.
+    uint8_t     d017AtEnd   = 0;
     uint8_t     dmaCheckY[8]   = {};
     uint8_t     dmaCheckEnable = 0;
     bool        dmaCheckKept   = false;
+    // The same as cycle 55 saw them.
+    uint8_t     dmaCheckY55[8]   = {};
+    uint8_t     dmaCheckEnable55 = 0;
+    bool        dmaCheckKept55   = false;
+    uint8_t     dmaStartMask(uint8_t y, uint8_t& lateOnly) const;
+    uint8_t     lateStart = 0;  // sprites whose DMA only cycle 56 started
 
     // Writes made this line to the registers that place, size and colour a
     // sprite, with the cycle each takes effect from, and those registers as
@@ -123,16 +139,92 @@ class VIC {
     SpriteRegWrite       spRegWrites[MAXSPREGWRITES];
     uint8_t              numSpRegWrites = 0;
     uint8_t              startSpRegs[0x2f];
-    static uint8_t       spriteStartCycle(const uint8_t* regs, uint8_t nr);
+    static int16_t       writeBeam(uint8_t cycle);
+    int16_t              spriteTrigger(uint8_t nr, int16_t from);
+    void                 drawSpriteAt(uint8_t nr, int16_t at, uint16_t* row, const uint8_t* data);
+    static int16_t       spriteHaltPixel(uint8_t nr, int16_t at);
+    uint8_t              displayNext() const;
+    static bool          spriteHalted(uint8_t nr, int16_t at);
+    int16_t              firstTrigger(uint8_t nr, int16_t from);
+    void                 drawSpriteSplit(uint8_t nr, int16_t at, uint16_t* row, const uint8_t* data);
+    uint8_t              spriteColourAt(uint8_t reg, int16_t x) const;
+    void                 drawLateSprites();
+    void                 raiseCollisions();
+    // Sprite collisions count into the registers by where in the line they
+    // happen, so that a read of $d01e during the line takes the ones before
+    // it and leaves the rest, by beam position.
+    uint8_t*             ssOut      = &vicreg[0x1e];
+    int16_t              ssFrom     = 0;
+    int16_t              ssTo       = 0x7fff;
+    int16_t              ssReadBeam = 0;
+    bool                 probing    = false;
+    // The first beam position a collision was found at, for
+    // firstSpriteSpriteBeam().
+    int16_t              ssFirst    = 0x7fff;
+    // The collision registers as the line's sprites began to be drawn. The
+    // interrupt is raised only when one of them goes from empty to not (VICE,
+    // vicii-cycle.c).
+    uint8_t              ssBefore   = 0;
+    uint8_t              sdBefore   = 0;
+    void                 collideSS(uint8_t bits, int16_t b)
+    {
+        if ((b >= ssFrom) && (b < ssTo)) {
+            *ssOut |= bits;
+            if (b < ssFirst) {
+                ssFirst = b;
+            }
+        }
+    }
+    // The same for the sprite-background collisions and $d01f.
+    uint8_t*             sdOut      = &vicreg[0x1f];
+    int16_t              sdFrom     = 0;
+    int16_t              sdTo       = 0x7fff;
+    int16_t              sdReadBeam = 0;
+    void                 collideSD(uint8_t bits, int16_t b)
+    {
+        if ((b >= sdFrom) && (b < sdTo)) {
+            *sdOut |= bits;
+        }
+    }
+    void                 drawGraphics(uint8_t dline, uint8_t d011);
+    struct LateSprite {
+        uint8_t nr;
+        int16_t at;
+    };
+    LateSprite           lateSprites[16];
+    uint8_t              numLateSprites = 0;
+    uint16_t*            lateRow        = nullptr;
 
     // The cycle exact path for a line on which the display registers were
     // written while the VIC was fetching. See drawRasterline().
-    void        drawLineByCycles(bool visible, uint8_t dline);
+    void        drawLineByCycles(bool visible, uint16_t* row);
+    void        edges38(uint16_t* row);
+    void        drawZeroRow(uint16_t* row);
+    void        fillOpenSide(uint16_t* full, uint16_t from, uint16_t n, uint8_t vbuf);
+    // The last character byte the VIC read inside the window, as of the end
+    // of this line and of the one before: what the side borders see.
+    uint8_t     vbufNow    = 0;
+    // The window's row before the sprites, while drawSprites() needs it.
+    uint16_t        gfxRowBuf[FRAME_W];
+    const uint16_t* gfxRow = nullptr;
+    uint8_t     vbufBefore = 0;
+    void        pixelSequencer(uint8_t* src, uint16_t end, const uint8_t* gfx, const uint8_t* chr, const uint8_t* col,
+                               const uint8_t* xs, const uint8_t* modeAt);
+    uint8_t     overflow = 0;  // pixels of the last column past the window
+    void        borderFromEvents();
+    void        paintBorder(uint16_t* full, uint16_t from, uint16_t n, uint16_t border);
     inline uint8_t vicRead(uint16_t bank, uint16_t addr) __attribute__((always_inline));
-    void        drawColumn(uint16_t* out, bool* coll, uint8_t mode, uint8_t gfx, uint8_t ch, uint8_t col,
-                           const uint8_t* bg);
+    static const uint8_t SRC_COLOUR = 0x10;
     void        fetchMatrixLine();
-    bool        verticalBorder = true;
+    bool        lpLow  = false;  // the light pen line is held low
+    bool        lpDone = false;  // it has latched this frame
+    bool        lpFrameStarted = false;  // a write past line 311 began the frame
+    bool        lpFramePending = false;  // line 0 has begun, cycle 3 not yet
+    void        lightPenFrameStart();
+    void        lightPenTrigger(uint16_t line, uint8_t cycle, bool retrigger);
+    bool        verticalBorder = true;  // this line, as the left border check saw it
+    bool        vBorderFF      = true;  // the flip-flop, carried to the next line
+    bool        verticalBorderFor(uint16_t line);
 
     // The main border flip-flop. The right edge sets it, in cycle 56 for 38
     // columns or 57 for 40, and the left edge of the next line clears it, in
@@ -170,20 +262,46 @@ class VIC {
     LineEvent            events[MAXEVENTS];
     uint8_t              numEvents;
     bool                 lateEvent;  // a write at cycle 12 or later
+    // For writes carried over from the line before: each one's register value
+    // before it.
+    uint8_t              carriedFrom[MAXEVENTS];
+    uint8_t              carryLateEvents();
+    void                 setStartValue(uint8_t reg, uint8_t val);
     // Register values as the line began, for replaying the events in order.
     uint8_t              startd011, startd016, startd018;
     uint8_t              startbg[4];
+    uint8_t              startborder = 0;
+    // The border colour across this line's row, when $d020 was written in it.
+    bool                 borderVaries = false;
+    bool                 borderEvent  = false;
+    uint16_t             borderPix[FRAME_W];
     uint16_t             startvicmem;
     void                 recordWrite(uint8_t cycle, uint8_t reg, uint8_t val, uint8_t bus);
     // The bad line condition for the current raster line and register state,
     // as Frodo's is_bad_line (src/VIC_SC.cpp).
     bool badLineCondition() const;
+    // What the VIC reads in the first half of cycle 1 to 63 of the current
+    // line, as it is left on the data bus: VICE's vicii_read_phi1(). The I/O
+    // areas with nothing in them read it, and so does the top half of the
+    // colour RAM.
+    uint8_t phi1Byte(uint8_t cycle);
+    bool nextLineBad() const;
+    bool rasterCompareMatches(uint16_t line) const;
+    bool rasterCompareMatchesWith(uint16_t line, uint8_t d011, uint8_t d012) const;
+    // A write already decided the compare for the first cycle of the next line.
+    bool compareDone = false;
+    void raiseRasterIrq();
+    void lightPenLine(bool low, uint16_t line, uint8_t cycle);
 
     // profiling info
     uint8_t cntRefreshs;
     // Set for a frame the emulation has no time to draw: the VIC still
     // fetches and counts as ever, but no pixel is written.
     bool    skipDraw = false;
+    // The program has read $d01e or $d01f, or enabled a collision interrupt.
+    // Until it has, nothing can see a collision, and a frame that is not
+    // drawn need not look for them.
+    bool    collisionsWatched = false;
     uint8_t skipRun  = 0;  // frames skipped in a row
 
     uint8_t* colormap;
@@ -191,6 +309,10 @@ class VIC {
     uint8_t* chrom;
 
     uint8_t   vicreg[0x40];
+    // The 8565 of a C64C rather than the 6569: a colour register written
+    // mid-line shows a light grey pixel. The machine is a C64C, with an 8580
+    // SID, so this is the default.
+    bool      newVic = true;
     uint8_t   latchd011;
     uint8_t   latchd012;
     uint16_t  vicmem;
@@ -209,6 +331,12 @@ class VIC {
     uint8_t   rc;
     bool      displaystate;
     bool      badlinesenabled;
+    // DEN was set in cycle 1 of line $30, though a write since has
+    // changed it: see CPUC64::setMem().
+    bool      denBeforeWrite = false;
+    // badlinesenabled as the line began. In line $30 a write that sets DEN
+    // turns bad lines on from its own cycle: drawLineByCycles().
+    bool      badlinesAtStart = false;
     uint8_t   syncd020;
     bool      screenblank;
     uint16_t* bordercolors;
@@ -219,14 +347,42 @@ class VIC {
     // 3 to 7 for the next line). The second is a prediction made as the line
     // starts, from the state the sprites are in then.
     uint8_t spriteFetchHead() const { return spDma; }
+    // Reads $d01e during the line: what the line has collided before beam
+    // position `to`, and the register, which the read clears.
+    uint8_t readSpriteSpriteCollisions(int16_t to);
+    // Reads $d01f during the line, the same way.
+    uint8_t readSpriteDataCollisions(int16_t to);
+    // The sprite-sprite collisions of this line from the last read of $d01e
+    // up to beam position `to`, found without drawing.
+    uint8_t probeSpriteSprite(int16_t to);
+    // The beam position of the first sprite-sprite collision in the line
+    // after the last read of $d01e, or 0x7fff if there is none.
+    int16_t firstSpriteSpriteBeam();
+    // Whether only cycle 56's check starts sprite 0's DMA in this line.
+    bool    spriteZeroLateStart() const
+    {
+        uint8_t late;
+        dmaStartMask(rasterline & 0xff, late);
+        return !(spDma & 1) && (late & 1);
+    }
     uint8_t spriteFetchTail() const;
+    // The same for the end of the next line, predicted from the state the
+    // sprites are in now and the registers as they stand.
+    uint8_t spriteFetchTailNext() const;
     // Cycles 55 and 56 compare each sprite's Y with the line to start its
-    // DMA. A multiplexer moves the sprites while the line runs, so a write
-    // before then counts, and one after must not: call this before storing a
-    // Y register or $d015 written at `cycle`, and the values the comparison
-    // saw are kept.
+    // DMA, and either can start it. A multiplexer moves the sprites while the
+    // line runs, so a write before then counts, and one after must not: call
+    // this before storing a Y register or $d015 written at `cycle`, and the
+    // values each comparison saw are kept.
     void    noteSpriteDmaWrite(uint8_t cycle)
     {
+        if ((cycle > 55) && !dmaCheckKept55) {
+            for (uint8_t i = 0; i < 8; i++) {
+                dmaCheckY55[i] = vicreg[0x01 + i * 2];
+            }
+            dmaCheckEnable55 = vicreg[0x15];
+            dmaCheckKept55   = true;
+        }
         if ((cycle > 56) && !dmaCheckKept) {
             for (uint8_t i = 0; i < 8; i++) {
                 dmaCheckY[i] = vicreg[0x01 + i * 2];

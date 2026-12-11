@@ -17,7 +17,6 @@
 #ifndef CIA_H
 #define CIA_H
 
-#include <atomic>
 #include <cstdint>
 
 // The timers and the interrupt logic are cycle exact, after Frodo's single
@@ -48,8 +47,18 @@ public:
   };
   Timer ta, tb;
 
-  uint8_t sdr;
-  uint8_t sdrShiftCounter;
+  // The serial port, after VICE (src/core/ciacore.c, by Andre Fachat,
+  // Ettore Perazzoli, Andreas Boose, Alexander Bluhm and Olaf Seibert, GPL v2
+  // or later). sdrDelay is its delay line: events scheduled a few cycles on,
+  // and a history of the CNT output, shifted left once a cycle while
+  // anything in it moves. srBits counts the half bits still to shift out.
+  uint8_t  sdr;
+  uint8_t  srBits;
+  uint16_t shifter;
+  bool     sdrValid;        // a byte is waiting in SDR behind the shifter
+  bool     sdrForceFinish;
+  bool     cntOut;
+  uint32_t sdrDelay;
   uint8_t icr;      // what $0d reads
   uint8_t intMask;  // what $0d was written
   uint8_t setIrDelay;
@@ -69,22 +78,28 @@ public:
   bool     irqLine;
   bool     edge;
   uint32_t riseAt;
+  // When a read of ICR last let the line go. The CPU polls the line a cycle
+  // before an instruction's last, so LDA $DC0D can still be interrupted by
+  // the very interrupt its read acknowledges, and the handler reads 0.
+  uint32_t fallAt;
+  bool     fell;  // set with fallAt, cleared by the CPU once past its poll
 
-  std::atomic<bool> isTODRunning;
-  bool isTODFreezed;
-  std::atomic<bool> isAlarm;
-  std::atomic<uint8_t> latchRunDC08; // TOD running
-  std::atomic<uint8_t> latchRunDC09;
-  std::atomic<uint8_t> latchRunDC0A;
-  std::atomic<uint8_t> latchRunDC0B;
-  std::atomic<uint8_t> latchAlarmDC08; // set alarm
-  std::atomic<uint8_t> latchAlarmDC09;
-  std::atomic<uint8_t> latchAlarmDC0A;
-  std::atomic<uint8_t> latchAlarmDC0B;
+  // The time of day clock, after VICE (src/core/ciacore.c). It counts the
+  // mains, 50 Hz, divided down to tenths of a second; the time itself is in
+  // ciaReg[8..11]. Reading the hours freezes what reads return until the
+  // tenths are read, writing the hours stops the clock until the tenths are
+  // written, and with CRB bit 7 set the writes go to the alarm instead.
+  uint8_t  todAlarm[4];
+  uint8_t  todLatch[4];
+  bool     todLatched;
+  bool     todStopped;
+  uint8_t  todTickCounter;   // the 50/60 Hz ring divider, 0..5
+  uint32_t todNext;          // the cycle of the next mains tick
+  uint32_t todSecondStart;
+  uint8_t  todPowerCount;    // mains ticks so far this second
 
   CIA(bool isCIA1);
   void init(bool isCIA1);
-  void checkAlarm();
 
   // Count every cycle before `now`.
   void runTo(uint32_t now);
@@ -111,5 +126,10 @@ private:
   void emulateTimer(Timer& t, uint8_t& cr, bool input);
   void setQuietUntil();
   void raise();
+  void sdrTick();
+  void sdrModeChange(uint8_t cra);
+  bool sdrQuiet() const;
+  void todPowerTick();
+  void todCheckAlarm();
 };
 #endif // CIA_H

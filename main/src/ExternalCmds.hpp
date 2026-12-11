@@ -93,6 +93,10 @@ class ExternalCmds {
     bool loadDriveRom();
 
     void setVarTab(uint16_t addr);
+
+    // Types RUN for a BASIC program the menu has just loaded.
+
+    void typeRun();
     // Hands control back to the C64 after a load attempt, printing READY or an
     // error through the injected loadactions routine.
     void finishLoad(bool fileloaded, bool error);

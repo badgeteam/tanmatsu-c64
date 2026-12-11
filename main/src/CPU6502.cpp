@@ -45,6 +45,10 @@ void CPU6502::modeAbsoluteX() {
     uint16_t sum = (uint16_t)zl + x;
     pagecrossed  = sum >> 8;
     z            = sum + (zh << 8);
+    uint16_t first = (zh << 8) | (sum & 0xff);
+    if (((first & dummyReadMask) == dummyReadMatch) && (pagecrossed || !pageCrossDelaysRead(curopcode))) {
+        dummyRead(first, 3);
+    }
 }
 
 void CPU6502::modeAbsoluteY() {
@@ -53,6 +57,10 @@ void CPU6502::modeAbsoluteY() {
     uint16_t sum = (uint16_t)zl + y;
     pagecrossed  = sum >> 8;
     z            = sum + (zh << 8);
+    uint16_t first = (zh << 8) | (sum & 0xff);
+    if (((first & dummyReadMask) == dummyReadMatch) && (pagecrossed || !pageCrossDelaysRead(curopcode))) {
+        dummyRead(first, 3);
+    }
 }
 
 void CPU6502::modeIndirectX() {
@@ -73,6 +81,10 @@ void CPU6502::modeIndirectY() {
     uint16_t sum = (uint16_t)zl + y;
     pagecrossed  = sum >> 8;
     z            = sum + (zh << 8);
+    uint16_t first = (zh << 8) | (sum & 0xff);
+    if (((first & dummyReadMask) == dummyReadMatch) && (pagecrossed || !pageCrossDelaysRead(curopcode))) {
+        dummyRead(first, 4);
+    }
 }
 
 void CPU6502::setNZ(uint8_t r) {
@@ -154,6 +166,7 @@ void CPU6502::sbcbase(uint8_t r1) {
 
 void CPU6502::incbase() {
     uint8_t r = getMem(z);
+    rmwDummyWrite(z, r);
     r++;
     setMem(z, r);
     setNZ(r);
@@ -161,6 +174,7 @@ void CPU6502::incbase() {
 
 void CPU6502::decbase() {
     uint8_t r = getMem(z);
+    rmwDummyWrite(z, r);
     r--;
     setMem(z, r);
     setNZ(r);
@@ -189,6 +203,7 @@ uint8_t CPU6502::aslbase0(uint8_t r) {
 
 void CPU6502::aslbase() {
     uint8_t r = getMem(z);
+    rmwDummyWrite(z, r);
     r         = aslbase0(r);
     setMem(z, r);
 }
@@ -202,6 +217,7 @@ uint8_t CPU6502::lsrbase0(uint8_t r) {
 
 void CPU6502::lsrbase() {
     uint8_t r = getMem(z);
+    rmwDummyWrite(z, r);
     r         = lsrbase0(r);
     setMem(z, r);
 }
@@ -222,6 +238,7 @@ uint8_t CPU6502::rolbase0(uint8_t r) {
 
 void CPU6502::rolbase() {
     uint8_t r = getMem(z);
+    rmwDummyWrite(z, r);
     r         = rolbase0(r);
     setMem(z, r);
 }
@@ -239,6 +256,7 @@ uint8_t CPU6502::rorbase0(uint8_t r) {
 
 void CPU6502::rorbase() {
     uint8_t r = getMem(z);
+    rmwDummyWrite(z, r);
     r         = rorbase0(r);
     setMem(z, r);
 }
@@ -290,7 +308,10 @@ void CPU6502::cmd6502halt() {
 
 void CPU6502::cmd6502brk() {
     pc++;
-    setPCToIntVec(getMem(0xfffe) + (getMem(0xffff) << 8), true);
+    // An NMI that comes while BRK pushes takes over its vector; the pushed
+    // status still has B set.
+    uint16_t vector = nmiHijacks() ? 0xfffa : 0xfffe;
+    setPCToIntVec(getMem(vector) + (getMem(vector + 1) << 8), true);
 }
 
 void CPU6502::cmd6502oraIndirectX() {
@@ -1003,8 +1024,15 @@ void CPU6502::cmd6502laxZeropage() {
     numofcycles += 3;
 }
 
+// LXA ($ab) and ANE ($8b) mix A with the bus, and what A contributes
+// depends on the chip. These are the constants VICE uses for the C64's 6510
+// (src/6510core.c, LXA_MAGIC and ANE_MAGIC), which Lorenz's tests and Wizball
+// both pass with.
+static const uint8_t LXA_MAGIC = 0xee;
+static const uint8_t ANE_MAGIC = 0xef;
+
 void CPU6502::cmd6502lxaImmediate() {
-    a = getMem(pc++);
+    a = (a | LXA_MAGIC) & getMem(pc++);
     x = a;
     atestandsetNZ();
     numofcycles += 2;
@@ -1434,7 +1462,8 @@ void CPU6502::cmd6502incAbsoluteX() {
 }
 
 void CPU6502::cmd6502nopImmediate() {
-    uint8_t r    = getMem(pc++);
+    // The operand is read, and the read can have an effect of its own.
+    (void)getMem(pc++);
     numofcycles += 2;
 }
 
@@ -1505,6 +1534,7 @@ void CPU6502::cmd6502saxIndirectX() {
 
 uint8_t CPU6502::isbincbase() {
     uint8_t r = getMem(z);
+    rmwDummyWrite(z, r);
     r++;
     setMem(z, r);
     return r;
@@ -1569,24 +1599,43 @@ void CPU6502::cmd6502skwAbsoluteX() {
     numofcycles += 4 + pagecrossed;
 }
 
-void CPU6502::cmd6502shaZeropageY() {
-    modeZeropageY();
-    uint8_t r = a & x & zh;
-    setMem(z, r);
+// SHA, SHX, SHY and TAS store a register ANDed with the high byte of the
+// base address plus one. When the index carries into the high byte, the
+// chip does not get to add the carry: the ANDed value goes out as the high
+// byte instead. And when the VIC stops the CPU on the read just before the
+// write, the AND drops out of the stored value, though not out of that high
+// byte. VICE, src/6510dtvcore.c, SET_ABS_SH_I, which x64sc runs. Lorenz's
+// sha/shx/shy/shs tests and all his trap tests failed on the first two.
+void CPU6502::shStore(uint8_t index, uint8_t reg) {
+    uint8_t  anded = reg & (zh + 1);
+    uint8_t  value = dmaOnLastRead() ? reg : anded;
+    uint16_t addr  = (zl | (zh << 8)) + index;
+    if ((zl + index) > 0xff) {
+        addr = (addr & 0xff) | (anded << 8);
+    }
+    setMem(addr, value);
+}
+
+// $93 is SHA (zp),Y. It took the zero page,Y mode, and never read the pointer.
+void CPU6502::cmd6502shaIndirectY() {
+    uint8_t q = getMem(pc++);
+    zl        = getMem(q++);
+    zh        = getMem(q);
+    shStore(y, a & x);
     numofcycles += 6;
 }
 
 void CPU6502::cmd6502shaAbsoluteY() {
-    modeAbsoluteY();
-    uint8_t r = a & x & zh;
-    setMem(z, r);
+    zl = getMem(pc++);
+    zh = getMem(pc++);
+    shStore(y, a & x);
     numofcycles += 5;
 }
 
 void CPU6502::cmd6502shxAbsoluteY() {
-    modeAbsoluteY();
-    uint8_t r = x & zh;
-    setMem(z, r);
+    zl = getMem(pc++);
+    zh = getMem(pc++);
+    shStore(y, x);
     numofcycles += 5;
 }
 
@@ -1830,7 +1879,7 @@ void CPU6502::cmd6502dcpAbsoluteY() {
 
 void CPU6502::cmd6502xaaImmediate() {
     uint8_t r = getMem(pc++);
-    a         = (a | 0xfe) & x & r;
+    a         = (a | ANE_MAGIC) & x & r;
     atestandsetNZ();
     numofcycles += 2;
 }
@@ -1924,34 +1973,45 @@ void CPU6502::cmd6502rlaAbsoluteY() {
 }
 
 void CPU6502::cmd6502tas() {
-    uint8_t r = a & x;
-    sp        = r;
-    modeAbsoluteY();
-    r &= zh + 1;
-    setMem(z, r);
+    zl = getMem(pc++);
+    zh = getMem(pc++);
+    shStore(y, a & x);
+    sp           = a & x;
     numofcycles += 5;
 }
 
+// ARR is AND then ROR, with the flags of neither. In decimal mode it also
+// applies a BCD fix-up to each nibble, and the carry comes from the high one.
+// VICE, src/6510core.c, ARR.
 void CPU6502::cmd6502arr() {
-    uint8_t r         = getMem(pc++);
-    bool    oricflag  = cflag;
-    a                &= r;
-    cflag             = a & 128;
-    vflag             = ((a & 128) >> 1) ^ (a & 64);
-    uint16_t r1       = a;
-    if (oricflag) {
-        r1 |= 0x100;
+    uint8_t  t  = a & getMem(pc++);
+    uint8_t  r  = (t >> 1) | (cflag ? 0x80 : 0);
+    if (dflag) {
+        nflag = cflag;
+        zflag = (r == 0);
+        vflag = ((r ^ t) & 0x40) != 0;
+        if (((t & 0x0f) + (t & 0x01)) > 0x05) {
+            r = (r & 0xf0) | ((r + 0x06) & 0x0f);
+        }
+        if (((t & 0xf0) + (t & 0x10)) > 0x50) {
+            r     = (r & 0x0f) | ((r + 0x60) & 0xf0);
+            cflag = true;
+        } else {
+            cflag = false;
+        }
+    } else {
+        setNZ(r);
+        cflag = (r & 0x40) != 0;
+        vflag = ((r & 0x40) ^ ((r & 0x20) << 1)) != 0;
     }
-    r1 >>= 1;
-    setNZ(r1);
-    a            = r1;
+    a            = r;
     numofcycles += 2;
 }
 
 void CPU6502::cmd6502shy() {
-    modeAbsoluteX();
-    uint8_t r = y & (zh + 1);
-    setMem(z, r);
+    zl = getMem(pc++);
+    zh = getMem(pc++);
+    shStore(x, y);
     numofcycles += 5;
 }
 
@@ -2009,6 +2069,26 @@ uint8_t CPU6502::baseCycles(uint8_t opcode) {
     return cycles[opcode];
 }
 
+bool CPU6502::pageCrossDelaysRead(uint8_t opcode) {
+    switch (opcode) {
+        // ORA AND EOR ADC LDA CMP SBC: abs,X; abs,Y; (zp),Y
+        case 0x1d: case 0x19: case 0x11:
+        case 0x3d: case 0x39: case 0x31:
+        case 0x5d: case 0x59: case 0x51:
+        case 0x7d: case 0x79: case 0x71:
+        case 0xbd: case 0xb9: case 0xb1:
+        case 0xdd: case 0xd9: case 0xd1:
+        case 0xfd: case 0xf9: case 0xf1:
+        // LDX abs,Y; LDY abs,X; LAX abs,Y; LAX (zp),Y; LAS abs,Y
+        case 0xbe: case 0xbc: case 0xbf: case 0xb3: case 0xbb:
+        // NOP abs,X
+        case 0x1c: case 0x3c: case 0x5c: case 0x7c: case 0xdc: case 0xfc:
+            return true;
+        default:
+            return false;
+    }
+}
+
 static uint8_t computeTrailingWrites(uint8_t curopcode) {
     uint8_t row = curopcode >> 4;
     uint8_t col = curopcode & 0x0f;
@@ -2056,8 +2136,8 @@ void CPU6502::setPCToIntVec(uint16_t intvect, bool intfrombrk) {
     // push state to 6502 stack
     bflag = intfrombrk;
     php();
-    // clear d-flag
-    dflag = false;
+    // The decimal flag stays as it was: the NMOS 6502 does not clear it on an
+    // interrupt, only the CMOS 65C02 does. Lorenz's brkn checks it.
     // set interrupt disable flag
     iflag = true;
     // set pc

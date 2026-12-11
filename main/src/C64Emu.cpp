@@ -64,85 +64,6 @@ void IRAM_ATTR C64Emu::interruptProfilingBatteryCheckFunc()
     numofburnedcyclespersecond = 0;
 }
 
-bool C64Emu::updateTOD(CIA& cia)
-{
-    uint8_t dc08 = cia.latchRunDC08.load(std::memory_order_acquire);
-    dc08++;
-    if (dc08 > 9) {
-        dc08            = 0;
-        uint8_t dc09    = cia.latchRunDC09.load(std::memory_order_acquire);
-        uint8_t dc09one = dc09 & 15;
-        uint8_t dc09ten = dc09 >> 4;
-        dc09one++;
-        if (dc09one > 9) {
-            dc09one = 0;
-            dc09ten++;
-            if (dc09ten > 5) {
-                dc09ten         = 0;
-                uint8_t dc0a    = cia.latchRunDC0A.load(std::memory_order_acquire);
-                uint8_t dc0aone = dc0a & 15;
-                uint8_t dc0aten = dc0a >> 4;
-                dc0aone++;
-                if (dc0aone > 9) {
-                    dc0aone = 0;
-                    dc0aten++;
-                    if (dc0aten > 5) {
-                        dc0aten         = 0;
-                        uint8_t dc0b    = cia.latchRunDC0B.load(std::memory_order_acquire);
-                        uint8_t dc0bone = dc0b & 15;
-                        uint8_t dc0bten = dc0b >> 4;
-                        bool    pm      = dc0b & 128;
-                        dc0bone++;
-                        if (((dc0bten == 0) && (dc0bone > 9)) || (dc0bten && (dc0bone > 1))) {
-                            dc0bone = 0;
-                            dc0bten++;
-                            if (dc0bten > 1) {
-                                dc0bten = 0;
-                                pm      = !pm;
-                            }
-                        }
-                        cia.latchRunDC0B.store(dc0bone | (dc0bten << 4) | (pm ? 127 : 0), std::memory_order_release);
-                    }
-                }
-                cia.latchRunDC0A.store(dc0aone | (dc0aten << 4), std::memory_order_release);
-            }
-        }
-        cia.latchRunDC09.store(dc09one | (dc09ten << 4), std::memory_order_release);
-    }
-    cia.latchRunDC08.store(dc08, std::memory_order_release);
-    uint8_t alarmdc08 = cia.latchAlarmDC08.load(std::memory_order_acquire);
-    if (dc08 == alarmdc08) {
-        uint8_t dc09      = cia.latchRunDC09.load(std::memory_order_acquire);
-        uint8_t alarmdc09 = cia.latchAlarmDC09.load(std::memory_order_acquire);
-        if (dc09 == alarmdc09) {
-            uint8_t dc0a      = cia.latchRunDC0A.load(std::memory_order_acquire);
-            uint8_t alarmdc0a = cia.latchAlarmDC0A.load(std::memory_order_acquire);
-            if (dc0a == alarmdc0a) {
-                uint8_t dc0b      = cia.latchRunDC0B.load(std::memory_order_acquire);
-                uint8_t alarmdc0b = cia.latchAlarmDC0B.load(std::memory_order_acquire);
-                if (dc0b == alarmdc0b) {
-                    return true;
-                }
-            }
-        }
-    }
-    return false;
-}
-
-void IRAM_ATTR C64Emu::interruptTODFunc()
-{
-    if (cpu.cia1.isTODRunning.load(std::memory_order_acquire)) {
-        if (updateTOD(cpu.cia1)) {
-            cpu.cia1.isAlarm.store(true, std::memory_order_release);
-        }
-    }
-    if (cpu.cia2.isTODRunning.load(std::memory_order_acquire)) {
-        if (updateTOD(cpu.cia2)) {
-            cpu.cia2.isAlarm.store(true, std::memory_order_release);
-        }
-    }
-}
-
 void C64Emu::handleKeyboardFunc()
 {
     // check for keyboard inputs ca. each 8 ms
@@ -160,17 +81,8 @@ void C64Emu::cpuCode(void* parameter)
     // init LCD driver
     vic.initLCDController();
 
-    // interrupt each 100 ms to increment CIA real time clock (TOD)
-    TimerHandle_t tod_timer = xTimerCreate("TOD Timer",
-                                           pdMS_TO_TICKS(100),  // 100ms
-                                           pdTRUE,              // auto-reload
-                                           this,                // timer ID / context
-                                           [](TimerHandle_t xTimer) {
-                                               auto self = static_cast<C64Emu*>(pvTimerGetTimerID(xTimer));
-                                               self->interruptTODFuncWrapper();
-                                           });
-    xTimerStart(tod_timer, 0);
-
+    // The CIAs' time of day clocks count emulated cycles (CIA::todPowerTick),
+    // so no timer drives them from here.
     cpu.run();
     // cpu runs forever -> no vTaskDelete(NULL);
 }

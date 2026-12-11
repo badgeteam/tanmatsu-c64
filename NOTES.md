@@ -61,3 +61,41 @@ into the Tanmatsu skills.
   unless `PORT` was given on the command line (`$(origin PORT)` is `file` for
   the default). Source: `Makefile` (6a1c065). Badge: not needed. Belongs:
   tanmatsu `conventions.md` (Makefile).
+- In a C64 core, the VIC's unconnected register bits must read back as 1:
+  bits 6-7 of `$d016`, bit 0 of `$d018`, bits 4-6 of `$d019`, the high nibble
+  of `$d01a` and `$d020`-`$d02e`, and all of `$d02f`-`$d03f`. Edge of
+  Disgrace does `ASL $D016` and later `ADC` without `CLC`, so a 0 there
+  changed the carry and the phase of its plasma. That moved its slowest
+  frames onto the music's heaviest frame. The IRQ then overran, and the
+  loader hung while the music played on. It looked like a timing bug and was
+  hunted as one. Source: `main/src/CPUC64.cpp` `unusedVicBits()` (9a1bd7d,
+  PR #18). Badge: no, host build. Belongs: port-game `symptoms.md`
+  (emulators).
+- When a raster effect overruns in only some frames, split the routine's
+  time per frame into parts and find the part that jumps. Then find what
+  drives that part's data. Comparing end lines with a reference emulator per
+  phase variable was misleading, because it keyed on the wrong variable.
+  Source: 9a1bd7d (PR #18). Badge: no. Belongs: port-game `diagnostics.md`.
+- A write that DMA holds up past the end of a raster line lands in the next
+  line. Book it there at its real cycle, and start that line from the value
+  before it. Edge of Disgrace writes `$d011` in cycle 11 after seven sprites
+  have the bus, so the old YSCROLL makes a bad-line condition for cycles
+  1-10. That puts the VIC in display state without resetting RC. Applied from
+  cycle 1 instead, the VIC stayed idle, and the chessboard zoomer showed as a
+  solid rectangle. Source: `main/src/VIC.cpp` `carryLateEvents()` (a3b7737,
+  PR #18). Badge: no, host build. Belongs: port-game `symptoms.md`
+  (emulators).
+- An emulator with a fast path and a cycle-exact path can use the slow one
+  as an oracle: force every line through it, render the same frame, and diff
+  the two pictures line by line. That showed the fast path re-reading screen
+  RAM where the VIC draws from the matrix it buffered on the bad line: 116
+  lines differed in Edge of Disgrace, and 0 after the fix. Source:
+  `main/src/VIC.cpp` (950e9ed, PR #18). Badge: no. Belongs: port-game
+  `diagnostics.md`.
+- VICE with an MCP server (`~/Projects/vice-mcp`) works as a scripted
+  reference, but builds before v4.0.0 crash when polled (a use-after-free in
+  the trap dispatch, fixed in vice-mcp `9753bc58ab`). v4 serves on port 6520,
+  not 6510. Pause and run-until stop only at the end of a frame. To find the
+  raster line where some code runs, patch a RAM stub that stores `$d012`.
+  Source: `CLAUDE.md` VICE section (c330925, PR #18). Badge: not needed.
+  Belongs: port-game `diagnostics.md` (reference emulators).

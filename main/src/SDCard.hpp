@@ -50,5 +50,7 @@ class SDCard {
     static std::string       fullPath(const char* filename);
     // Reads a .prg at `full_path` into `ram`, wherever that path happens to
     // live. Returns the address one past the last byte written, or 0.
-    static uint16_t          readPrg(const char* full_path, uint8_t* ram);
+    // Returns the address after the last byte loaded, 0 on failure. The
+    // load address goes to *start if it is given.
+    static uint16_t          readPrg(const char* full_path, uint8_t* ram, uint16_t* start = nullptr);
 };
