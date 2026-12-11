@@ -615,6 +615,76 @@ static void testMidLineColourSplit()
     CHECK(m.px(3, 20 * 8) == before, "the line after the split did not take the colour written back");
 }
 
+// Multicolour bitmap with XSCROLL 3: the last column starts at 315 and the
+// window ends at 319, half way through its third pair. That pixel was left
+// as it was, showing whatever the frame held before (VICE's colorsplit).
+static void testOddXScrollLastMulticolourPixel()
+{
+    printf("VIC: an odd XSCROLL still draws the last pixel of a multicolour line\n");
+    Machine m;
+    m.vic.vicreg[0x11] = 0x3b;
+    m.vic.vicreg[0x16] = 0x1b;
+    m.vic.vicreg[0x18] = 0x18;
+    m.vic.bitmapstart  = 0x2000;
+    for (int i = 0; i < 1000; i++) {
+        ram[0x0400 + i] = 0x27;  // 01 is red, 10 yellow
+    }
+    for (int i = 0; i < 8000; i++) {
+        ram[0x2000 + i] = 0x55;  // 01 01 01 01
+    }
+    m.drawFrame();
+    CHECK(m.px(0, 319) == m.px(0, 315), "pixel 319 is %04x, the rest of the column %04x", m.px(0, 319),
+          m.px(0, 315));
+}
+
+// The bitmap address is VC times eight plus RC, thirteen bits, so VC past
+// 1023 wraps to the start of the bitmap. A line crunch every few lines takes
+// VC that far (VICE's colorfetchbug bitmap.prg); the fast path read on past
+// the bitmap's eight kilobytes instead.
+static void testBitmapWrapsAtVc1024()
+{
+    printf("VIC: the bitmap address wraps when VC passes 1023\n");
+    Machine m;
+    m.vic.vicreg[0x11] = 0x3b;
+    m.vic.vicreg[0x18] = 0x18;
+    m.vic.bitmapstart  = 0x2000;
+    for (int i = 0; i < 1000; i++) {
+        ram[0x0400 + i] = 0x10;  // set bits white, clear ones black
+    }
+    for (int i = 0; i < 8; i++) {
+        ram[0x2000 + i] = 0xff;  // only the first cell has pixels
+    }
+    m.drawFrame([](VIC& v, int raster) {
+        if (raster == 0x33) {
+            v.vcbase = 1016;  // columns 8 on are VC 1024 on: cell 0 again
+        }
+    });
+    CHECK(m.px(0, 64) != m.px(0, 0), "column 8, at VC 1024, did not show the bitmap's first cell");
+}
+
+// With 24 rows the window's first four and last four lines are normally
+// under the border, and the fast path did not draw them at all. Opened from
+// $f8 on (25 rows at $f7, 24 from $f8), the last ones showed what the frame
+// held before.
+static void testOpenBorderDrawsLast24RowLines()
+{
+    printf("VIC: the last lines of a 24 row window are drawn when the border is open\n");
+    Machine m;
+    for (int i = 0; i < 1000; i++) {
+        ram[0x0400 + i] = 0x20;
+    }
+    m.drawFrame([](VIC& v, int raster) {
+        if (raster == 0xf7) {
+            v.vicreg[0x11] = 0x1b;
+        } else if (raster == 0xf8) {
+            v.vicreg[0x11] = 0x13;
+        }
+    });
+    uint16_t bg = m.px(100, 100);
+    CHECK(m.px(0xf9 - 0x33, 100) == bg, "line $f9 was not drawn: %04x, want the background %04x",
+          m.px(0xf9 - 0x33, 100), bg);
+}
+
 // The border colour written mid-line, in the upper border. It changes on the
 // same pixel as the background would: column 12 for cycle 30. It used to be
 // one colour per line, the value at the end of the line. On the 8565 any
@@ -928,6 +998,9 @@ int main()
     testLowerBorderOpensAfterF7();
     testSideBorderKeepsLowerBorderOpen();
     testMidLineBorderSplit();
+    testOddXScrollLastMulticolourPixel();
+    testBitmapWrapsAtVc1024();
+    testOpenBorderDrawsLast24RowLines();
     testSpritesCollideUnderTheBorder();
     testSpriteXWrittenMidLine();
     testSpriteShownTwice(367, true);

@@ -68,6 +68,12 @@ void VIC::drawByteMCData(uint8_t data, uint32_t& idx, uint16_t& xp, uint16_t* tf
         spritedatacoll[xp++]  = collArr[bitpair];
         bitshift             -= 2;
     }
+    // An odd XSCROLL cuts the last pair in half: its first pixel still shows.
+    if ((8 - dx) & 1) {
+        uint8_t bitpair      = (data >> bitshift) & 0x03;
+        bitmap[idx++]        = tftColArr[bitpair];
+        spritedatacoll[xp++] = collArr[bitpair];
+    }
 }
 
 void VIC::shiftDx(uint8_t dx, uint16_t bgcol, uint32_t& idx)
@@ -143,11 +149,6 @@ void VIC::drawStdCharMode(uint8_t* screenMap, uint8_t bgColor, uint8_t line, uin
     uint16_t bgcol = tftColorFromC64ColorArr[bgColor & 15];
     uint32_t lowval     = 0;
     uint32_t highval    = 200 * ROW;
-    bool     only24rows = !(vicreg[0x11] & 8);
-    if (only24rows) {
-        lowval  = 4 * ROW;
-        highval = 196 * ROW;
-    }
     int32_t idx2 = line * ROW;
     if ((idx2 >= lowval) && (idx2 < highval)) {
         uint32_t idx = (uint32_t)idx2;
@@ -186,11 +187,6 @@ void VIC::drawMCCharMode(uint8_t* screenMap, uint8_t bgColor, uint8_t color1, ui
     uint16_t bgcol = tftColorFromC64ColorArr[bgColor & 15];
     uint32_t lowval     = 0;
     uint32_t highval    = 200 * ROW;
-    bool     only24rows = !(vicreg[0x11] & 8);
-    if (only24rows) {
-        lowval  = 4 * ROW;
-        highval = 196 * ROW;
-    }
     int32_t idx2 = line * ROW;
     if ((idx2 >= lowval) && (idx2 < highval)) {
         uint32_t idx = (uint32_t)idx2;
@@ -229,11 +225,6 @@ void VIC::drawExtBGColCharMode(uint8_t* screenMap, uint8_t* bgColArr, uint8_t li
     uint8_t bgcol0 = tftColorFromC64ColorArr[bgColArr[0]];
     uint32_t lowval     = 0;
     uint32_t highval    = 200 * ROW;
-    bool     only24rows = !(vicreg[0x11] & 8);
-    if (only24rows) {
-        lowval  = 4 * ROW;
-        highval = 196 * ROW;
-    }
     int32_t idx2 = line * ROW;
     if ((idx2 >= lowval) && (idx2 < highval)) {
         uint32_t idx = (uint32_t)idx2;
@@ -259,7 +250,8 @@ void VIC::drawMCBitmapModeInt(uint8_t* multicolorBitmap, uint8_t* colorMap1, uin
     tftColArr[1]   = tftColorFromC64ColorArr[(color1 >> 4) & 0x0f];
     tftColArr[2]   = tftColorFromC64ColorArr[color1 & 0x0f];
     tftColArr[3]   = tftColorFromC64ColorArr[color2 & 0x0f];
-    uint8_t data   = multicolorBitmap[mcidx + row];
+    // VC times eight plus RC, thirteen bits: VC past 1023 wraps to the start.
+    uint8_t data   = multicolorBitmap[(mcidx + row) & 0x1fff];
     drawByteMCData(data, idx, xp, tftColArr, collArr, dx);
 }
 
@@ -270,11 +262,6 @@ void VIC::drawMCBitmapMode(uint8_t* multicolorBitmap, uint8_t* colorMap1, uint8_
     tftColArr[0] = tftColorFromC64ColorArr[backgroundColor & 0x0f];
     uint32_t lowval     = 0;
     uint32_t highval    = 200 * ROW;
-    bool     only24rows = !(vicreg[0x11] & 8);
-    if (only24rows) {
-        lowval  = 4 * ROW;
-        highval = 196 * ROW;
-    }
     int32_t idx2 = line * ROW;
     if ((idx2 >= lowval) && (idx2 < highval)) {
         uint32_t idx = (uint32_t)idx2;
@@ -303,7 +290,8 @@ void VIC::drawStdBitmapModeInt(uint8_t* hiresBitmap, uint8_t* colorMap, uint16_t
     uint8_t  colorbg = color & 0x0f;
     uint16_t col     = tftColorFromC64ColorArr[colorfg];
     uint16_t bgcol   = tftColorFromC64ColorArr[colorbg];
-    uint8_t  data    = hiresBitmap[hiidx + row];
+    // VC times eight plus RC, thirteen bits: VC past 1023 wraps to the start.
+    uint8_t  data    = hiresBitmap[(hiidx + row) & 0x1fff];
     drawByteStdData(data, idx, xp, col, bgcol, dx);
 }
 
@@ -313,11 +301,6 @@ void VIC::drawStdBitmapMode(uint8_t* hiresBitmap, uint8_t* colorMap, uint8_t lin
     // TODO: background color is specific for each "tile"
     uint32_t lowval     = 0;
     uint32_t highval    = 200 * ROW;
-    bool     only24rows = !(vicreg[0x11] & 8);
-    if (only24rows) {
-        lowval  = 4 * ROW;
-        highval = 196 * ROW;
-    }
     int32_t idx2 = line * ROW;
     if ((idx2 >= lowval) && (idx2 < highval)) {
         uint32_t idx = (uint32_t)idx2;
@@ -369,11 +352,6 @@ void VIC::drawIdleMode(uint8_t bgColor, uint8_t line, uint8_t dx, bool ecm, bool
     uint16_t bgcol = tftColorFromC64ColorArr[bgColor & 15];
     uint32_t lowval     = 0;
     uint32_t highval    = 200 * ROW;
-    bool     only24rows = !(vicreg[0x11] & 8);
-    if (only24rows) {
-        lowval  = 4 * ROW;
-        highval = 196 * ROW;
-    }
     int32_t idx2 = line * ROW;
     if ((idx2 < lowval) || (idx2 >= highval)) {
         return;
@@ -1294,6 +1272,11 @@ void IRAM_ATTR VIC::drawRasterline()
     // or lower border is open, so a colour split there shows.
     bool      onScreen  = (line >= FIRST_LINE) && (line < FIRST_LINE + FRAME_H);
     bool      cyclePath = lateEvent && !skip;
+    // Outside the window with the border open, the fast path knows only the
+    // idle picture: a line the VIC shows graphics on goes the cycle way.
+    if (!inFrame && onScreen && !skip && !verticalBorder && (displaystate || badLineCondition())) {
+        cyclePath = true;
+    }
     uint16_t* winRow    = onScreen ? frame + (line - FIRST_LINE) * ROW + WIN_X : nullptr;
     borderVaries        = borderEvent && onScreen && !skip;
     if (borderVaries) {
