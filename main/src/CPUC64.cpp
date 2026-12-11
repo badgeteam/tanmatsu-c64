@@ -432,6 +432,12 @@ void CPUC64::rmwDummyWrite(uint16_t addr, uint8_t val) {
         ackVicIrq(val);
         return;
     }
+    if ((vicidx >= 0x20) && (vicidx <= 0x24)) {
+        // The colour stays, but on the 8565 the write shows the grey dot:
+        // INC $D020 makes two, a group apart (VICE's screenpos).
+        vic->recordWrite(vicWriteCycle() - 1, vicidx, val, 0);
+        return;
+    }
     if ((vicidx != 0x11) && (vicidx != 0x12)) {
         return;
     }
