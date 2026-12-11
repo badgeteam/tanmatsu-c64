@@ -73,6 +73,16 @@ static void printScreen()
 // so it only sees the write while the I/O area is mapped in.
 static bool debugCart = false;
 
+// --dumpmem: all 64K of RAM, written at the end of the run, however it ends.
+static const char* memDump = nullptr;
+static void dumpMemory()
+{
+    if (memDump != nullptr) {
+        FILE* mf = fopen(memDump, "wb");
+        if (mf) { fwrite(ram, 1, sizeof(ram), mf); fclose(mf); fprintf(stderr, "wrote %s\n", memDump); }
+    }
+}
+
 class HostCPU : public CPUC64 {
    public:
     void setMem(uint16_t addr, uint8_t val) override
@@ -80,6 +90,7 @@ class HostCPU : public CPUC64 {
         if (debugCart && (addr == 0xd7ff) && ioVisible()) {
             // The test programs say what went wrong on the screen.
             printScreen();
+            dumpMemory();
             printf("DBGCART: exit(%d)\n", val);
             fflush(nullptr);
             _exit(val);
@@ -200,7 +211,6 @@ int main(int argc, char** argv)
     bool        trueDrive = false;
     uint16_t    sysAddr   = 0;
     bool        autostart = false;
-    const char* memDump   = nullptr;
     std::string romDir    = "/usr/share/vice/C64";
 
     for (int i = 1; i < argc; i++) {
@@ -410,10 +420,7 @@ int main(int argc, char** argv)
     // banner is sitting in screen RAM at $0400 as screen codes.
     printScreen();
 
-    if (memDump != nullptr) {
-        FILE* mf = fopen(memDump, "wb");
-        if (mf) { fwrite(ram, 1, sizeof(ram), mf); fclose(mf); fprintf(stderr, "wrote %s\n", memDump); }
-    }
+    dumpMemory();
 
     writePPM(shot, display);
     fprintf(stderr, "%ld frames asked for, display drew %ld\n", frames, display->frames);
