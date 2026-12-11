@@ -436,7 +436,7 @@ int IRAM_ATTR SID::cycle(unsigned char num,
             resonance = (sReg[0x17] > 0x5F) ? 8.0f / (sReg[0x17] >> 4) : 1.41f;
         }
         ftmp = filtin + prevbandpass[num] * resonance + prevlowpass[num];
-        if (sReg[0x18] & (HIGHPASS_BITMASK | BANDPASS_BITMASK)) {
+        if (sReg[0x18] & HIGHPASS_BITMASK) {
             filtout -= ftmp;
         }
         ftmp              = prevbandpass[num] - ftmp * cutoff;
@@ -444,7 +444,10 @@ int IRAM_ATTR SID::cycle(unsigned char num,
         if (sReg[0x18] & BANDPASS_BITMASK) {
             filtout -= ftmp;
         }
-        ftmp             = (1 - cutoff) * (ftmp - prevlowpass[num]);
+        // The second integrator, as in cSID: the low-pass adds up the band-pass.
+        // It was (1 - cutoff) * (bandpass - lowpass), which passed less the
+        // higher the cutoff, so a filtered bass all but vanished (Giana).
+        ftmp             = prevlowpass[num] + ftmp * cutoff;
         prevlowpass[num] = ftmp;
         if (sReg[0x18] & LOWPASS_BITMASK) {
             filtout += ftmp;

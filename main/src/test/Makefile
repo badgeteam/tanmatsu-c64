@@ -11,7 +11,7 @@
 # what a USB mouse looks like to the C64 as a 1351 or a KoalaPad. c64_test
 # checks what lies between the CPU and the VIC: what a register read returns,
 # and when a write raises the raster interrupt. sid_test checks what a program
-# reads back from the SID.
+# reads back from the SID, and the filter.
 # Run just one with `make klaus`, `make cycles`, `make vic`, `make mouse`,
 # `make c64` or `make sid`.
 
@@ -28,7 +28,7 @@ VIC_FLAGS   = -std=gnu++26 -O2 -g -DHOST_BUILD -I.. -I../../../host/shim
 
 MOUSE_SRCS  = mouse_test.cpp ../C64Mouse.cpp
 
-SID_SRCS    = sid_test.cpp ../sid/SidReadback.cpp
+SID_SRCS    = sid_test.cpp ../sid/SidReadback.cpp ../sid/sid.cpp
 
 # CPUC64 takes the whole machine with it, the drive included: the host build's
 # sources, without its main.
@@ -74,7 +74,7 @@ c64_test: $(C64_SRCS) ../CPUC64.hpp ../VIC.hpp ../CPU6502.hpp
 sid: sid_test
 	./sid_test
 
-sid_test: $(SID_SRCS) ../sid/SidReadback.hpp
+sid_test: $(SID_SRCS) ../sid/SidReadback.hpp ../sid/sid.hpp
 	$(CXX) $(VIC_FLAGS) -Wall -Wextra -o $@ $(SID_SRCS)
 
 clean:

@@ -4,15 +4,20 @@
 // here checks that skipping against clocking every cycle, reSIDfp's way, over
 // random writes at random times, and every piece of state has to agree. That
 // says nothing about whether both are right, so the rest checks values the
-// chip is known to give.
+// chip is known to give. The filter tests check the sound itself: a low-pass
+// keeps a tone below its cutoff and drops one above, a high-pass the other
+// way round.
 //
 //     make -C main/src/test sid
 
 #include <stdio.h>
 
+#include <math.h>
+
 #include <random>
 
 #include "sid/SidReadback.hpp"
+#include "sid/sid.hpp"
 
 static int failures = 0;
 
@@ -180,8 +185,72 @@ static void testBusValue()
     check("6581 bus value fades sooner", sid.read(0x1e, 0xff, 0xff), 0x00);
 }
 
+// Voice 3 as a triangle at `hz`, full sustain, through the filter or not.
+// Returns the RMS of the output once the envelope has settled.
+static double filteredRms(int model, double hz, bool filtered, uint8_t mode, uint16_t fc)
+{
+    static uint8_t regs[0x20];
+    for (auto& r : regs) {
+        r = 0;
+    }
+    SID* sid = new SID();  // fresh, so no filter state carries over
+    sid->init(regs, nullptr, model);
+    uint16_t freq = (uint16_t)(hz / 0.0587 + 0.5);  // PAL: 985248 / 2^24 Hz per step
+    regs[0x0e]    = freq & 0xff;
+    regs[0x0f]    = freq >> 8;
+    regs[0x13]    = 0x00;
+    regs[0x14]    = 0xf0;
+    regs[0x15]    = fc & 7;
+    regs[0x16]    = fc >> 3;
+    regs[0x17]    = filtered ? 0x04 : 0x00;
+    regs[0x18]    = mode | 0x0f;
+    regs[0x12]    = 0x11;
+    double sum = 0;
+    int    n   = 0;
+    for (int i = 0; i < 22050 / 2; i++) {
+        int v = sid->cycle(0, 0);
+        if (i >= 22050 / 5) {
+            sum += (double)v * v;
+            n++;
+        }
+    }
+    delete sid;
+    return sqrt(sum / n);
+}
+
+static void checkRatio(const char* what, double ratio, double lo, double hi)
+{
+    if ((ratio < lo) || (ratio > hi)) {
+        printf("FAIL %s: filtered/unfiltered is %.3f, want %.2f to %.2f\n", what, ratio, lo, hi);
+        failures++;
+    }
+}
+
+// The bass of Giana Sisters is a voice through the low-pass with its cutoff
+// swept from 0 to 1920. The low-pass passed less the higher the cutoff, so it
+// all but vanished.
+static void testFilter(int model)
+{
+    printf("SID %d: the filter passes and cuts the right tones\n", model);
+    double bass = filteredRms(model, 110, false, 0x10, 0);
+    double high = filteredRms(model, 3500, false, 0x10, 0);
+    char   what[96];
+    for (uint16_t fc : {960, 1440, 1920}) {
+        snprintf(what, sizeof(what), "%d low-pass at FC %d, 110 Hz", model, fc);
+        checkRatio(what, filteredRms(model, 110, true, 0x10, fc) / bass, 0.8, 1.25);
+        snprintf(what, sizeof(what), "%d high-pass at FC %d, 110 Hz", model, fc);
+        checkRatio(what, filteredRms(model, 110, true, 0x40, fc) / bass, 0, 0.2);
+    }
+    // Low enough that the 8580 is at a few hundred Hz and the 6581 at its
+    // floor of about 200 Hz.
+    snprintf(what, sizeof(what), "%d low-pass at FC 64, 3.5 kHz", model);
+    checkRatio(what, filteredRms(model, 3500, true, 0x10, 64) / high, 0, 0.2);
+}
+
 int main()
 {
+    testFilter(SIDMODEL_8580);
+    testFilter(SIDMODEL_6581);
     testAttackRates();
     testSawtooth(false);
     testSawtooth(true);
