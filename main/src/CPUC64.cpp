@@ -16,7 +16,6 @@
 */
 #include "CPUC64.hpp"
 #include <esp_log.h>
-#include <esp_random.h>
 #include <cstdint>
 #include <cstring>
 #if defined(HOST_BUILD)
@@ -116,21 +115,22 @@ uint8_t CPUC64::getMem(uint16_t addr) {
                 return vic->vicreg[vicidx] | unusedVicBits(vicidx);
             }
         }
-        // ** SID resp RNG **
+        // ** SID **
+        // Its 32 registers repeat through $d400-$d7ff. OSC3 and ENV3 are
+        // voice 3 as it is on this cycle, and the registers that cannot be
+        // read give the last value written to the chip.
         else if (addr <= 0xd7ff) {
-            uint8_t sididx = (addr - 0xd400) % 0x100;
-            if (sididx == 0x1b) {
-                uint32_t rand = esp_random();
-                return (uint8_t)(rand & 0xff);
-            } else if (sididx == 0x1c) {
-                return 0;
-            } else if ((sididx == 0x19 || sididx == 0x1a) && mouse.getMode() != C64Mouse::OFF) {
+            uint8_t sididx = addr & 0x1f;
+            uint8_t potX   = 0xff;
+            uint8_t potY   = 0xff;
+            if ((sididx == 0x19 || sididx == 0x1a) && mouse.getMode() != C64Mouse::OFF) {
                 // POTX / POTY. CIA 1 port A bits 6 and 7 pick the control port
                 uint8_t lines = cia1.ciaReg[0x00] | ~cia1.ciaReg[0x02];
-                return (sididx == 0x19) ? mouse.potX(lines) : mouse.potY(lines);
-            } else {
-                return sidreg[sididx];
+                potX          = mouse.potX(lines);
+                potY          = mouse.potY(lines);
             }
+            sidReadback.runTo(ioCycle(addr, false));
+            return sidReadback.read(sididx, potX, potY);
         }
         // ** Colorram **
         else if (addr <= 0xdbff) {
@@ -563,9 +563,11 @@ void CPUC64::setMem(uint16_t addr, uint8_t val) {
         }
         // ** SID **
         else if (addr <= 0xd7ff) {
-            uint8_t sididx = (addr - 0xd400) % 0x100;
+            uint8_t sididx = addr & 0x1f;
 
             sidreg[sididx] = val;
+            sidReadback.runTo(ioCycle(addr, true));
+            sidReadback.write(sididx, val);
         }
         // ** Colorram **
         else if (addr <= 0xdbff) {
@@ -1307,6 +1309,10 @@ void IRAM_ATTR CPUC64::run() {
         // well; they are brought up to date when they are looked at.
         cia1.runTo(lineStart + 63);
         cia2.runTo(lineStart + 63);
+        if (vic->rasterline == 311) {
+            // Its clock is 32 bits too; a frame keeps it from falling behind.
+            sidReadback.runTo(lineStart + 63);
+        }
 
         // The drive's timers run on, whatever the C64 was doing.
         emulateDriveCycles(63);

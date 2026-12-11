@@ -94,7 +94,11 @@ class C64Emu {
     MenuController menuController;
     ExternalCmds   externalCmds;
     bool           perf           = false;
-    void           setSidModel(int model) { sid.setModel(model); }
+    void           setSidModel(int model)
+    {
+        sid.setModel(model);
+        cpu.sidReadback.setModel(model == SIDMODEL_6581);
+    }
     void           setSidDigiBoost(bool enabled) { sid.setDigiBoost(enabled); }
     uint32_t       batteryVoltage = 0;
 

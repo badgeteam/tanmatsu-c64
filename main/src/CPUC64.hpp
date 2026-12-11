@@ -30,6 +30,7 @@
 #include <mutex>
 #include "freertos/idf_additions.h"
 #include "menuoverlay/MenuDataStore.hpp"
+#include "sid/SidReadback.hpp"
 
 class C64Emu;
 
@@ -159,6 +160,8 @@ public:
   VIC *vic;
   CIA cia1;
   CIA cia2;
+  // What the CPU reads back from the SID. The sound is the SID class's.
+  SidReadback sidReadback;
 
   CPUC64() : cia1(true), cia2(false) {}
 

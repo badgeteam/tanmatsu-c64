@@ -31,6 +31,7 @@ idf_component_register(
 		"src/menuoverlay/MenuDataStore.cpp"
 		"src/menuoverlay/PetsciiText.cpp"
 		"src/sid/sid.cpp"
+		"src/sid/SidReadback.cpp"
 		"src/sid/i2s.cpp"
 		"sdcard.c"
 		"global_event_handler.c"

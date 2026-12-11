@@ -11,7 +11,7 @@ LDFLAGS  ?= -pthread
 
 OBJS := c64host.o CPUC64.o C64Mouse.o VIC.o CIA.o CPU6502.o Joystick.o \
         Drive1541.o DiskController.o Gcr.o Via6522.o D64Disk.o CbmDos.o IecBus.o \
-        MenuDataStore.o sid.o
+        MenuDataStore.o sid.o SidReadback.o
 
 vpath %.cpp $(SRC) $(SRC)/drive $(SRC)/menuoverlay $(SRC)/sid
 
