@@ -916,6 +916,44 @@ static void testOpenRightBorderPerCycle()
     CHECK((now != was) && (m.px(row, 350) == now), "the background written in cycle 60 did not show");
 }
 
+// MCM switched on mid-line reaches the colour lookup at pixel 4 of a cycle's
+// eight and the pixel decoding at pixel 7 (VICE, draw_graphics8()). Between
+// the two, a set pixel of a multicolour character is looked up as a
+// multicolour pair 10: $d023, VICE's "$d023 glitch". Written for cycle 30, it
+// shows in window pixels 96 to 103: four hires, four $d023, then multicolour.
+static void testMulticolourSwitchedOnMidCycle()
+{
+    printf("VIC: MCM switched on mid-line shows four pixels of $d023 before multicolour\n");
+    Machine m;
+    for (int i = 0; i < 1000; i++) {
+        ram[0x0400 + i]   = 0x01;
+        m.vic.colormap[i] = 0x0e;  // multicolour, ink 6 in multicolour
+    }
+    for (int i = 0; i < 8; i++) {
+        ram[0x2008 + i] = 0xff;  // character 1 at $2000: every pixel set
+    }
+    m.vic.vicreg[0x18] = 0x18;
+    m.vic.vicreg[0x20] = 0x02;
+    m.vic.vicreg[0x23] = 0x02;  // as the border, to recognise it by
+    m.drawFrame([](VIC& v, int raster) {
+        if (raster == 0x88) {
+            v.vicreg[0x16] = 0x18;
+            v.recordWrite(30, 0x16, 0x18, 0);
+        } else {
+            v.vicreg[0x16] = 0x08;
+        }
+    });
+    int      row   = 0x88 - FIRST_LINE;
+    uint16_t hires = m.px(row - 1, 100);
+    uint16_t d023  = m.px(row, -8);
+    CHECK(m.px(row, 99) == hires, "pixel 99, before pixel 4 of the cycle, is not hires");
+    CHECK(m.px(row, 100) == d023, "pixel 100 is not $d023");
+    CHECK(m.px(row, 103) == d023, "pixel 103 is not $d023");
+    uint16_t multi = m.px(row, 104);
+    CHECK((multi != hires) && (multi != d023), "pixel 104 is not multicolour");
+    CHECK(m.px(row, 200) == multi, "the line after the switch is not multicolour");
+}
+
 // Two sprites on top of each other, sprite 0 and 1 at the same place.
 static void overlappingSprites(Machine& m, uint8_t y)
 {
@@ -1137,6 +1175,7 @@ int main()
     testSpriteShownTwice(367, true);
     testSpriteShownTwice(366, false);
     testThirtyEightColumnEdges();
+    testMulticolourSwitchedOnMidCycle();
     testOpenRightBorderPerCycle();
     testSpriteColourWrittenMidSprite(true);
     testSpriteColourWrittenMidSprite(false);

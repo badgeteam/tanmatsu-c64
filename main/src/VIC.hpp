@@ -144,12 +144,13 @@ class VIC {
     void        edges38(uint16_t* row);
     void        drawZeroRow(uint16_t* row);
     void        fillOpenSide(uint16_t* full, uint16_t from, uint16_t n);
+    void        pixelSequencer(uint8_t* src, uint16_t end, const uint8_t* gfx, const uint8_t* chr, const uint8_t* col,
+                               const uint8_t* xs, const uint8_t* modeAt);
     uint8_t     overflow = 0;  // pixels of the last column past the window
     void        borderFromEvents();
     void        paintBorder(uint16_t* full, uint16_t from, uint16_t n, uint16_t border);
     inline uint8_t vicRead(uint16_t bank, uint16_t addr) __attribute__((always_inline));
     static const uint8_t SRC_COLOUR = 0x10;
-    void        drawColumn(uint8_t* out, bool* coll, uint8_t mode, uint8_t gfx, uint8_t ch, uint8_t col);
     void        fetchMatrixLine();
     bool        lpLow  = false;  // the light pen line is held low
     bool        lpDone = false;  // it has latched this frame

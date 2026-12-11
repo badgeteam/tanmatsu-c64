@@ -18,7 +18,6 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
-#include <cstdlib>
 #include "DisplayDriver.hpp"
 #include "esp_attr.h"
 #include "esp_heap_caps.h"
@@ -1620,74 +1619,100 @@ void VIC::fetchMatrixLine()
     }
 }
 
-// Eight pixels of one column, in any of the eight display modes, the way
-// Frodo's draw_graphics() reads them (src/VIC_SC.cpp). The invalid modes draw
-// black but keep their foreground for sprite collisions.
-// One column as colour sources, for drawLineByCycles(): 0 to 3 for the
-// background register $d021 to $d024, resolved later against the register
-// as it was at that pixel, or SRC_COLOUR with a colour of its own.
-void VIC::drawColumn(uint8_t* out, bool* coll, uint8_t mode, uint8_t gfx, uint8_t ch, uint8_t col)
+// The graphics sequencer a pixel at a time, as VICE's draw_graphics() runs it
+// (vicii-draw-cycle.c): the column fetched for window pixels 8g on is latched
+// in cycle 17 + g at the pixel XSCROLL says, and shifted out from there. The
+// mode bits reach it through pipelines of their own. MCM reaches the colour
+// lookup at pixel 4 of a cycle and the pixel decoding at pixel 7, which
+// also restarts the multicolour flip-flop when MCM goes on. ECM and BMM
+// change at the start of a cycle on the 8565. On the 6569 a bit going on
+// does so at pixel 4 and one going off at pixel 6. Writes into src the
+// colour source of each pixel up to `end`, and the foreground for sprite
+// collisions.
+void VIC::pixelSequencer(uint8_t* src, uint16_t end, const uint8_t* gfx, const uint8_t* chr, const uint8_t* col,
+                         const uint8_t* xs, const uint8_t* modeAt)
 {
-    bool    multi;
-    uint8_t pal[4];
-    switch (mode) {
-        case 0:  // standard text
-            pal[0] = 0;
-            pal[1] = SRC_COLOUR | (col & 15);
-            multi  = false;
-            break;
-        case 1:  // multicolour text
-            multi  = col & 8;
-            pal[0] = 0;
-            if (multi) {
-                pal[1] = 1;
-                pal[2] = 2;
-                pal[3] = SRC_COLOUR | (col & 7);
-            } else {
-                pal[1] = SRC_COLOUR | (col & 7);
-            }
-            break;
-        case 2:  // standard bitmap
-            pal[0] = SRC_COLOUR | (ch & 15);
-            pal[1] = SRC_COLOUR | (ch >> 4);
-            multi  = false;
-            break;
-        case 3:  // multicolour bitmap
-            pal[0] = 0;
-            pal[1] = SRC_COLOUR | (ch >> 4);
-            pal[2] = SRC_COLOUR | (ch & 15);
-            pal[3] = SRC_COLOUR | (col & 15);
-            multi  = true;
-            break;
-        case 4:  // extended background colour text
-            pal[0] = ch >> 6;
-            pal[1] = SRC_COLOUR | (col & 15);
-            multi  = false;
-            break;
-        case 5:  // invalid: ECM with multicolour text
-            multi  = col & 8;
-            pal[0] = pal[1] = pal[2] = pal[3] = SRC_COLOUR;
-            break;
-        case 6:  // invalid: ECM with bitmap
-            multi  = false;
-            pal[0] = pal[1] = SRC_COLOUR;
-            break;
-        default:  // invalid: ECM with multicolour bitmap
-            multi  = true;
-            pal[0] = pal[1] = pal[2] = pal[3] = SRC_COLOUR;
-            break;
-    }
-    if (multi) {
-        for (uint8_t i = 0; i < 4; i++) {
-            uint8_t pair = (gfx >> (6 - 2 * i)) & 3;
-            out[2 * i] = out[2 * i + 1] = pal[pair];
-            coll[2 * i] = coll[2 * i + 1] = collArr[pair];
+    // Per mode (ECM, BMM, MCM) and pixel value: a background register 0 to
+    // 3, or one of the following.
+    enum : uint8_t { VBUF_L = 0x10, VBUF_H, CBUF, CBUF_MC, D02X_EXT, NONE };
+    static const uint8_t colours[32] = {
+        0,        0,        CBUF,     CBUF,     // text
+        0,        1,        2,        CBUF_MC,  // multicolour text
+        VBUF_L,   VBUF_L,   VBUF_H,   VBUF_H,   // bitmap
+        0,        VBUF_H,   VBUF_L,   CBUF,     // multicolour bitmap
+        D02X_EXT, D02X_EXT, CBUF,     CBUF,     // extended background colour
+        NONE,     NONE,     NONE,     NONE,     NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE,
+    };
+    auto mcmAt = [&](int cyc) -> uint8_t { return modeAt[std::min(std::max(cyc, 15), 58) - 15] & 1; };
+    auto m11At = [&](int cyc) -> uint8_t { return modeAt[std::min(std::max(cyc, 15), 58) - 15] & 6; };
+    uint8_t gbuf = 0, vbuf = 0, cbuf = 0, pix = 0;
+    bool    mcFlop = true;
+    // Matched to VICE's testprogs (modesplit, vicii_reg_timing, videomode):
+    // the cycle 17 + g of our register record is the cycle whose ECM and BMM
+    // window pixels 8g on show, and the MCM it takes at pixel 4 is that of
+    // the cycle after.
+    uint8_t vm16   = mcmAt(17);
+    uint8_t vm16b  = vm16;
+    uint8_t vm11   = m11At(16);
+    for (uint8_t g = 0; g <= 40; g++) {
+        uint8_t d     = 17 + g;
+        uint8_t next  = m11At(d);
+        uint8_t latch = (g < 40) ? xs[g] : xs[39];
+        if (newVic) {
+            vm11 = next;
         }
-    } else {
-        for (uint8_t i = 0; i < 8; i++) {
-            bool on = gfx & (0x80 >> i);
-            out[i]  = on ? pal[1] : pal[0];
-            coll[i] = on;
+        for (uint8_t j = 0; j < 8; j++) {
+            uint16_t x = g * 8 + j;
+            if (x >= end) {
+                return;
+            }
+            if (j == latch) {
+                gbuf   = (g < 40) ? gfx[g] : 0;
+                if (g < 40) {
+                    vbuf = chr[g];
+                    cbuf = col[g];
+                }
+                mcFlop = true;
+            }
+            if (j == 4) {
+                vm16 = mcmAt(d + 1);
+                if (!newVic) {
+                    vm11 |= next;
+                }
+            } else if ((j == 6) && !newVic) {
+                vm11 &= next;
+            } else if (j == 7) {
+                if (vm16 && !vm16b) {
+                    mcFlop = false;
+                }
+                vm16b = vm16;
+            }
+            bool multiOrBitmap = (vm11 & 2) || (cbuf & 8);
+            if (vm16b) {
+                if (multiOrBitmap) {
+                    if (mcFlop) {
+                        pix = gbuf >> 6;
+                    }
+                } else {
+                    pix = (gbuf & 0x80) ? 3 : 0;
+                }
+            } else {
+                pix = (gbuf & 0x80) ? (multiOrBitmap ? 2 : 3) : 0;
+            }
+            gbuf <<= 1;
+            mcFlop = !mcFlop;
+            uint8_t cc = colours[((vm11 | vm16) << 2) | pix];
+            switch (cc) {
+                case VBUF_L:   cc = SRC_COLOUR | (vbuf & 15); break;
+                case VBUF_H:   cc = SRC_COLOUR | (vbuf >> 4); break;
+                case CBUF:     cc = SRC_COLOUR | (cbuf & 15); break;
+                case CBUF_MC:  cc = SRC_COLOUR | (cbuf & 7); break;
+                case D02X_EXT: cc = vbuf >> 6; break;
+                case NONE:     cc = SRC_COLOUR; break;
+                default:       break;
+            }
+            src[x]            = cc;
+            spritedatacoll[x] = pix & 2;
         }
     }
 }
@@ -1711,9 +1736,9 @@ void VIC::drawLineByCycles(bool visible, uint16_t* row)
     uint8_t baSince = 0;
     uint8_t ml      = 0;
 
-    // mode[40] is cycle 57's, for the pixels the last column pushes past
-    // the window.
-    uint8_t gfx[40], chr[40], col[40], mode[41], xs[40];
+    uint8_t gfx[40], chr[40], col[40], xs[40];
+    // ECM, BMM and MCM as bits 2 to 0, in cycles 15 to 58.
+    uint8_t modeAt[44];
     // The background registers in cycles 17 to 57. Pixels 8g to 8g+7 of the
     // window take them from bgAt[g + 1], all but the first: see below. The
     // last, cycle 58, is for what XSCROLL pushes past the window's right edge.
@@ -1827,12 +1852,11 @@ void VIC::drawLineByCycles(bool visible, uint16_t* row)
         }
         // The column fetched in cycle n is drawn in cycle n+1, with the mode,
         // colours and fine scroll of that cycle.
-        if ((cyc >= 17) && (cyc <= 57)) {
-            uint8_t k = cyc - 17;
-            mode[k]   = ((d011 & 0x60) | (d016 & 0x10)) >> 4;
-            if (k < 40) {
-                xs[k] = d016 & 7;
-            }
+        if ((cyc >= 15) && (cyc <= 58)) {
+            modeAt[cyc - 15] = ((d011 & 0x60) | (d016 & 0x10)) >> 4;
+        }
+        if ((cyc >= 17) && (cyc <= 56)) {
+            xs[cyc - 17] = d016 & 7;
         }
         if ((cyc >= 17) && (cyc <= 58)) {
             memcpy(bgAt[cyc - 17], bg, sizeof(bg));
@@ -1861,27 +1885,7 @@ void VIC::drawLineByCycles(bool visible, uint16_t* row)
     overflow     = xs[39];
     uint8_t src[328];
     memset(src, 0, sizeof(src));  // $d021 left of a scrolled first column
-    uint8_t s[8];
-    bool    cl[8];
-    for (uint8_t k = 0; k < 40; k++) {
-        drawColumn(s, cl, mode[k], gfx[k], chr[k], col[k]);
-        uint16_t x = k * 8 + xs[k];
-        // The pixels XSCROLL pushes into the next cycle's eight show in
-        // that cycle's mode.
-        if ((xs[k] != 0) && (mode[k + 1] != mode[k])) {
-            uint8_t s2[8];
-            bool    cl2[8];
-            drawColumn(s2, cl2, mode[k + 1], gfx[k], chr[k], col[k]);
-            for (uint8_t i = 8 - xs[k]; i < 8; i++) {
-                s[i]  = s2[i];
-                cl[i] = cl2[i];
-            }
-        }
-        for (uint8_t i = 0; (i < 8) && (x + i < end); i++) {
-            src[x + i]            = s[i];
-            spritedatacoll[x + i] = cl[i];
-        }
-    }
+    pixelSequencer(src, end, gfx, chr, col, xs, modeAt);
     // A colour register written in a cycle changes the picture from the
     // second pixel of that cycle's eight on; the first was settled a cycle
     // earlier. On the 6569 it keeps the old colour, on the 8565 it shows
