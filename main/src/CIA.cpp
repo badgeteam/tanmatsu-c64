@@ -129,6 +129,107 @@ void CIA::emulateTimer(Timer& t, uint8_t& cr, bool input) {
     }
 }
 
+// The bits of sdrDelay. Each group of four is a countdown to an event, which
+// happens when it reaches ...0, or the CNT output of the last four cycles.
+enum : uint32_t {
+    SDR_TOGGLE_CNT2 = 0x0001,  // toggle CNT
+    SDR_TOGGLE_CNT1 = 0x0002,
+    SDR_TOGGLE_CNT0 = 0x0004,
+    SDR_TOGGLE_CNT_1 = 0x0008,
+    SDR_NOGGLE_CNT1 = 0x0020,  // a timer A underflow too close to toggle CNT
+    SDR_NOGGLE_CNT0 = 0x0040,
+    SDR_NOGGLE_CNT2 = 0x0010,
+    SDR_SET_IRQ3    = 0x0100,  // set the SDR flag in ICR
+    SDR_SET_IRQ2    = 0x0200,
+    SDR_SET_IRQ0    = 0x0800,
+    SDR_CNT0        = 0x1000,
+    SDR_CNT1        = 0x2000,
+    SDR_CNT2        = 0x4000,
+    SDR_CNT3        = 0x8000,
+    SDR_SET3        = 0x00010000,  // load the shifter from SDR
+    SDR_SET1        = 0x00040000,
+    SDR_SET0        = 0x00080000,
+    SDR_LEFTMOST    = 0x00100000,
+    SDR_CLEAR       = SDR_NOGGLE_CNT2 | SDR_SET_IRQ3 | SDR_CNT0 | SDR_SET3 | SDR_LEFTMOST,
+    SDR_ALL_CNT     = SDR_CNT0 | SDR_CNT1 | SDR_CNT2 | SDR_CNT3,
+};
+
+// One cycle of the serial port, as VICE's ciacore_intsdr(), after timer A.
+void CIA::sdrTick() {
+    uint32_t feed = 0;
+    if (sdrDelay & SDR_SET0) {
+        if (srBits == 0) {
+            srBits  = 16;
+            shifter = sdr << 1;
+        } else if (srBits == 1) {
+            shifter |= sdr;
+            srBits = 17;
+        } else {
+            sdrValid = true;
+        }
+    }
+    if (sdrDelay & SDR_TOGGLE_CNT0) {
+        if (srBits && (--srBits & 1)) {
+            cntOut = false;
+            if (srBits == 1) {
+                feed |= SDR_SET_IRQ2;
+                if (sdrValid) {
+                    shifter |= sdr;
+                    sdrValid = false;
+                    srBits   = 17;
+                }
+            }
+        } else {
+            shifter <<= 1;
+            cntOut = true;
+        }
+    }
+    if (sdrDelay & SDR_SET_IRQ0) {
+        icr |= 0x08;
+    }
+    sdrDelay = ((sdrDelay | feed) << 1) & ~SDR_CLEAR;
+    if (cntOut) {
+        sdrDelay |= SDR_CNT0;
+    }
+}
+
+// Nothing is under way, and the CNT history has settled. Every bit outside
+// the CNT history is an event under way, or cleared by the shift.
+bool CIA::sdrQuiet() const {
+    return (sdrDelay == 0) || (sdrDelay == SDR_ALL_CNT);
+}
+
+// The serial port switching direction, as VICE's strange_extra_sdr_flags()
+// and what follows it in the write of CRA. See VICE bug 1219.
+void CIA::sdrModeChange(uint8_t cra) {
+    if (((srBits > 1) && (srBits < 15)) || ((srBits == 15) && !(sdrDelay & SDR_CNT2))) {
+        sdrDelay |= SDR_SET_IRQ2;
+    }
+    if (!(cra & 0x40)) {
+        // From output to input.
+        const uint32_t wanted = SDR_CNT1 | SDR_CNT2;
+        bool force = (sdrDelay & wanted) != wanted;
+        if (!force && (srBits != 2) && !(sdrDelay & (SDR_TOGGLE_CNT1 | 0x0001)) &&
+            (sdrDelay & SDR_TOGGLE_CNT0)) {
+            force = true;
+        }
+        sdrForceFinish = force;
+    } else {
+        // From input to output.
+        if (!cntOut && (srBits != 0)) {
+            shifter <<= 1;
+        }
+        if (sdrForceFinish) {
+            sdrDelay |= SDR_SET_IRQ2;
+            sdrForceFinish = false;
+        }
+    }
+    srBits   = 0;
+    sdrValid = false;
+    sdrDelay &= ~0xffu;  // every TOGGLE and NOGGLE
+    cntOut = true;
+}
+
 void CIA::raise() {
     if (!irqLine) {
         irqLine = true;
@@ -146,13 +247,14 @@ void CIA::tick() {
         emulateTimer(ta, ciaReg[0x0e], (ciaReg[0x0e] & 0x20) == 0);
         if (ta.output) {
             icr |= 0x01;
-            if (ciaReg[0x0e] & 0x40) {
-                if (sdrShiftCounter > 0) {
-                    --sdrShiftCounter;
-                    if (sdrShiftCounter == 0) {
-                        icr |= 0x08;
-                    }
-                }
+            // In output mode each underflow toggles CNT, half a bit, a little
+            // later. This is a stage earlier than VICE, which feeds
+            // TOGGLE_CNT1: its timer A alarm seems to run a cycle after this
+            // tick sees the underflow, and the cia-sdr-icr samplings come out
+            // right only so.
+            if ((ciaReg[0x0e] & 0x40) && (srBits || sdrValid)) {
+                sdrDelay |= (sdrDelay & (SDR_TOGGLE_CNT1 | SDR_NOGGLE_CNT1)) ? SDR_NOGGLE_CNT2
+                                                                             : SDR_TOGGLE_CNT2;
             }
             if (ciaReg[0x0f] & 0x40) {
                 tb.idle = false;
@@ -161,6 +263,10 @@ void CIA::tick() {
         if ((ta.countDelay | ta.loadDelay) == 0) {
             ta.idle = true;
         }
+    }
+
+    if (!sdrQuiet()) {
+        sdrTick();
     }
 
     bool tbBug = triggerTbBug;
@@ -230,7 +336,7 @@ static bool steady(const CIA::Timer& t, uint8_t cr, bool input, uint32_t& cycles
 
 void CIA::setQuietUntil() {
     uint32_t cycles = 0x40000000;
-    bool     quiet  = !triggerTbBug && (clearIrDelay == 0);
+    bool     quiet  = !triggerTbBug && (clearIrDelay == 0) && sdrQuiet();
     // tick() sets bit 0 of these and then shifts, so a source that stays
     // pending leaves them at 6.
     if (icr & intMask) {
@@ -309,7 +415,12 @@ void CIA::init(bool isCIA1) {
         t->oneshotDelay = 0;
     }
     sdr             = 0;
-    sdrShiftCounter = 0;
+    srBits          = 0;
+    shifter         = 0;
+    sdrValid        = false;
+    sdrForceFinish  = false;
+    cntOut          = true;
+    sdrDelay        = SDR_ALL_CNT;
     icr             = 0;
     intMask         = 0;
     setIrDelay      = 0;
@@ -436,10 +547,13 @@ void CIA::setCommonCIAReg(uint8_t ciaIdx, uint8_t val) {
             todCheckAlarm();
         }
     } else if (ciaIdx == 0x0c) {
-        sdr = val;
-        if ((ciaReg[0x0e] & 0x40) && (sdrShiftCounter == 0)) {
-            sdrShiftCounter = 15;
+        // In output mode the byte reaches the shifter in the next cycle.
+        // VICE feeds SET1, but its step for the write's own cycle comes
+        // after the write, where this one's has already been counted.
+        if (ciaReg[0x0e] & 0x40) {
+            sdrDelay |= SDR_SET0;
         }
+        sdr = val;
     } else if (ciaIdx == 0x0d) {
         // Sets or clears mask bits. The pending flags and the line stay as
         // they are until $0d is read, except that clearing the mask right
@@ -457,6 +571,9 @@ void CIA::setCommonCIAReg(uint8_t ciaIdx, uint8_t val) {
         }
     } else if ((ciaIdx == 0x0e) || (ciaIdx == 0x0f)) {
         Timer& t = (ciaIdx == 0x0e) ? ta : tb;
+        if ((ciaIdx == 0x0e) && ((val ^ ciaReg[0x0e]) & 0x40)) {
+            sdrModeChange(val);
+        }
         if (!(ciaReg[ciaIdx] & 1) && (val & 1)) {
             t.pbToggle = true;  // starting a timer resets its PB toggle
         }
@@ -465,9 +582,6 @@ void CIA::setCommonCIAReg(uint8_t ciaIdx, uint8_t val) {
             t.loadDelay |= 1;  // force load, two cycles on
         }
         ciaReg[ciaIdx] = val;
-        if ((ciaIdx == 0x0e) && !(val & 0x40)) {
-            sdrShiftCounter = 0;
-        }
         t.idle = false;
     } else {
         ciaReg[ciaIdx] = val;

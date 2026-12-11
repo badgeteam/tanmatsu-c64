@@ -47,8 +47,18 @@ public:
   };
   Timer ta, tb;
 
-  uint8_t sdr;
-  uint8_t sdrShiftCounter;
+  // The serial port, after VICE (src/core/ciacore.c, by Andre Fachat,
+  // Ettore Perazzoli, Andreas Boose, Alexander Bluhm and Olaf Seibert, GPL v2
+  // or later). sdrDelay is its delay line: events scheduled a few cycles on,
+  // and a history of the CNT output, shifted left once a cycle while
+  // anything in it moves. srBits counts the half bits still to shift out.
+  uint8_t  sdr;
+  uint8_t  srBits;
+  uint16_t shifter;
+  bool     sdrValid;        // a byte is waiting in SDR behind the shifter
+  bool     sdrForceFinish;
+  bool     cntOut;
+  uint32_t sdrDelay;
   uint8_t icr;      // what $0d reads
   uint8_t intMask;  // what $0d was written
   uint8_t setIrDelay;
@@ -111,6 +121,9 @@ private:
   void emulateTimer(Timer& t, uint8_t& cr, bool input);
   void setQuietUntil();
   void raise();
+  void sdrTick();
+  void sdrModeChange(uint8_t cra);
+  bool sdrQuiet() const;
   void todPowerTick();
   void todCheckAlarm();
 };

@@ -26,6 +26,7 @@
 // the VIC's state back.
 
 #include <cstdint>
+#include <initializer_list>
 #include <cstdio>
 #include <cstring>
 
@@ -345,6 +346,63 @@ static void testTimeOfDay()
           c.getCommonCIAReg(0x08));
 }
 
+// The serial port in output mode shifts a bit out every two timer A
+// underflows and flags the byte in ICR bit 3 after the sixteenth. A byte
+// written while one is going out waits in SDR and follows it with no gap.
+// The cycles are the ones VICE's CIA/shiftregister/cia-sdr-icr tests pass
+// with, which were checked on real chips.
+static void testShiftRegister()
+{
+    printf("the CIA's serial port shifts a byte out in sixteen underflows\n");
+    for (uint16_t latch : {3, 7, 0x7f}) {
+        CIA      c(true);
+        uint32_t now = 1000;
+        c.runTo(now);
+        c.setCommonCIAReg(0x04, latch & 0xff);
+        c.setCommonCIAReg(0x05, latch >> 8);
+        c.setCommonCIAReg(0x0e, 0x51);  // start, force load, output
+        uint32_t start = now;
+        // One STY later, as cia-sdr-icr does, which puts the load right
+        // next to the first underflow with a latch of 3.
+        now += 4;
+        c.runTo(now);
+        c.setCommonCIAReg(0x0c, 0x55);
+        now += 4;  // a second STA
+        c.runTo(now);
+        c.setCommonCIAReg(0x0c, 0xaa);
+
+        uint32_t flagged[2] = {0, 0};
+        int      flags      = 0;
+        while ((flags < 2) && (now - start < 40000)) {
+            c.runTo(++now);
+            if (c.getCommonCIAReg(0x0d) & 0x08) {
+                flagged[flags++] = now - start;
+            }
+        }
+        uint32_t period = latch + 1;
+        CHECK(flagged[0] == 15 * period + 6, "latch %u: the first byte was flagged after %u cycles, want %u",
+              latch, flagged[0], 15 * period + 6);
+        CHECK(flagged[1] == flagged[0] + 16 * period,
+              "latch %u: the second byte was flagged %u cycles after the first, want %u", latch,
+              flagged[1] - flagged[0], 16 * period);
+    }
+
+    // In input mode nothing drives CNT on a C64, so nothing comes in.
+    CIA      c(true);
+    uint32_t now = 1000;
+    c.runTo(now);
+    c.setCommonCIAReg(0x04, 3);
+    c.setCommonCIAReg(0x05, 0);
+    c.setCommonCIAReg(0x0e, 0x11);
+    c.setCommonCIAReg(0x0c, 0x55);
+    bool any = false;
+    for (int i = 0; i < 200; i++) {
+        c.runTo(++now);
+        any = any || (c.getCommonCIAReg(0x0d) & 0x08);
+    }
+    CHECK(!any, "the serial port flagged a byte in input mode");
+}
+
 // An indexed read whose index carries into the high byte spends a cycle
 // fixing the address, and reads in the cycle after. SID/env_test reads ENV3
 // with LDA $D41C-255,Y to wait one cycle more, and was a cycle out.
@@ -601,6 +659,7 @@ int main()
     testJamStopsOnlyTheCpu();
     testCpuPort();
     testTimeOfDay();
+    testShiftRegister();
     testIndexedReadCrossingPage();
     testBranchHoldsInterrupt();
     testSeiAfterPoll();
