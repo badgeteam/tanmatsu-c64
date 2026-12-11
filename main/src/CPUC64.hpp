@@ -58,8 +58,34 @@ private:
   void    markSpriteTail();
   // The next line is a bad line, so BA stays low past the end of baLow[].
   bool    tailBad = false;
+  // With tailBad, where the sprites the next line fetches at its end hold BA
+  // on from the bad line's: bit k is that line's position 54 + k. Worked out
+  // only when a stall gets that far, which is rare.
+  mutable uint32_t nextTailBa      = 0;
+  mutable bool     nextTailBaStale = true;
+  void             predictNextTail() const;
   void    setBadLineBa(uint8_t from, bool on);
   void    markBa(int first, int last);
+  // Whether BA is low at position p, which may be past the end of the line.
+  // Past baLow[] it is low only if the next line is a bad line: to that
+  // line's cycle 54, and then wherever its sprites hold it, as they can on
+  // into the line after (irqdma's tests, sprites 0, 2 and 5).
+  inline bool baLowAt(uint8_t p) const __attribute__((always_inline)) {
+      if (p < BA_POSITIONS) {
+          return baLow[p];
+      }
+      if (!tailBad) {
+          return false;
+      }
+      if (p < 63 + 54) {
+          return true;
+      }
+      if (nextTailBaStale) {
+          predictNextTail();
+      }
+      uint8_t k = p - (63 + 54);
+      return (k < 32) && ((nextTailBa >> k) & 1);
+  }
   uint8_t stalledEnd(uint8_t start, uint8_t length, uint8_t writes) const;
 // Where an instruction starting at `start` ends once the VIC has had its
   // cycles. JSR and BRK read again after their pushes, so their reads and writes

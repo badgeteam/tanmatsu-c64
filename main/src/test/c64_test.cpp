@@ -646,6 +646,48 @@ static void testInterruptWaitsForNextBadLine()
     }
 }
 
+static void testInterruptWaitsForNextLinesSprites()
+{
+    printf("an IRQ sequence held by the next line's bad line waits on through its sprites\n");
+    // As above, with sprites whose Y is $4b: their DMA starts in that line's
+    // cycle 55, and BA goes from the bad line's straight to theirs. Sprite 0
+    // holds it to cycle 59 (position 63 + 58); with 1 and 3 as well it is
+    // held on into cycle 2 of line $4c (63 + 64). irqdma's tests, measured
+    // on a real C64, see the same.
+    uint8_t prog[80];
+    memset(prog, 0xea, sizeof(prog));
+    prog[0] = 0x58;
+    prog[1] = 0xa9;
+    prog[2] = 0x1b;
+    prog[3] = 0x8d;
+    prog[4] = 0x11;
+    prog[5] = 0xd0;
+    const struct {
+        uint8_t sprites;
+        int     rise;
+        uint8_t until;
+        uint8_t want;
+    } cases[] = {{0x01, 68, 125, 126}, {0x01, 72, 130, 131}, {0x0b, 72, 136, 137}};
+    for (const auto& c : cases) {
+        uint32_t base = startInterruptProg(prog, sizeof(prog));
+        vic.rasterline      = 0x4a;
+        vic.badlinesenabled = true;
+        vic.vicreg[0x15]    = c.sprites;
+        for (uint8_t nr = 0; nr < 8; nr++) {
+            vic.vicreg[0x01 + 2 * nr] = 0x4b;
+        }
+        raiseIrq(cpu.cia1, base + c.rise);
+        cpu.executeUntilCycle(c.until);
+        dropIrq(cpu.cia1);
+        vic.badlinesenabled = false;
+        vic.vicreg[0x15]    = 0;
+        CHECK(cpu.getPC() == 0x2001, "sprites $%02x, an IRQ from %d: the PC is $%04x, want the handler's $2001",
+              c.sprites, c.rise, cpu.getPC());
+        CHECK(cpu.numofcycles == c.want, "sprites $%02x, an IRQ from %d: the handler's TSX ended at %d, want %d",
+              c.sprites, c.rise, cpu.numofcycles, c.want);
+    }
+}
+
 // Line $4b made a bad line by the program's own STA $d011, in time for
 // cycle 12, so BA is low from position 11 to 53.
 static uint32_t startOnBadLine(const uint8_t* prog, size_t len, uint8_t start)
@@ -741,6 +783,7 @@ int main()
     testDummyReadAcknowledges();
     testNmiTakesOverBrk();
     testInterruptWaitsForNextBadLine();
+    testInterruptWaitsForNextLinesSprites();
     testJsrPushesThroughBa();
     testStallCountsOnce();
     testStalledCliLetsIrqIn();

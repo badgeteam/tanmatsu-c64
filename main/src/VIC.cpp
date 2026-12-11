@@ -505,6 +505,33 @@ uint8_t VIC::dmaStartMask(uint8_t y, uint8_t& lateOnly) const
     return at55 | at56;
 }
 
+uint8_t VIC::spriteFetchTailNext() const
+{
+    uint8_t tail = spriteFetchTail();
+    uint8_t next = 0;
+    for (uint8_t i = 0; i < 8; i++) {
+        uint8_t m = 1 << i;
+        if (!(tail & m)) {
+            continue;
+        }
+        if (!(spDma & m)) {
+            // Started in this line: the next one shows its first row.
+            next |= m;
+            continue;
+        }
+        // As advanceSprites(): MCBASE moves on in cycle 16 if the flip-flop
+        // is set, the flip-flop turns over in cycle 55 for a Y expanded
+        // sprite, and the next line's cycle 16 ends the DMA at 63.
+        uint8_t base = (spAdv & m) ? (mc[i] & 0x3f) : mcbase[i];
+        bool    adv  = (vicreg[0x17] & m) ? !(spAdv & m) : ((spAdv & m) != 0);
+        if (!(adv && (((base + 3) & 0x3f) == 63))) {
+            next |= m;
+        }
+    }
+    uint8_t y = (rasterline + 1) & 0xff;
+    return next | yMatches(vicreg[0x15], vicreg + 1, 2, y);
+}
+
 void VIC::recordSpriteYExpand(uint8_t cycle, uint8_t val)
 {
     if (numSpEvents >= MAXSPEVENTS) {

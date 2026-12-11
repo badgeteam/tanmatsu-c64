@@ -324,6 +324,9 @@ class VIC {
         return !(spDma & 1) && (late & 1);
     }
     uint8_t spriteFetchTail() const;
+    // The same for the end of the next line, predicted from the state the
+    // sprites are in now and the registers as they stand.
+    uint8_t spriteFetchTailNext() const;
     // Cycles 55 and 56 compare each sprite's Y with the line to start its
     // DMA, and either can start it. A multiplexer moves the sprites while the
     // line runs, so a write before then counts, and one after must not: call

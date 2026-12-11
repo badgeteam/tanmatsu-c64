@@ -582,6 +582,9 @@ void CPUC64::setMem(uint16_t addr, uint8_t val) {
                     // In time for this line's DMA check: the fetches at its
                     // end change.
                     markSpriteTail();
+                } else if (dmaReg) {
+                    // Still in time for the next line's.
+                    nextTailBaStale = true;
                 }
             }
             if ((vicidx == 0x11) || (vicidx == 0x12)) {
@@ -1007,22 +1010,28 @@ uint8_t CPUC64::stalledEnd(uint8_t start, uint8_t length, uint8_t writes) const 
     if (!baAny) {
         return start + length;
     }
-    for (uint8_t guard = 0; guard < 4; guard++) {
+    for (uint8_t guard = 0; guard < 6; guard++) {
         uint8_t readEnd = start + length - ((writes < length) ? writes : length);
         uint8_t p       = start;
         while ((p < readEnd) && (p < BA_POSITIONS) && !baLow[p]) {
             p++;
         }
-        if ((p >= readEnd) || (p >= BA_POSITIONS)) {
+        if ((p >= BA_POSITIONS) && tailBad) {
+            while ((p < readEnd) && !baLowAt(p)) {
+                p++;
+            }
+        }
+        if ((p >= readEnd) || ((p >= BA_POSITIONS) && !tailBad)) {
             break;
         }
         uint8_t q = p;
         while ((q < BA_POSITIONS) && baLow[q]) {
             q++;
         }
-        if ((q >= BA_POSITIONS) && tailBad) {
-            // Into the next line's bad line, which lets go in its cycle 55.
-            q = 63 + 54;
+        if (q >= BA_POSITIONS) {
+            while (baLowAt(q)) {
+                q++;
+            }
         }
         if (recordStalls && (stallCount < MAX_STALLS)) {
             stallFrom[stallCount] = lineStart + p;
@@ -1071,6 +1080,7 @@ void CPUC64::markSpriteTail() {
     // reach cycle 12 of the next, and if that is a bad line it waits there.
     tailBad = vic->nextLineBad();
     if (tailBad) {
+        nextTailBaStale = true;
         markBa(63 + 12, BA_POSITIONS);
     }
     uint8_t next = vic->spriteFetchTail();
@@ -1086,6 +1096,19 @@ void CPUC64::markSpriteTail() {
             }
         }
     }
+}
+
+// As markSpriteTail() marks the sprites, five cycles each from the next
+// line's cycle 55 + 2 * nr.
+void CPUC64::predictNextTail() const {
+    uint8_t next = vic->spriteFetchTailNext();
+    nextTailBa   = 0;
+    for (uint8_t nr = 0; nr < 8; nr++) {
+        if (next & (1 << nr)) {
+            nextTailBa |= 0x1fu << (2 * nr);
+        }
+    }
+    nextTailBaStale = false;
 }
 
 // Marks cycles first to last of the line, counted from 1, as BA low.
