@@ -143,7 +143,11 @@ class VIC {
     void        drawLineByCycles(bool visible, uint16_t* row);
     void        edges38(uint16_t* row);
     void        drawZeroRow(uint16_t* row);
-    void        fillOpenSide(uint16_t* full, uint16_t from, uint16_t n);
+    void        fillOpenSide(uint16_t* full, uint16_t from, uint16_t n, uint8_t vbuf);
+    // The last character byte the VIC read inside the window, as of the end
+    // of this line and of the one before: what the side borders see.
+    uint8_t     vbufNow    = 0;
+    uint8_t     vbufBefore = 0;
     void        pixelSequencer(uint8_t* src, uint16_t end, const uint8_t* gfx, const uint8_t* chr, const uint8_t* col,
                                const uint8_t* xs, const uint8_t* modeAt);
     uint8_t     overflow = 0;  // pixels of the last column past the window

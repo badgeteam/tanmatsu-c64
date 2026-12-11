@@ -954,6 +954,36 @@ static void testMulticolourSwitchedOnMidCycle()
     CHECK(m.px(row, 200) == multi, "the line after the switch is not multicolour");
 }
 
+// In a hires bitmap an opened side border takes its colour from the last
+// character byte the VIC read, which it keeps past the window, not black
+// (VICE's border-bm-idle). Here every byte is $57: a clear bitmap pixel is 7.
+static void testOpenBorderInBitmapKeepsCharacter()
+{
+    printf("VIC: an opened border in a hires bitmap shows the last character's low nibble\n");
+    Machine m;
+    for (int i = 0; i < 1000; i++) {
+        ram[0x0400 + i] = 0x57;
+    }
+    memset(ram + 0x2000, 0, 8000);
+    m.vic.bitmapstart  = 0x2000;
+    m.vic.vicreg[0x18] = 0x18;
+    m.drawFrame([](VIC& v, int raster) {
+        v.vicreg[0x11] = 0x3b;
+        if ((raster >= 0x80) && (raster <= 0x88)) {
+            v.vicreg[0x16] = 0x08;
+            v.recordWrite(1, 0x16, 0x08, 0);
+            v.vicreg[0x16] = 0x00;
+            v.recordWrite(57, 0x16, 0x00, 0);  // the right edge never closes
+        } else {
+            v.vicreg[0x16] = 0x08;
+        }
+    });
+    int      row  = 0x84 - FIRST_LINE;
+    uint16_t clear = m.px(row, 100);
+    CHECK(m.px(row, 330) == clear, "the opened right border is not the bitmap's clear colour");
+    CHECK(m.px(row + 1, -20) == clear, "the next line's opened left border is not the bitmap's clear colour");
+}
+
 // Two sprites on top of each other, sprite 0 and 1 at the same place.
 static void overlappingSprites(Machine& m, uint8_t y)
 {
@@ -1176,6 +1206,7 @@ int main()
     testSpriteShownTwice(366, false);
     testThirtyEightColumnEdges();
     testMulticolourSwitchedOnMidCycle();
+    testOpenBorderInBitmapKeepsCharacter();
     testOpenRightBorderPerCycle();
     testSpriteColourWrittenMidSprite(true);
     testSpriteColourWrittenMidSprite(false);

@@ -1290,18 +1290,24 @@ void VIC::borderFromEvents()
 // `from + n`: the background colour where the mode shows it, as it is in
 // each cycle, or black in a mode that takes its colours from the data.
 // Pixel f is in cycle 13 + f / 8, as with the border: borderFromEvents().
-void VIC::fillOpenSide(uint16_t* full, uint16_t from, uint16_t n)
+void VIC::fillOpenSide(uint16_t* full, uint16_t from, uint16_t n, uint8_t vbuf)
 {
     bool ecm = vicreg[0x11] & 64;
     bool bmm = vicreg[0x11] & 32;
     bool mcm = vicreg[0x16] & 16;
-    if (!((!ecm && !bmm) || (!ecm && bmm && mcm) || (ecm && !bmm && !mcm))) {
+    // The character byte is reloaded only inside the window, so out here it
+    // is the last one the VIC read: VICE's vbuf_pipe0_reg. A hires bitmap
+    // takes its background from that byte's low nibble, ECM its register
+    // from the top two bits; the invalid modes are black.
+    if (ecm && (bmm || mcm)) {
         std::fill_n(full + from, n, tftColorFromC64ColorArr[0]);
         return;
     }
-    // In ECM the last character's top bits go on choosing the register: the
-    // VIC keeps it past the window (VICE, vbuf_pipe0_reg in draw_graphics8()).
-    uint8_t reg = ecm ? 0x21 + (matrixLine[39] >> 6) : 0x21;
+    if (bmm && !mcm) {
+        std::fill_n(full + from, n, tftColorFromC64ColorArr[vbuf & 15]);
+        return;
+    }
+    uint8_t reg = ecm ? 0x21 + (vbuf >> 6) : 0x21;
     const uint16_t* c = tftColorFromC64ColorArr;
     for (uint16_t f = from; f < from + n; f = (f & ~7) + 8) {
         uint8_t cyc    = 18 - WIN_X / 8 + f / 8;
@@ -1327,7 +1333,7 @@ void VIC::fillOpenSide(uint16_t* full, uint16_t from, uint16_t n)
 
 void VIC::drawZeroRow(uint16_t* row)
 {
-    fillOpenSide(row - WIN_X, WIN_X, 320);
+    fillOpenSide(row - WIN_X, WIN_X, 320, vbufNow);
     memset(spritedatacoll, false, 320);
 }
 
@@ -1456,7 +1462,8 @@ void IRAM_ATTR VIC::drawRasterline()
     if (borderVaries) {
         borderFromEvents();
     }
-    overflow = 0;
+    overflow   = 0;
+    vbufBefore = vbufNow;
     if (cyclePath) {
         drawLineByCycles(onScreen && !verticalBorder, winRow);
     } else {
@@ -1470,6 +1477,9 @@ void IRAM_ATTR VIC::drawRasterline()
         if (bad) {
             rc = 0;
             fetchMatrixLine();
+        }
+        if (!verticalBorder) {
+            vbufNow = displaystate ? matrixLine[39] : 0;
         }
         if (visible) {
             memset(spritedatacollBuf, false, sizeof(spritedatacollBuf));
@@ -1567,10 +1577,10 @@ void IRAM_ATTR VIC::drawRasterline()
             memset(spritedatacollBuf, false, WIN_X);
             memset(spritedatacollBuf + WIN_X + 320 + overflow, false, WIN_X - overflow);
             if (!sideLeft) {
-                fillOpenSide(full, 0, WIN_X);
+                fillOpenSide(full, 0, WIN_X, vbufBefore);
             }
             if (!sideRight) {
-                fillOpenSide(full, WIN_X + 320 + overflow, WIN_X - overflow);
+                fillOpenSide(full, WIN_X + 320 + overflow, WIN_X - overflow, vbufNow);
             }
             drawSprites(row);
             // The border is in front of the sprites. Collisions under it
@@ -1874,6 +1884,9 @@ void VIC::drawLineByCycles(bool visible, uint16_t* row)
     }
 
     sideBorder(csel[0], csel[1], csel[2], csel[3]);
+    if (!verticalBorder) {
+        vbufNow = chr[39];
+    }
     const uint16_t* c = tftColorFromC64ColorArr;
     if (!visible) {
         return;
