@@ -2057,6 +2057,26 @@ uint8_t CPU6502::baseCycles(uint8_t opcode) {
     return cycles[opcode];
 }
 
+bool CPU6502::pageCrossDelaysRead(uint8_t opcode) {
+    switch (opcode) {
+        // ORA AND EOR ADC LDA CMP SBC: abs,X; abs,Y; (zp),Y
+        case 0x1d: case 0x19: case 0x11:
+        case 0x3d: case 0x39: case 0x31:
+        case 0x5d: case 0x59: case 0x51:
+        case 0x7d: case 0x79: case 0x71:
+        case 0xbd: case 0xb9: case 0xb1:
+        case 0xdd: case 0xd9: case 0xd1:
+        case 0xfd: case 0xf9: case 0xf1:
+        // LDX abs,Y; LDY abs,X; LAX abs,Y; LAX (zp),Y; LAS abs,Y
+        case 0xbe: case 0xbc: case 0xbf: case 0xb3: case 0xbb:
+        // NOP abs,X
+        case 0x1c: case 0x3c: case 0x5c: case 0x7c: case 0xdc: case 0xfc:
+            return true;
+        default:
+            return false;
+    }
+}
+
 static uint8_t computeTrailingWrites(uint8_t curopcode) {
     uint8_t row = curopcode >> 4;
     uint8_t col = curopcode & 0x0f;

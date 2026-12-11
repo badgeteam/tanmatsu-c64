@@ -25,10 +25,6 @@ private:
   uint8_t zl;
   uint8_t zh;
   uint16_t z;
-  // 1 when the last indexed address mode carried the index into the high
-  // byte. Read instructions in those modes spend an extra cycle when it does,
-  // because the chip has to redo the read with the corrected high byte.
-  uint8_t pagecrossed = 0;
 
   inline void modeZeropage() __attribute__((always_inline));
   inline void modeZeropageX() __attribute__((always_inline));
@@ -443,6 +439,10 @@ private:
       &CPU6502::cmd6502incAbsoluteX, &CPU6502::cmd6502isbAbsoluteX};
 
 protected:
+  // 1 when the last indexed address mode carried the index into the high
+  // byte. Read instructions in those modes spend an extra cycle when it does,
+  // because the chip has to redo the read with the corrected high byte.
+  uint8_t pagecrossed = 0;
   const char *cmdName[256] = {
       // 0x00
       "brk", "oraIndirectX", "hlt", "asoIndirectX", "nopZeropage",
@@ -564,6 +564,9 @@ protected:
   // What an opcode takes without a page crossing or a taken branch, which
   // is enough to tell before running it whether it will meet the VIC.
   static uint8_t baseCycles(uint8_t opcode);
+  // Whether the opcode is a read whose index carrying into the high byte
+  // costs a cycle (pagecrossed), the read itself coming in that cycle.
+  static bool pageCrossDelaysRead(uint8_t opcode);
 
 public:
   // number of cycles since last adjustment

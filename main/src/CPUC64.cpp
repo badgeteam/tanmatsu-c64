@@ -1136,8 +1136,12 @@ uint32_t CPUC64::ioCycle(uint16_t addr, bool write) const {
         offset = static_cast<uint8_t>(addr - instrPC);
     } else {
         // A data read is the last cycle, or for a read-modify-write the one
-        // before its two writes.
+        // before its two writes. An indexed read whose index carried into
+        // the high byte reads a cycle later, after the cycle spent fixing it.
         offset = baseCycles(curopcode) - 1 - trailingWrites();
+        if (pageCrossDelaysRead(curopcode)) {
+            offset += pagecrossed;
+        }
     }
     return lineStart + numofcycles + offset;
 }

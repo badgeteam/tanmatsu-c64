@@ -345,6 +345,33 @@ static void testTimeOfDay()
           c.getCommonCIAReg(0x08));
 }
 
+// An indexed read whose index carries into the high byte spends a cycle
+// fixing the address, and reads in the cycle after. SID/env_test reads ENV3
+// with LDA $D41C-255,Y to wait one cycle more, and was a cycle out.
+static void testIndexedReadCrossingPage()
+{
+    printf("an indexed read that crosses a page reads a cycle later\n");
+    cpu.setMem(0x0001, 0x37);
+    // Timer A counting down from $ffff, a step a cycle.
+    cpu.setMem(0xdc04, 0xff);
+    cpu.setMem(0xdc05, 0xff);
+    cpu.setMem(0xdc0e, 0x11);
+    setLine(0x10, 0x00);
+    // LDX #$05; LDA $DC04; LDY $DBFF,X (crosses into $dc); LDY $DC00,X (does not)
+    const uint8_t prog[] = {0xa2, 0x05, 0xad, 0x04, 0xdc, 0xbc, 0xff, 0xdb};
+    memcpy(ram + PROG, prog, sizeof(prog));
+    runFrom(10, 3);
+    uint8_t apart = static_cast<uint8_t>(cpu.getA() - cpu.getY());
+    CHECK(apart == 5, "LDA $DC04 then LDY $DBFF,X read the timer %u cycles apart, want 5", apart);
+
+    const uint8_t same[] = {0xa2, 0x04, 0xad, 0x04, 0xdc, 0xbc, 0x00, 0xdc};
+    memcpy(ram + PROG, same, sizeof(same));
+    runFrom(30, 3);  // later in the line: the CIA's clock only goes forward
+    apart = static_cast<uint8_t>(cpu.getA() - cpu.getY());
+    CHECK(apart == 4, "LDA $DC04 then LDY $DC00,X read the timer %u cycles apart, want 4", apart);
+    cpu.setMem(0xdc0e, 0x00);
+}
+
 // Runs `prog` from PROG with ROM and I/O banked in, the IRQ vector pointing
 // at $2000 and the NMI vector at $3000. Both handlers store S in $10 and $11
 // and jam. Returns the clock at the start.
@@ -574,6 +601,7 @@ int main()
     testJamStopsOnlyTheCpu();
     testCpuPort();
     testTimeOfDay();
+    testIndexedReadCrossingPage();
     testBranchHoldsInterrupt();
     testSeiAfterPoll();
     testNmiTakesOverBrk();
