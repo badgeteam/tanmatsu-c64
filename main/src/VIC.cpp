@@ -15,6 +15,7 @@
  http://www.gnu.org/licenses/.
 */
 #include "VIC.hpp"
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include "DisplayDriver.hpp"
@@ -103,11 +104,12 @@ void VIC::sideBorder(bool csel17, bool csel18, bool csel56, bool csel57)
 
 void VIC::drawOnly38ColsFrame(uint32_t tmpidx)
 {
-    bool left = (tmpidx % ROW) < 160;
+    uint16_t x    = tmpidx % ROW;
+    bool     left = x < 160;
     if (left ? hBorderLeft : hBorderRight) {
         uint16_t framecol = tftColorFromC64ColorArr[vicreg[0x20] & 15];
         for (uint8_t xp = 0; xp < 8; xp++) {
-            bitmap[tmpidx++] = framecol;
+            bitmap[tmpidx++] = borderVaries ? borderPix[WIN_X + x + xp] : framecol;
         }
     }
 }
@@ -118,10 +120,10 @@ void VIC::edges38(uint16_t* row)
     uint16_t framecol = tftColorFromC64ColorArr[vicreg[0x20] & 15];
     for (uint8_t i = 0; i < 8; i++) {
         if (hBorderLeft) {
-            row[i] = framecol;
+            row[i] = borderVaries ? borderPix[WIN_X + i] : framecol;
         }
         if (hBorderRight) {
-            row[312 + i] = framecol;
+            row[312 + i] = borderVaries ? borderPix[WIN_X + 312 + i] : framecol;
         }
     }
 }
@@ -661,6 +663,7 @@ void VIC::initVarsAndRegs()
 
     numEvents      = 0;
     lateEvent      = false;
+    borderEvent    = false;
     lpLow          = false;
     lpDone         = false;
     lpFrameStarted = false;
@@ -748,7 +751,15 @@ uint8_t VIC::nextRasterline()
     // writes made during it in order.
     uint8_t carried = carryLateEvents();
     numEvents   = carried;
-    lateEvent   = carried > 0;
+    lateEvent   = false;
+    borderEvent = false;
+    for (uint8_t i = 0; i < carried; i++) {
+        if (events[i].reg == 0x20) {
+            borderEvent = true;
+        } else {
+            lateEvent = true;
+        }
+    }
     startd011   = vicreg[0x11];
     startd016   = vicreg[0x16];
     startd018   = vicreg[0x18];
@@ -756,6 +767,7 @@ uint8_t VIC::nextRasterline()
     startbg[1]  = vicreg[0x22];
     startbg[2]  = vicreg[0x23];
     startbg[3]  = vicreg[0x24];
+    startborder = vicreg[0x20];
     startvicmem = vicmem;
     // A carried write has already reached vicreg, but this line only sees it
     // from its cycle on, so it starts from the value before.
@@ -792,6 +804,7 @@ uint8_t VIC::carryLateEvents()
 {
     uint8_t d011 = startd011, d016 = startd016, d018 = startd018, bank = startvicmem >> 8;
     uint8_t bg[4] = {startbg[0], startbg[1], startbg[2], startbg[3]};
+    uint8_t bd    = startborder;
     uint8_t n     = 0;
     for (uint8_t i = 0; i < numEvents; i++) {
         LineEvent e = events[i];
@@ -808,6 +821,9 @@ uint8_t VIC::carryLateEvents()
                 break;
             case 0x40:
                 cur = &bank;
+                break;
+            case 0x20:
+                cur = &bd;
                 break;
             default:
                 cur = &bg[e.reg - 0x21];
@@ -837,6 +853,9 @@ void VIC::setStartValue(uint8_t reg, uint8_t val)
             break;
         case 0x40:
             startvicmem = val << 8;
+            break;
+        case 0x20:
+            startborder = val;
             break;
         default:
             startbg[reg - 0x21] = val;
@@ -953,8 +972,10 @@ void VIC::recordWrite(uint8_t cycle, uint8_t reg, uint8_t val, uint8_t bus)
 {
     // A write that leaves the register as it was changes nothing on screen,
     // and recording it would send the line down the slow path for nothing.
-    // The colour registers keep only their low nibble.
-    uint8_t mask = ((reg >= 0x21) && (reg <= 0x24)) ? 0x0f : 0xff;
+    // The colour registers keep only their low nibble. On the 8565 a colour
+    // write shows a grey dot even when the colour stays the same.
+    bool    colour = (reg >= 0x20) && (reg <= 0x24);
+    uint8_t mask   = colour ? 0x0f : 0xff;
     uint8_t last;
     int8_t  i = numEvents - 1;
     while ((i >= 0) && (events[i].reg != reg)) {
@@ -970,10 +991,12 @@ void VIC::recordWrite(uint8_t cycle, uint8_t reg, uint8_t val, uint8_t bus)
         last = startd018;
     } else if (reg == 0x40) {
         last = startvicmem >> 8;
+    } else if (reg == 0x20) {
+        last = startborder;
     } else {
         last = startbg[reg - 0x21];
     }
-    if (((last ^ val) & mask) == 0) {
+    if ((((last ^ val) & mask) == 0) && !(colour && newVic)) {
         return;
     }
     if (numEvents >= MAXEVENTS) {
@@ -982,8 +1005,50 @@ void VIC::recordWrite(uint8_t cycle, uint8_t reg, uint8_t val, uint8_t bus)
         numEvents = MAXEVENTS - 1;
     }
     events[numEvents++] = {cycle, reg, val, bus};
-    if (cycle >= 12) {
+    if (reg == 0x20) {
+        // The border alone needs no cycle path: borderFromEvents().
+        borderEvent = true;
+    } else if (cycle >= 12) {
         lateEvent = true;
+    }
+}
+
+// Pixels from..from+n-1 of a full row as border.
+void VIC::paintBorder(uint16_t* full, uint16_t from, uint16_t n, uint16_t border)
+{
+    if (borderVaries) {
+        memcpy(full + from, borderPix + from, n * sizeof(uint16_t));
+    } else {
+        std::fill_n(full + from, n, border);
+    }
+}
+
+// The border colour across the row, for a line in which $d020 was written.
+// Pixels 8g to 8g+7 from the window's left edge take the colour of cycle
+// 18 + g, all but the first, as with the background in drawLineByCycles():
+// the first keeps the old colour on the 6569 and is grey on the 8565.
+void VIC::borderFromEvents()
+{
+    const uint16_t* c   = tftColorFromC64ColorArr;
+    uint8_t         bd  = startborder;
+    uint8_t         ev  = 0;
+    uint16_t*       out = borderPix;
+    for (uint8_t cyc = 18 - WIN_X / 8; cyc < 18 - WIN_X / 8 + FRAME_W / 8; cyc++) {
+        uint8_t before = bd;
+        bool    wrote  = false;
+        while ((ev < numEvents) && (events[ev].cycle <= cyc)) {
+            if (events[ev].reg == 0x20) {
+                bd    = events[ev].val;
+                wrote = events[ev].cycle == cyc;
+            }
+            ev++;
+        }
+        uint16_t col = c[bd & 15];
+        out[0]       = wrote ? c[newVic ? 0x0f : (before & 15)] : col;
+        for (uint8_t i = 1; i < 8; i++) {
+            out[i] = col;
+        }
+        out += 8;
     }
 }
 
@@ -1125,6 +1190,10 @@ void IRAM_ATTR VIC::drawRasterline()
     bool      onScreen  = (line >= FIRST_LINE) && (line < FIRST_LINE + FRAME_H);
     bool      cyclePath = lateEvent && !skip;
     uint16_t* winRow    = onScreen ? frame + (line - FIRST_LINE) * ROW + WIN_X : nullptr;
+    borderVaries        = borderEvent && onScreen && !skip;
+    if (borderVaries) {
+        borderFromEvents();
+    }
     if (cyclePath) {
         drawLineByCycles(onScreen && !verticalBorder, winRow);
     } else {
@@ -1206,9 +1275,7 @@ void IRAM_ATTR VIC::drawRasterline()
         // kept open from inside the window keeps the line open below it.
         bool windowBorder = verticalBorder ? sideLeft : hBorderWhole;
         if (windowBorder) {
-            for (uint16_t i = 0; i < FRAME_W; i++) {
-                full[i] = border;
-            }
+            paintBorder(full, 0, FRAME_W, border);
             // The border hides the sprites but not their collisions. Under
             // the upper and lower border there are no graphics to collide
             // with; under a side border that covers the line there are.
@@ -1237,24 +1304,20 @@ void IRAM_ATTR VIC::drawRasterline()
             uint16_t bg = zeroColour();
             memset(spritedatacollBuf, false, WIN_X);
             memset(spritedatacollBuf + WIN_X + 320, false, WIN_X);
-            for (uint16_t i = 0; i < WIN_X; i++) {
-                if (!sideLeft) {
-                    full[i] = bg;
-                }
-                if (!sideRight) {
-                    full[WIN_X + 320 + i] = bg;
-                }
+            if (!sideLeft) {
+                std::fill_n(full, WIN_X, bg);
+            }
+            if (!sideRight) {
+                std::fill_n(full + WIN_X + 320, WIN_X, bg);
             }
             drawSprites(row);
             // The border is in front of the sprites. Collisions under it
             // still count.
-            for (uint16_t i = 0; i < WIN_X; i++) {
-                if (sideLeft) {
-                    full[i] = border;
-                }
-                if (sideRight) {
-                    full[WIN_X + 320 + i] = border;
-                }
+            if (sideLeft) {
+                paintBorder(full, 0, WIN_X, border);
+            }
+            if (sideRight) {
+                paintBorder(full, WIN_X + 320, WIN_X, border);
             }
             edges38(row);
         }
@@ -1389,6 +1452,9 @@ void VIC::drawLineByCycles(bool visible, uint16_t* row)
     // window take them from bgAt[g + 1], all but the first: see below.
     uint8_t bgAt[41][4];
     bool    csel[4] = {};  // 40 columns in cycles 17, 18, 56 and 57
+    // Which background registers were written to take effect in each cycle:
+    // bits 1 to 4 for $d021-$d024.
+    uint8_t wr[64] = {};
 
     for (uint8_t cyc = 1; cyc <= 63; cyc++) {
         while ((ev < numEvents) && (events[ev].cycle <= cyc)) {
@@ -1410,6 +1476,7 @@ void VIC::drawLineByCycles(bool visible, uint16_t* row)
                 case 0x23:
                 case 0x24:
                     bg[e.reg - 0x21] = e.val;
+                    wr[cyc] |= 2 << (e.reg - 0x21);
                     break;
                 case 0x40:
                     bank = e.val << 8;
@@ -1514,6 +1581,7 @@ void VIC::drawLineByCycles(bool visible, uint16_t* row)
     }
 
     sideBorder(csel[0], csel[1], csel[2], csel[3]);
+    const uint16_t* c = tftColorFromC64ColorArr;
     if (!visible) {
         return;
     }
@@ -1535,7 +1603,6 @@ void VIC::drawLineByCycles(bool visible, uint16_t* row)
     // earlier. On the 6569 it keeps the old colour, on the 8565 it shows
     // light grey if it used the register just written (VICE,
     // vicii-draw-cycle.c, draw_colors_6569() and draw_colors_8565()).
-    const uint16_t* c = tftColorFromC64ColorArr;
     for (uint16_t x = 0; x < 320; x++) {
         uint8_t v = src[x];
         if (v & SRC_COLOUR) {
@@ -1544,7 +1611,7 @@ void VIC::drawLineByCycles(bool visible, uint16_t* row)
         }
         uint8_t now    = bgAt[(x >> 3) + 1][v] & 15;
         uint8_t before = bgAt[x >> 3][v] & 15;
-        if (((x & 7) == 0) && (now != before)) {
+        if (((x & 7) == 0) && (wr[(x >> 3) + 18] & (2 << v))) {
             row[x] = c[newVic ? 0x0f : before];
         } else {
             row[x] = c[now];

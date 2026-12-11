@@ -615,6 +615,48 @@ static void testMidLineColourSplit()
     CHECK(m.px(3, 20 * 8) == before, "the line after the split did not take the colour written back");
 }
 
+// The border colour written mid-line, in the upper border. It changes on the
+// same pixel as the background would: column 12 for cycle 30. It used to be
+// one colour per line, the value at the end of the line. On the 8565 any
+// write, even of the colour already there, shows a grey dot: rasterirq_hold
+// writes $d020 with black on black every line and shows a grey stripe.
+static void testMidLineBorderSplit()
+{
+    printf("VIC: a border colour written mid-line changes the line from the second pixel of its cycle\n");
+    // Rows of the picture count from line $33: line $22 is row -17, in the
+    // upper border.
+    const int B = 0x22 - FIRST_LINE;
+    for (int vic8565 = 0; vic8565 < 2; vic8565++) {
+        Machine m;
+        m.vic.newVic = vic8565;
+        m.drawFrame([](VIC& v, int raster) {
+            if (raster == 0x22) {
+                v.vicreg[0x20] = 0x02;
+                v.recordWrite(30, 0x20, 0x02, 0);
+            } else if (raster == 0x23) {
+                v.vicreg[0x20] = 0x0e;
+                v.recordWrite(30, 0x20, 0x0e, 0);
+            } else if (raster == 0x24) {
+                v.recordWrite(30, 0x20, 0x0e, 0);
+            }
+        });
+        uint16_t before = m.px(B - 1, 0);
+        uint16_t after  = m.px(B, 300);
+        CHECK(after != before, "the new border colour did not reach the end of the line");
+        CHECK(m.px(B, 95) == before, "the border changed colour before the write reached it");
+        CHECK(m.px(B, 97) == after, "the second pixel of column 12 kept the old border colour");
+        CHECK(m.px(B, -30) == before, "the left border took the colour written later in the line");
+        CHECK(m.px(B + 1, 95) == after, "the next line did not start in the colour written");
+        if (vic8565) {
+            CHECK((m.px(B, 96) != before) && (m.px(B, 96) != after), "the 8565 showed no grey dot");
+            CHECK(m.px(B + 2, 96) == m.px(B, 96), "rewriting the same colour showed no grey dot on the 8565");
+        } else {
+            CHECK(m.px(B, 96) == before, "the 6569 did not keep the old colour in the first pixel");
+            CHECK(m.px(B + 2, 96) == before, "rewriting the same colour changed a pixel on the 6569");
+        }
+    }
+}
+
 // DMA delay: a bad line started part way through a line. The VIC drops BA, and
 // for the three cycles before it has the bus it reads $ff instead of the screen
 // matrix (Frodo's aec_delay, src/VIC_SC.cpp). Inside a character row the fetch
@@ -830,6 +872,7 @@ int main()
     testLowerBorderLateRselWaitsALine();
     testLowerBorderOpensAfterF7();
     testSideBorderKeepsLowerBorderOpen();
+    testMidLineBorderSplit();
     testSpritesCollideUnderTheBorder();
     testSpritesCollideInASkippedFrame();
     testLightPenLatches();

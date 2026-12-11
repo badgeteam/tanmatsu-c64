@@ -131,6 +131,8 @@ class VIC {
     void        edges38(uint16_t* row);
     void        drawZeroRow(uint16_t* row);
     uint16_t    zeroColour() const;
+    void        borderFromEvents();
+    void        paintBorder(uint16_t* full, uint16_t from, uint16_t n, uint16_t border);
     inline uint8_t vicRead(uint16_t bank, uint16_t addr) __attribute__((always_inline));
     static const uint8_t SRC_COLOUR = 0x10;
     void        drawColumn(uint8_t* out, bool* coll, uint8_t mode, uint8_t gfx, uint8_t ch, uint8_t col);
@@ -189,6 +191,11 @@ class VIC {
     // Register values as the line began, for replaying the events in order.
     uint8_t              startd011, startd016, startd018;
     uint8_t              startbg[4];
+    uint8_t              startborder = 0;
+    // The border colour across this line's row, when $d020 was written in it.
+    bool                 borderVaries = false;
+    bool                 borderEvent  = false;
+    uint16_t             borderPix[FRAME_W];
     uint16_t             startvicmem;
     void                 recordWrite(uint8_t cycle, uint8_t reg, uint8_t val, uint8_t bus);
     // The bad line condition for the current raster line and register state,

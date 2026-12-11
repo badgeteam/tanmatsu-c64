@@ -508,7 +508,7 @@ void CPUC64::setMem(uint16_t addr, uint8_t val) {
             } else if (vicidx == 0x17) {
                 vic->vicreg[vicidx] = val;
                 vic->recordSpriteYExpand(eff, val);
-            } else if ((vicidx >= 0x21) && (vicidx <= 0x24)) {
+            } else if ((vicidx >= 0x20) && (vicidx <= 0x24)) {
                 vic->vicreg[vicidx] = val;
                 vic->recordWrite(eff, vicidx, val, 0);
             } else if (vicidx == 0x19) {
