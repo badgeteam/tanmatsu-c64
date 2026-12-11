@@ -99,10 +99,10 @@ void LoadMenu::loadPrg(const std::string& filename)
 {
     ExternalCmds* ext = &c64emu->externalCmds;
 
-    // Reset first so the program lands in a clean machine, then give the
-    // kernal time to finish starting up before dropping it into RAM.
+    // Reset first so the program lands in a clean machine, then let the
+    // kernal finish starting up before dropping it into RAM.
     ext->reset();
-    vTaskDelay(3000 / portTICK_PERIOD_MS);
+    ext->waitForReady(8000);
     ext->loadFile(filename.c_str());
     vTaskDelay(1000 / portTICK_PERIOD_MS);
     menuController->hide();

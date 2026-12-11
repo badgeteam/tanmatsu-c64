@@ -167,5 +167,7 @@ class ExternalCmds {
         return mountedName;
     }
     void    reset();
+    // After reset(): waits until BASIC sits at READY, or timeoutMs at most.
+    bool    waitForReady(int timeoutMs);
     uint8_t executeExternalCmd(uint8_t* buffer);
 };

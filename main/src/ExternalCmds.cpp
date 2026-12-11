@@ -491,6 +491,22 @@ void ExternalCmds::reset() {
     }
 }
 
+// The kernal is at READY once it waits for a key, in the loop at $E5CD-$E5D5.
+// A fixed wait was not enough: the kernal takes about 2.3 seconds from reset
+// to READY, more when the emulation runs behind, and its start up empties
+// the keyboard buffer, so a RUN typed into it before then was lost.
+bool ExternalCmds::waitForReady(int timeoutMs) {
+    for (int waited = 0; waited < timeoutMs; waited += 20) {
+        uint16_t pc = c64emu->cpu.getPC();
+        if ((pc >= 0xe5cd) && (pc <= 0xe5d5)) {
+            return true;
+        }
+        vTaskDelay(20 / portTICK_PERIOD_MS);
+    }
+    ESP_LOGW(TAG, "not at READY after %d ms", timeoutMs);
+    return false;
+}
+
 uint8_t ExternalCmds::executeExternalCmd(uint8_t* buffer) {
     ExtCmd cmd = static_cast<ExtCmd>(buffer[0]);
     switch (cmd) {
