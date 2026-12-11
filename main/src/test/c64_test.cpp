@@ -873,6 +873,26 @@ static void testDenSampledInLine30()
     vic.latchd011       = 0x0b;
 }
 
+// Straight after init(), before anything has run: VICE's power-on pattern,
+// four bytes $00 and four $ff from two bytes in, inverted in every other
+// 16K. Bytes 0 and 1 are the processor port, and $8004 the kernal's check
+// for a cartridge, which init() writes, so they are left out.
+static void testPowerOnRamPattern()
+{
+    printf("RAM comes up in VICE's pattern\n");
+    const struct {
+        uint16_t addr;
+        uint8_t  want;
+    } cases[] = {
+        {0x0002, 0xff}, {0x0005, 0xff}, {0x0006, 0x00}, {0x0009, 0x00}, {0x000a, 0xff},
+        {0x3ffe, 0x00}, {0x3fff, 0x00}, {0x4000, 0xff}, {0x4002, 0x00}, {0x8002, 0xff},
+        {0xc002, 0x00}, {0xfffe, 0xff},
+    };
+    for (const auto& c : cases) {
+        CHECK(ram[c.addr] == c.want, "$%04x is $%02x after power on, want $%02x", c.addr, ram[c.addr], c.want);
+    }
+}
+
 int main()
 {
     printf("the C64's view of the VIC registers\n\n");
@@ -881,6 +901,7 @@ int main()
     cpu.init(ram, charset_rom, &vic, &emu);
     sid.init(cpu.getSidRegs(), [](int16_t*, size_t) {}, 8580);
 
+    testPowerOnRamPattern();
     testUnusedBitsReadAsOne();
     testCompareOnWrite();
     testRmwFirstWrite();

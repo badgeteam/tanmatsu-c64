@@ -1613,6 +1613,17 @@ void CPUC64::init(uint8_t* ram, uint8_t* charrom, VIC* vic, C64Emu* c64emu) {
     // Setup refresh rate semaphore
     frameRateMutex = xSemaphoreCreateBinary();
 
+    // RAM is not zero at power on. Roughly half the cells come up set, in a
+    // pattern that depends on the chips and the board, and some programs
+    // depend on it without meaning to. VICE's default for the C64 (ram.c,
+    // testprogs/C64/raminitpattern): four bytes $00 and four $ff, starting
+    // two bytes in, inverted in $4000-$7fff and $c000-$ffff. VICE also flips
+    // the odd random bit; this does not, so that runs repeat exactly.
+    for (uint32_t a = 0; a < 0x10000; a++) {
+        uint8_t v = (((a + 2) >> 2) & 1) ? 0xff : 0x00;
+        ram[a]    = v ^ (((a >> 14) & 1) ? 0xff : 0x00);
+    }
+
     // Setup Memory for first boot
     initMemAndRegs();
 }
