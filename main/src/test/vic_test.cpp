@@ -1426,12 +1426,36 @@ static void testSpritesCollideUnderTheBorder()
     CHECK((m.vic.vicreg[0x1e] & 0x03) == 0x03, "$d01e is %02x, expected sprites 0 and 1", m.vic.vicreg[0x1e]);
 }
 
+// The same for a sprite over the graphics, $d01f. A skipped frame finds it
+// against the graphics the fast path gives, without drawing the line.
+static void testSpriteHitsGraphicsInASkippedFrame()
+{
+    printf("VIC: a sprite collides with the graphics in a frame that is not drawn\n");
+    Machine m;
+    for (int i = 0; i < 63; i++) ram[0x0800 + i] = 0xff;
+    ram[0x0400 + 1016] = 0x20;
+    for (int i = 0; i < 1000; i++) ram[0x0400 + i] = 0x01;
+    uint8_t saved[8];
+    memcpy(saved, charset_rom + 8, 8);
+    memset(charset_rom + 8, 0xff, 8);
+    m.vic.vicreg[0x15] = 0x01;
+    m.vic.vicreg[0x00] = 0x60;
+    m.vic.vicreg[0x01] = 0x80;
+    m.vic.vicreg[0x1f]      = 0;
+    m.vic.skipDraw          = true;
+    m.vic.collisionsWatched = true;
+    m.drawFrame();
+    memcpy(charset_rom + 8, saved, 8);
+    CHECK((m.vic.vicreg[0x1f] & 0x01) == 0x01, "$d01f is %02x, expected sprite 0", m.vic.vicreg[0x1f]);
+}
+
 static void testSpritesCollideInASkippedFrame()
 {
     printf("VIC: sprites collide in a frame that is not drawn\n");
     Machine m;
     overlappingSprites(m, 0x80);
-    m.vic.skipDraw = true;
+    m.vic.skipDraw          = true;
+    m.vic.collisionsWatched = true;
     m.drawFrame();
     CHECK((m.vic.vicreg[0x1e] & 0x03) == 0x03, "$d01e is %02x, expected sprites 0 and 1", m.vic.vicreg[0x1e]);
 }
@@ -1650,6 +1674,7 @@ int main()
     testSpriteColourWrittenMidSprite(false);
     testSpriteExpandedMidSprite();
     testSpritesCollideInASkippedFrame();
+    testSpriteHitsGraphicsInASkippedFrame();
     testLightPenLatches();
     testLightPenLastLine();
     printf("\n%d checks, %d failures\n", checks, failures);

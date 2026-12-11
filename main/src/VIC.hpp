@@ -298,6 +298,10 @@ class VIC {
     // Set for a frame the emulation has no time to draw: the VIC still
     // fetches and counts as ever, but no pixel is written.
     bool    skipDraw = false;
+    // The program has read $d01e or $d01f, or enabled a collision interrupt.
+    // Until it has, nothing can see a collision, and a frame that is not
+    // drawn need not look for them.
+    bool    collisionsWatched = false;
     uint8_t skipRun  = 0;  // frames skipped in a row
 
     uint8_t* colormap;

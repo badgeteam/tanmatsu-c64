@@ -1138,6 +1138,7 @@ void VIC::initVarsAndRegs()
     }
     vicreg[0x11] = 0x1b;
     vicreg[0x16] = 0xc8;
+    collisionsWatched = false;
     vicreg[0x18] = 0x15;
     vicreg[0x19] = 0x71;
     vicreg[0x1a] = 0xf0;
@@ -1761,12 +1762,17 @@ void IRAM_ATTR VIC::drawRasterline()
     uint16_t line = rasterline;
     uint8_t  d011 = vicreg[0x11];
     verticalBorder = verticalBorderFor(line);
-    // A frame the emulation is too far behind to show is not drawn, but a
-    // line with a sprite on it still is: a game reads the collisions.
-    bool skip = skipDraw && (spDisp == 0);
+    // A frame the emulation is too far behind to show is not drawn. A line
+    // with a sprite on it still has its collisions found, if the program
+    // looks at them, but only those: the fast path gives the graphics they
+    // are found against, and nothing is coloured in. Drawing such a line in
+    // full on every frame cost what skipping was meant to save (kloten has
+    // sprites on most lines, and never reads a collision).
+    bool skip        = skipDraw;
+    bool collideOnly = skipDraw && spDisp && collisionsWatched;
     // The framebuffer holds raster lines $33..$fa, the 25 row window.
     bool    inFrame = (line >= 0x33) && (line <= 0xfa);
-    bool    visible = inFrame && !verticalBorder && !skip;
+    bool    visible = inFrame && !verticalBorder && (!skip || collideOnly);
     uint8_t dline   = line - 0x33;
 
     // A frame nobody will see only needs the counters, and the fast path
@@ -1824,6 +1830,14 @@ void IRAM_ATTR VIC::drawRasterline()
         }
     }
 
+    if (onScreen && collideOnly) {
+        // drawGraphics() has left the window's graphics in the buffer, and
+        // cleared the rest. Under the upper and lower border there are none.
+        if (!inFrame || verticalBorder) {
+            memset(spritedatacollBuf, false, sizeof(spritedatacollBuf));
+        }
+        drawSprites(nullptr);
+    }
     if (!onScreen && spDisp) {
         // Off the picture, but sprites collide there all the same, with
         // each other only: the graphics are cut off by the upper and lower

@@ -72,6 +72,9 @@ uint8_t CPUC64::getMem(uint16_t addr) {
         // ** VIC **
         if (addr <= 0xd3ff) {
             uint8_t vicidx = (addr - 0xd000) % 0x40;
+            if ((vicidx == 0x1e) || (vicidx == 0x1f)) {
+                vic->collisionsWatched = true;
+            }
             if (vicidx == 0x1e) {
                 // The sprites collide pixel by pixel as the beam goes: a read
                 // during the line sees the collisions the beam has passed.
@@ -653,6 +656,9 @@ void CPUC64::setMem(uint16_t addr, uint8_t val) {
             } else if ((vicidx == 0x1e) || (vicidx == 0x1f)) {
                 vic->vicreg[vicidx] = 0;
             } else if (vicidx == 0x1a) {
+                if (val & 0x06) {
+                    vic->collisionsWatched = true;
+                }
                 // Bit 7 of $d019 follows whether an enabled interrupt is
                 // pending.
                 vic->vicreg[0x1a] = val;

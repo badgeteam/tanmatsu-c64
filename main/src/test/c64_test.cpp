@@ -915,6 +915,24 @@ static void testCiaPortKeepsInputBitsWritten()
     cpu.setMem(0xdc01, 0x00);
 }
 
+// A skipped frame looks for collisions only once the program has shown it
+// cares: read $d01e or $d01f, or enabled a collision interrupt.
+static void testCollisionsWatched()
+{
+    printf("Reading a collision register or enabling its interrupt marks collisions as watched\n");
+    for (uint16_t a : {0xd01e, 0xd01f}) {
+        vic.collisionsWatched = false;
+        cpu.getMem(a);
+        CHECK(vic.collisionsWatched, "a read of $%04x leaves collisions unwatched", a);
+    }
+    vic.collisionsWatched = false;
+    cpu.setMem(0xd01a, 0x01);
+    CHECK(!vic.collisionsWatched, "the raster interrupt alone marks collisions as watched");
+    cpu.setMem(0xd01a, 0x04);
+    CHECK(vic.collisionsWatched, "enabling the sprite-sprite interrupt leaves collisions unwatched");
+    cpu.setMem(0xd01a, 0x00);
+}
+
 int main()
 {
     printf("the C64's view of the VIC registers\n\n");
@@ -926,6 +944,7 @@ int main()
     testPowerOnRamPattern();
     testCiaPortBResetsToZero();
     testCiaPortKeepsInputBitsWritten();
+    testCollisionsWatched();
     testUnusedBitsReadAsOne();
     testCompareOnWrite();
     testRmwFirstWrite();
