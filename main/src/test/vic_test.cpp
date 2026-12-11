@@ -1076,6 +1076,51 @@ static void testSpriteZeroStartedLateReadsFF()
     CHECK(m.px(row + 1, 56) == bg, "the second line also starts with $ff");
 }
 
+// A read of $d01e during a line takes the collisions the beam has passed
+// and leaves the rest of the line's to come. It clears the register only
+// after the VIC has drawn the next cycle, so a collision within twelve pixels
+// of the read is lost (VICE's spritevssprite and
+// sprite-sprite-collision-cycle). Sprites 0 and 1 overlap by one pixel, at
+// beam position 219, and the read is in their last line.
+static int16_t collisionReadAt;
+static uint8_t collisionRead;
+static void testCollisionReadMidLine(int16_t to, uint8_t left)
+{
+    printf("VIC: $d01e read mid-line up to beam %d leaves $%02x\n", to, left);
+    Machine m;
+    overlappingSprites(m, 0x80);
+    m.vic.vicreg[0x02] = 0x60 + 23;
+    collisionReadAt    = to;
+    collisionRead      = 0;
+    m.drawFrame([](VIC& v, int raster) {
+        if (raster == 0x95) {
+            collisionRead = v.readSpriteSpriteCollisions(collisionReadAt);
+        }
+    });
+    CHECK(collisionRead == 0x03, "the read gave $%02x, expected the lines before", collisionRead);
+    CHECK(m.vic.vicreg[0x1e] == left, "$d01e is $%02x after the frame, expected $%02x", m.vic.vicreg[0x1e], left);
+}
+
+// Collisions the read takes still raise the interrupt: they happened before
+// it. Here the read takes all there are, at the end of the first line.
+static void testCollisionReadRaisesInterrupt()
+{
+    printf("VIC: collisions a mid-line $d01e read takes raise the interrupt\n");
+    Machine m;
+    overlappingSprites(m, 0x80);
+    m.vic.vicreg[0x1a] = 0x04;
+    m.drawFrame([](VIC& v, int raster) {
+        if (raster == 0x81) {
+            v.vicreg[0x19] = 0;
+            collisionRead  = v.readSpriteSpriteCollisions(0x7fff);
+        } else if (raster > 0x81) {
+            v.vicreg[0x02] = 0xc0;  // sprite 1 away from sprite 0
+        }
+    });
+    CHECK(collisionRead == 0x03, "the read gave $%02x, expected sprites 0 and 1", collisionRead);
+    CHECK((m.vic.vicreg[0x19] & 0x84) == 0x84, "$d019 is $%02x, expected the interrupt", m.vic.vicreg[0x19]);
+}
+
 static void testSpritesCollideUnderTheBorder()
 {
     printf("VIC: sprites under the lower border still collide with each other\n");
@@ -1286,6 +1331,11 @@ int main()
     testMulticolourSwitchedOnMidCycle();
     testOpenBorderInBitmapKeepsCharacter();
     testLowestSpriteDecidesPriority();
+    testCollisionReadMidLine(200, 0x03);  // the overlap is still to come
+    testCollisionReadMidLine(210, 0x00);  // within the twelve pixels lost
+    testCollisionReadMidLine(300, 0x00);  // the read took it
+    testCollisionReadMidLine(0x7fff, 0x00);  // read at the end of the line
+    testCollisionReadRaisesInterrupt();
     testSpriteDmaCheckedInCycle55();
     testSpriteZeroStartedLateReadsFF();
     testOpenRightBorderPerCycle();

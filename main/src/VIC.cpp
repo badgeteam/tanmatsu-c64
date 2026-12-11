@@ -431,11 +431,11 @@ void VIC::drawSpriteLine(uint8_t bitnr, int16_t xpos, uint16_t* row, const uint8
         }
         int16_t x = xpos + p;
         if (spritedatacoll[x]) {
-            vicreg[0x1f] |= bitnr;  // sprite - data collision
+            collideSD(bitnr, x);  // sprite - data collision
         }
         uint8_t sprcoll = spritespritecoll[x];
         if (sprcoll != 0) {
-            vicreg[0x1e] |= sprcoll | bitnr;  // sprite - sprite collision
+            collideSS(sprcoll | bitnr, x);  // sprite - sprite collision
         }
         spritespritecoll[x] = sprcoll | bitnr;
         if (row != nullptr) {
@@ -785,11 +785,11 @@ void VIC::drawSpriteSplit(uint8_t nr, int16_t at, uint16_t* row, const uint8_t* 
             continue;
         }
         if (spritedatacoll[x]) {
-            vicreg[0x1f] |= m;
+            collideSD(m, x);
         }
         uint8_t sprcoll = spritespritecoll[x];
         if (sprcoll != 0) {
-            vicreg[0x1e] |= sprcoll | m;
+            collideSS(sprcoll | m, x);
         }
         spritespritecoll[x] = sprcoll | m;
         if (row != nullptr) {
@@ -906,8 +906,51 @@ void VIC::drawLateSprites()
     numLateSprites = 0;
 }
 
+// A read of $d01e during the line, before it is drawn: the sprite-sprite
+// collisions of this line from the last such read up to the beam position
+// `to` are in the register already on the chip. Found by running the
+// sprites over the line without drawing, as far as `to`. The rest of the
+// line adds its own when it is drawn.
+uint8_t VIC::readSpriteSpriteCollisions(int16_t to)
+{
+    uint8_t got = 0;
+    if ((spDisp | (vicreg[0x15] & 0x07)) && (to > ssReadBeam)) {
+        uint8_t* out   = ssOut;
+        int16_t  from  = ssFrom;
+        int16_t  limit = ssTo;
+        ssOut          = &got;
+        ssFrom         = ssReadBeam;
+        ssTo           = to;
+        memset(spritedatacollBuf, false, sizeof(spritedatacollBuf));
+        probing = true;
+        drawSprites(nullptr);
+        probing        = false;
+        numLateSprites = 0;
+        ssOut          = out;
+        ssFrom         = from;
+        ssTo           = limit;
+        // They happened before the read, and raised the interrupt then.
+        if (got != 0) {
+            vicreg[0x19] |= (vicreg[0x1a] & 4) ? 0x84 : 0x04;
+        }
+    }
+    // The read clears the register only after the VIC has drawn the next
+    // cycle's pixels, so their collisions are lost: up to the end of that
+    // cycle, twelve pixels on (VICE, clear_collisions in vicii-cycle.c). A
+    // read at the end of the line has taken all of it.
+    if (to > ssReadBeam) {
+        ssReadBeam = (to >= 0x7fff - 12) ? 0x7fff : to + 12;
+    }
+    uint8_t val    = vicreg[0x1e] | got;
+    vicreg[0x1e]   = 0;
+    return val;
+}
+
 void VIC::raiseCollisions()
 {
+    if (probing) {
+        return;
+    }
     if (vicreg[0x1f] != 0) {
         if (vicreg[0x1a] & 2) {
             vicreg[0x19] |= 0x82;
@@ -1073,6 +1116,7 @@ uint8_t VIC::nextRasterline()
     dmaCheckKept55 = false;
     numSpEvents    = 0;
     numSpRegWrites = 0;
+    ssReadBeam     = 0;  // no read of $d01e in this line yet
     // The CPU decides on its own when the bad line takes the bus; see
     // CPUC64::run().
     return 0;
@@ -1489,6 +1533,9 @@ bool VIC::verticalBorderFor(uint16_t line)
 // column at a time.
 void IRAM_ATTR VIC::drawRasterline()
 {
+    // The sprite-sprite collisions a read of $d01e during the line has
+    // given, or lost, are not the register's any more.
+    ssFrom        = ssReadBeam;
     uint16_t line = rasterline;
     uint8_t  d011 = vicreg[0x11];
     verticalBorder = verticalBorderFor(line);

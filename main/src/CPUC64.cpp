@@ -73,7 +73,16 @@ uint8_t CPUC64::getMem(uint16_t addr) {
         // ** VIC **
         if (addr <= 0xd3ff) {
             uint8_t vicidx = (addr - 0xd000) % 0x40;
-            if ((vicidx == 0x1e) || (vicidx == 0x1f)) {
+            if (vicidx == 0x1e) {
+                // The sprites collide pixel by pixel as the beam goes: a read
+                // during the line sees the collisions the beam has passed.
+                // The read in cycle c sees up to where an X written then
+                // would take effect: 8 * c - 4, VICE's
+                // sprite-sprite-collision-cycle.
+                int     rc = numofcycles + 3;  // an absolute read's last cycle
+                int16_t to = (rc >= 63) ? 0x7fff : (int16_t)(8 * rc - 4);
+                return vic->readSpriteSpriteCollisions(to);
+            } else if (vicidx == 0x1f) {
                 uint8_t val         = vic->vicreg[vicidx];
                 vic->vicreg[vicidx] = 0;
                 return val;

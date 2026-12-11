@@ -136,6 +136,27 @@ class VIC {
     uint8_t              spriteColourAt(uint8_t reg, int16_t x) const;
     void                 drawLateSprites();
     void                 raiseCollisions();
+    // Sprite collisions count into the registers by where in the line they
+    // happen, so that a read of $d01e during the line takes the ones before
+    // it and leaves the rest. Window pixel x is beam position x + 124.
+    uint8_t*             ssOut      = &vicreg[0x1e];
+    int16_t              ssFrom     = 0;
+    int16_t              ssTo       = 0x7fff;
+    int16_t              ssReadBeam = 0;
+    bool                 probing    = false;
+    void                 collideSS(uint8_t bits, int16_t x)
+    {
+        int16_t b = x + 124;
+        if ((b >= ssFrom) && (b < ssTo)) {
+            *ssOut |= bits;
+        }
+    }
+    void                 collideSD(uint8_t bits, int16_t x)
+    {
+        if (!probing) {
+            vicreg[0x1f] |= bits;
+        }
+    }
     struct LateSprite {
         uint8_t nr;
         int16_t at;
@@ -281,6 +302,9 @@ class VIC {
     // 3 to 7 for the next line). The second is a prediction made as the line
     // starts, from the state the sprites are in then.
     uint8_t spriteFetchHead() const { return spDma; }
+    // Reads $d01e during the line: what the line has collided before beam
+    // position `to`, and the register, which the read clears.
+    uint8_t readSpriteSpriteCollisions(int16_t to);
     // Whether only cycle 56's check starts sprite 0's DMA in this line.
     bool    spriteZeroLateStart() const
     {
