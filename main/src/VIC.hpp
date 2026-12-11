@@ -41,9 +41,14 @@ class VIC {
     // The display window inside frame: row y, column x is bitmap[y * ROW + x].
     uint16_t* bitmap;
     // Indexed by the pixel's X in the window, -40 to 359.
-    uint8_t   spritespritecollBuf[FRAME_W];
+    // The sprites collide with each other all along the line, not only in
+    // the part of it drawn, so by beam position. A sprite that runs on past
+    // the end of the line meets those that start the next one: what it left
+    // past 504 is carried into the next line (VICE's spritegap).
+    uint8_t   spritespritecoll[504 + 48];
+    uint8_t   spriteCollCarry[48];
+    bool      spriteCollDrawn = false;
     bool      spritedatacollBuf[FRAME_W];
-    uint8_t*  spritespritecoll = spritespritecollBuf + WIN_X;
     bool*     spritedatacoll   = spritedatacollBuf + WIN_X;
     void      drawIdleRow(uint16_t* row);
     uint8_t       startbyte;
@@ -82,7 +87,7 @@ class VIC {
     void        drawIdleMode(uint8_t bgColor, uint8_t line, uint8_t dx, bool ecm, bool bmm, bool mcm);
     void        drawBlackLine(uint8_t line);
     void drawSpriteLine(uint8_t bitnr, int16_t xpos, uint16_t* row, const uint8_t* data, bool multicolour, bool wide,
-                        bool behind, uint8_t color, uint8_t color01, uint8_t color11);
+                        bool behind, uint8_t color, uint8_t color01, uint8_t color11, int16_t at, int16_t halt);
 
     // row is the line's display window origin, so the border is at -40.
     void    drawSprites(uint16_t* row);
@@ -97,6 +102,9 @@ class VIC {
     uint8_t spDma = 0, spDisp = 0, spAdv = 0;
     uint8_t mcbase[8] = {}, mc[8] = {};
     uint8_t spData[8][3] = {};
+    // spData as it was in the line before: sprites 3 to 7 fetch at the start
+    // of the line, so up to their fetch they still show this.
+    uint8_t spDataBefore[8][3] = {};
     struct SpriteEvent {
         uint8_t cycle;
         uint8_t val;
@@ -132,21 +140,24 @@ class VIC {
     static int16_t       writeBeam(uint8_t cycle);
     int16_t              spriteTrigger(uint8_t nr, int16_t from);
     void                 drawSpriteAt(uint8_t nr, int16_t at, uint16_t* row, const uint8_t* data);
+    static int16_t       spriteHaltPixel(uint8_t nr, int16_t at);
+    uint8_t              displayNext() const;
+    static bool          spriteHalted(uint8_t nr, int16_t at);
+    int16_t              firstTrigger(uint8_t nr, int16_t from);
     void                 drawSpriteSplit(uint8_t nr, int16_t at, uint16_t* row, const uint8_t* data);
     uint8_t              spriteColourAt(uint8_t reg, int16_t x) const;
     void                 drawLateSprites();
     void                 raiseCollisions();
     // Sprite collisions count into the registers by where in the line they
     // happen, so that a read of $d01e during the line takes the ones before
-    // it and leaves the rest. Window pixel x is beam position x + 124.
+    // it and leaves the rest, by beam position.
     uint8_t*             ssOut      = &vicreg[0x1e];
     int16_t              ssFrom     = 0;
     int16_t              ssTo       = 0x7fff;
     int16_t              ssReadBeam = 0;
     bool                 probing    = false;
-    void                 collideSS(uint8_t bits, int16_t x)
+    void                 collideSS(uint8_t bits, int16_t b)
     {
-        int16_t b = x + 124;
         if ((b >= ssFrom) && (b < ssTo)) {
             *ssOut |= bits;
         }

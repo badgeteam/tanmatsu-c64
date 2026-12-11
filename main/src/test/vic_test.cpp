@@ -1121,6 +1121,125 @@ static void testCollisionReadRaisesInterrupt()
     CHECK((m.vic.vicreg[0x19] & 0x84) == 0x84, "$d019 is $%02x, expected the interrupt", m.vic.vicreg[0x19]);
 }
 
+// Sprite 0 with one pixel set in every row, its second, at X, and sprite 1
+// with its first set at X + 1: the two pixels meet at X + 1, wherever in the
+// line that is. $d01e as the frame leaves it.
+static uint8_t collideAtX(uint16_t x)
+{
+    Machine m;
+    memset(ram + 0x0800, 0, 128);
+    for (int r = 0; r < 21; r++) {
+        ram[0x0800 + 3 * r] = 0x40;
+        ram[0x0840 + 3 * r] = 0x80;
+    }
+    ram[0x0400 + 1016] = 0x20;
+    ram[0x0400 + 1017] = 0x21;
+    m.vic.vicreg[0x15] = 0x03;
+    m.vic.vicreg[0x00] = x & 0xff;
+    m.vic.vicreg[0x02] = (x + 1) & 0xff;
+    m.vic.vicreg[0x10] = ((x & 0x100) ? 1 : 0) | (((x + 1) & 0x100) ? 2 : 0);
+    m.vic.vicreg[0x01] = 0x80;
+    m.vic.vicreg[0x03] = 0x80;
+    m.vic.vicreg[0x1e] = 0;
+    m.drawFrame();
+    return m.vic.vicreg[0x1e];
+}
+
+// The sprites collide all along the line, outside what is drawn too, but a
+// sprite's own DMA halts its shift register and then ends it, and it does not
+// start while halted. Sprite 0 is halted from X $163 to $16e, sprite 1 from
+// $173 to $17e (VICE's spritegap2, the real chips' log, which gives sprite
+// 1's X). At X $193 sprite 0 runs on into the next line, where sprite 1
+// starts.
+static void testSpritesCollideAllAlongTheLine()
+{
+    printf("VIC: sprites collide along the whole line, but not in their DMA halt\n");
+    static const struct {
+        uint16_t x;
+        bool     hit;
+    } cases[] = {{0x001, true},  {0x161, true},  {0x162, false}, {0x16e, false}, {0x16f, true},
+                 {0x171, true},  {0x172, false}, {0x17d, false}, {0x17e, true},  {0x190, true},
+                 {0x193, true},  {0x194, true},  {0x1c0, true},  {0x1f6, true}};
+    for (const auto& c : cases) {
+        uint8_t got = collideAtX(c.x);
+        CHECK((got == 0x03) == c.hit, "X $%03x: $d01e is $%02x, expected %s", c.x, got, c.hit ? "$03" : "$00");
+    }
+}
+
+// Sprite 0 solid at X $150 runs into its own DMA halt at X $163: it holds
+// the pixel it had for seven pixels, to $169, and ends. Sprite 1 has only
+// its first pixel set.
+static uint8_t collideWithHeldPixel(uint16_t x1)
+{
+    Machine m;
+    memset(ram + 0x0800, 0xff, 63);
+    memset(ram + 0x0840, 0, 64);
+    for (int r = 0; r < 21; r++) {
+        ram[0x0840 + 3 * r] = 0x80;
+    }
+    ram[0x0400 + 1016] = 0x20;
+    ram[0x0400 + 1017] = 0x21;
+    m.vic.vicreg[0x15] = 0x03;
+    m.vic.vicreg[0x00] = 0x50;
+    m.vic.vicreg[0x02] = x1 & 0xff;
+    m.vic.vicreg[0x10] = 0x03;
+    m.vic.vicreg[0x01] = 0x80;
+    m.vic.vicreg[0x03] = 0x80;
+    m.vic.vicreg[0x1e] = 0;
+    m.drawFrame();
+    return m.vic.vicreg[0x1e];
+}
+
+static void testSpriteHeldByItsDma()
+{
+    printf("VIC: a sprite halted by its own DMA holds its pixel for seven pixels\n");
+    CHECK(collideWithHeldPixel(0x169) == 0x03, "sprite 0 did not hold its pixel to X $169");
+    CHECK(collideWithHeldPixel(0x16a) == 0x00, "sprite 0 still showed at X $16a");
+}
+
+// Sprites a and b, both at X x, with only their first pixel of one row set,
+// row 20 unless said otherwise: they collide only if they show that row in
+// the same line. $d01e as the frame leaves it.
+static uint8_t collideLastRow(uint8_t a, uint8_t b, uint16_t x, int row = 20)
+{
+    Machine m;
+    memset(ram + 0x0800, 0, 64);
+    ram[0x0800 + 3 * row] = 0x80;
+    for (uint8_t nr : {a, b}) {
+        ram[0x0400 + 1016 + nr]     = 0x20;
+        m.vic.vicreg[nr * 2]        = x & 0xff;
+        m.vic.vicreg[nr * 2 + 1]    = 0x80;
+        m.vic.vicreg[0x10]         |= (x & 0x100) ? (1 << nr) : 0;
+    }
+    m.vic.vicreg[0x15] = (1 << a) | (1 << b);
+    m.vic.vicreg[0x1e] = 0;
+    m.drawFrame();
+    return m.vic.vicreg[0x1e];
+}
+
+// Sprites 4 to 7 fetch at the start of the line, sprite 4 from X $1a3.
+// Started before that, it shows the row it fetched in the line before, so a
+// line after sprite 0 does (VICE's spritegap3, the real chips' log). Its
+// display is off by the line after row 20, so that row never shows.
+static void testSpriteBeforeItsFetchShowsTheRowBefore()
+{
+    printf("VIC: sprite 4 started before its fetch shows the row before\n");
+    CHECK(collideLastRow(0, 4, 0x194) == 0x00, "sprites 0 and 4 at X $194 showed row 20 in the same line");
+    CHECK(collideLastRow(0, 4, 0x1b0) == 0x11, "sprites 0 and 4 at X $1b0 did not collide");
+    CHECK(collideLastRow(4, 5, 0x194, 19) == 0x30, "sprites 4 and 5 at X $194 did not collide in row 19");
+}
+
+// The VIC takes the sprite display bits at X $164. In the line where a
+// sprite's DMA has ended, one started from there on is not shown: row 20 of
+// sprites at X $170 never shows, though at X $150 it does (VICE's
+// spritegap3, the real chips' log).
+static void testSpriteDisplayEndsAtX164()
+{
+    printf("VIC: a sprite in its last line is not shown from X $164 on\n");
+    CHECK(collideLastRow(1, 2, 0x150) == 0x06, "sprites 1 and 2 at X $150 did not collide");
+    CHECK(collideLastRow(1, 2, 0x170) == 0x00, "sprites 1 and 2 at X $170 showed row 20");
+}
+
 static void testSpritesCollideUnderTheBorder()
 {
     printf("VIC: sprites under the lower border still collide with each other\n");
@@ -1336,6 +1455,10 @@ int main()
     testCollisionReadMidLine(300, 0x00);  // the read took it
     testCollisionReadMidLine(0x7fff, 0x00);  // read at the end of the line
     testCollisionReadRaisesInterrupt();
+    testSpritesCollideAllAlongTheLine();
+    testSpriteHeldByItsDma();
+    testSpriteBeforeItsFetchShowsTheRowBefore();
+    testSpriteDisplayEndsAtX164();
     testSpriteDmaCheckedInCycle55();
     testSpriteZeroStartedLateReadsFF();
     testOpenRightBorderPerCycle();

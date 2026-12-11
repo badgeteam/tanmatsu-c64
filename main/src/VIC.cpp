@@ -23,6 +23,13 @@
 #include "esp_heap_caps.h"
 #include "sid/sid.hpp"
 
+// A sprite's own DMA halts it for HALT_PIXELS pixels, of which it shows the
+// pixel it held for the first HALT_SHOWN: see spriteHaltPixel().
+static const int16_t HALT_PIXELS        = 12;
+static const int16_t HALT_SHOWN         = 7;
+// X $164, where the VIC takes the sprite display bits: see displayNext().
+static const int16_t DISPLAY_CHECK_BEAM = 456;
+
 static const uint16_t* tftColorFromC64ColorArr;
 
 // Which multicolour bit pairs count as foreground, for sprite priority and for
@@ -400,7 +407,7 @@ void VIC::drawIdleMode(uint8_t bgColor, uint8_t line, uint8_t dx, bool ecm, bool
 // colour: 01 is $d025, 10 the sprite's own, 11 $d026. Clipped to the frame
 // pixels pixel by pixel; collisions are counted for every pixel drawn.
 void VIC::drawSpriteLine(uint8_t bitnr, int16_t xpos, uint16_t* row, const uint8_t* data, bool multicolour,
-                         bool wide, bool behind, uint8_t color, uint8_t color01, uint8_t color11)
+                         bool wide, bool behind, uint8_t color, uint8_t color01, uint8_t color11, int16_t at, int16_t halt)
 {
     uint32_t bits = (data[0] << 16) | (data[1] << 8) | data[2];
     if (bits == 0) {
@@ -422,23 +429,26 @@ void VIC::drawSpriteLine(uint8_t bitnr, int16_t xpos, uint16_t* row, const uint8
     uint16_t colors[4] = {0, tftColorFromC64ColorArr[color01], tftColorFromC64ColorArr[color],
                           tftColorFromC64ColorArr[color11]};
     int16_t  width     = wide ? 48 : 24;
-    int16_t  first     = (xpos < -WIN_X) ? (-WIN_X - xpos) : 0;
-    int16_t  last      = (xpos + width > 320 + WIN_X) ? (320 + WIN_X - xpos) : width;
-    for (int16_t p = first; p < last; p++) {
-        uint8_t c = px[wide ? (p >> 1) : p];
+    // From pixel `halt` on, the sprite's own DMA holds the pixel before it
+    // for a while, and then ends the sprite: spriteHaltPixel().
+    int16_t  last      = (halt < width) ? (halt + HALT_SHOWN) : width;
+    for (int16_t p = 0; p < last; p++) {
+        int16_t q = (p < halt) ? p : (halt - 1);
+        uint8_t c = px[wide ? (q >> 1) : q];
         if (c == 0) {
             continue;
         }
-        int16_t x = xpos + p;
-        if (spritedatacoll[x]) {
+        int16_t x       = xpos + p;
+        bool    inFrame = (x >= -(int16_t)WIN_X) && (x < 320 + (int16_t)WIN_X);
+        if (inFrame && spritedatacoll[x]) {
             collideSD(bitnr, x);  // sprite - data collision
         }
-        uint8_t sprcoll = spritespritecoll[x];
+        uint8_t sprcoll = spritespritecoll[at + p];
         if (sprcoll != 0) {
-            collideSS(sprcoll | bitnr, x);  // sprite - sprite collision
+            collideSS(sprcoll | bitnr, at + p);  // sprite - sprite collision
         }
-        spritespritecoll[x] = sprcoll | bitnr;
-        if (row != nullptr) {
+        spritespritecoll[at + p] = sprcoll | bitnr;
+        if ((row != nullptr) && inFrame) {
             if (!(behind && spritedatacoll[x])) {
                 row[x] = colors[c];
             } else if (gfxRow != nullptr) {
@@ -509,6 +519,7 @@ void VIC::recordSpriteYExpand(uint8_t cycle, uint8_t val)
 // the fetches of the data the next line shows.
 void VIC::advanceSprites()
 {
+    memcpy(spDataBefore, spData, sizeof(spData));
     uint8_t mye = startd017;
     uint8_t ev  = 0;
     auto    applyUntil = [&](uint8_t cycle) {
@@ -740,7 +751,8 @@ void VIC::drawSpriteSplit(uint8_t nr, int16_t at, uint16_t* row, const uint8_t* 
     if (x0 > 400) {
         x0 -= 504;
     }
-    for (int16_t p = 0; (sbuf != 0) || (pixel != 0); p++) {
+    int16_t halt = spriteHaltPixel(nr, at);
+    for (int16_t p = 0; ((sbuf != 0) || (pixel != 0)) && (p < halt + HALT_SHOWN); p++) {
         int16_t b = at + p;
         for (; next < numSpRegWrites; next++) {
             const SpriteRegWrite& w = spRegWrites[next];
@@ -766,7 +778,9 @@ void VIC::drawSpriteSplit(uint8_t nr, int16_t at, uint16_t* row, const uint8_t* 
                 mcb = w.val;
             }
         }
-        if (expFlop) {
+        if (p >= halt) {
+            // Held by the sprite's own DMA: no shift, the same pixel.
+        } else if (expFlop) {
             if (mcb & m) {
                 if (mcFlop) {
                     pixel = (sbuf >> 22) & 3;
@@ -779,20 +793,23 @@ void VIC::drawSpriteSplit(uint8_t nr, int16_t at, uint16_t* row, const uint8_t* 
             }
             sbuf = (sbuf << 1) & 0xffffff;
         }
-        expFlop = (exp & m) ? !expFlop : true;
+        if (p < halt) {
+            expFlop = (exp & m) ? !expFlop : true;
+        }
         int16_t x = x0 + p;
-        if ((pixel == 0) || (x < -(int16_t)WIN_X) || (x >= 320 + (int16_t)WIN_X)) {
+        if (pixel == 0) {
             continue;
         }
-        if (spritedatacoll[x]) {
+        bool inFrame = (x >= -(int16_t)WIN_X) && (x < 320 + (int16_t)WIN_X);
+        if (inFrame && spritedatacoll[x]) {
             collideSD(m, x);
         }
-        uint8_t sprcoll = spritespritecoll[x];
+        uint8_t sprcoll = spritespritecoll[b];
         if (sprcoll != 0) {
-            collideSS(sprcoll | m, x);
+            collideSS(sprcoll | m, b);
         }
-        spritespritecoll[x] = sprcoll | m;
-        if (row != nullptr) {
+        spritespritecoll[b] = sprcoll | m;
+        if ((row != nullptr) && inFrame) {
             if (!((pri & m) && spritedatacoll[x])) {
                 static const uint8_t reg[4] = {0, 0x25, 0, 0x26};
                 row[x] = tftColorFromC64ColorArr[spriteColourAt((pixel == 2) ? 0x27 + nr : reg[pixel], x)];
@@ -834,12 +851,62 @@ void VIC::drawSpriteAt(uint8_t nr, int16_t at, uint16_t* row, const uint8_t* dat
     }
     uint8_t m = 1 << nr;
     drawSpriteLine(m, x, row, data, r[0x1c] & m, r[0x1d] & m, r[0x1b] & m, r[0x27 + nr] & 0x0f, r[0x25] & 0x0f,
-                   r[0x26] & 0x0f);
+                   r[0x26] & 0x0f, at, spriteHaltPixel(nr, at));
+}
+
+// Where in the line sprite nr's own DMA halts its shift register: from
+// pixel 3 of its pointer fetch, X $163 for sprite 0 and 16 on for each of
+// the others, to the end of its data fetch, HALT_PIXELS on. The pixel it
+// held shows on for HALT_SHOWN pixels, and then the sprite ends. While it is
+// halted it does not start. VICE, draw_sprites8() in vicii-draw-cycle.c, and
+// the real chips in VICE's spritegap testprogs.
+static int16_t haltBeam(uint8_t nr)
+{
+    return (455 + 16 * nr) % 504;
+}
+
+// The pixel of sprite nr, started at beam position `at`, at which its DMA
+// halts it, the next one along: the line wraps into the next at 504.
+int16_t VIC::spriteHaltPixel(uint8_t nr, int16_t at)
+{
+    int16_t hs = haltBeam(nr);
+    return ((hs > at) ? hs : (hs + 504)) - at;
+}
+
+bool VIC::spriteHalted(uint8_t nr, int16_t at)
+{
+    // Sprite 3's runs on from the last pixel of the line into the next.
+    int16_t hs = haltBeam(nr);
+    return ((at >= hs) && (at < hs + HALT_PIXELS)) || (at < hs + HALT_PIXELS - 504);
+}
+
+// spriteTrigger(), but not where the sprite is halted: the X compare there
+// does nothing, and only a later X can start it.
+int16_t VIC::firstTrigger(uint8_t nr, int16_t from)
+{
+    int16_t at = spriteTrigger(nr, from);
+    if ((at >= 0) && spriteHalted(nr, at)) {
+        at = (numSpRegWrites != 0) ? spriteTrigger(nr, (haltBeam(nr) + HALT_PIXELS) % 504) : -1;
+    }
+    return at;
+}
+
+// Which sprites are shown from X $164 on, pixel 4 of cycle 58, where the
+// VIC takes the display bits it has just updated: on for those whose DMA
+// runs on or starts, off for one whose DMA ended in cycle 16 of this line
+// (VICE, draw_sprites8(), and the real chips in VICE's spritegap3).
+uint8_t VIC::displayNext() const
+{
+    uint8_t late;
+    uint8_t starts = dmaStartMask(rasterline & 0xff, late);
+    return (spDisp & spriteFetchTail()) | starts;
 }
 
 void VIC::drawSprites(uint16_t* row)
 {
-    memset(spritespritecollBuf, 0, sizeof(spritespritecollBuf));
+    memcpy(spritespritecoll, spriteCollCarry, sizeof(spriteCollCarry));
+    memset(spritespritecoll + sizeof(spriteCollCarry), 0, sizeof(spritespritecoll) - sizeof(spriteCollCarry));
+    spriteCollDrawn = spriteCollDrawn || !probing;
     numLateSprites = 0;
     lateRow        = row;
     // Shown with last line's data, or, sprites 0 to 2 only, with this line's.
@@ -861,9 +928,9 @@ void VIC::drawSprites(uint16_t* row)
         int16_t at;
         if (numSpRegWrites == 0) {
             uint16_t x = vicreg[nr * 2] | ((vicreg[0x10] & m) ? 0x100 : 0);
-            at         = (x < 0x1f8) ? xBeam(x) : -1;
+            at         = ((x < 0x1f8) && !spriteHalted(nr, xBeam(x))) ? xBeam(x) : -1;
         } else {
-            at = spriteTrigger(nr, 0);
+            at = firstTrigger(nr, 0);
         }
         if (at < 0) {
             continue;
@@ -873,15 +940,17 @@ void VIC::drawSprites(uint16_t* row)
             lateSprites[numLateSprites++] = {(uint8_t)nr, at};
             continue;
         }
-        // What the sequencer fetched at the end of the line before.
-        if (spDisp & m) {
-            drawSpriteAt(nr, at, row, spData[nr]);
+        // What the sequencer fetched at the end of the line before. Sprites
+        // 4 to 7 fetch at the start of this one, from beam 16 * nr - 49 on:
+        // started before that, they show the row before (VICE's spritegap3).
+        if (((at < DISPLAY_CHECK_BEAM) ? spDisp : displayNext()) & m) {
+            drawSpriteAt(nr, at, row, ((nr >= 4) && (at < 16 * nr - 49)) ? spDataBefore[nr] : spData[nr]);
         }
         // Moved on after showing, it can start again once the fetch has
         // refilled it: the nine sprite trick of Krestage 3.
         if (numSpRegWrites != 0) {
             int16_t width = (startSpRegs[0x1d] & m) ? 48 : 24;
-            int16_t again = spriteTrigger(nr, std::max<int16_t>(at + width, freshBeam(nr)));
+            int16_t again = firstTrigger(nr, std::max<int16_t>(at + width, freshBeam(nr)));
             if (again >= 0) {
                 lateSprites[numLateSprites++] = {(uint8_t)nr, again};
             }
@@ -1117,6 +1186,12 @@ uint8_t VIC::nextRasterline()
     numSpEvents    = 0;
     numSpRegWrites = 0;
     ssReadBeam     = 0;  // no read of $d01e in this line yet
+    if (spriteCollDrawn) {
+        memcpy(spriteCollCarry, spritespritecoll + 504, sizeof(spriteCollCarry));
+    } else {
+        memset(spriteCollCarry, 0, sizeof(spriteCollCarry));
+    }
+    spriteCollDrawn = false;
     // The CPU decides on its own when the bad line takes the bus; see
     // CPUC64::run().
     return 0;
