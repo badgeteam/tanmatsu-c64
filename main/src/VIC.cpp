@@ -2010,6 +2010,75 @@ void VIC::pixelSequencer(uint8_t* src, uint16_t end, const uint8_t* gfx, const u
         D02X_EXT, D02X_EXT, CBUF,     CBUF,     // extended background colour
         NONE,     NONE,     NONE,     NONE,     NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE,
     };
+    auto colourOf = [](uint8_t cc, uint8_t vbuf, uint8_t cbuf) -> uint8_t {
+        switch (cc) {
+            case VBUF_L:   return SRC_COLOUR | (vbuf & 15);
+            case VBUF_H:   return SRC_COLOUR | (vbuf >> 4);
+            case CBUF:     return SRC_COLOUR | (cbuf & 15);
+            case CBUF_MC:  return SRC_COLOUR | (cbuf & 7);
+            case D02X_EXT: return vbuf >> 6;
+            case NONE:     return SRC_COLOUR;
+            default:       return cc;
+        }
+    };
+    // Most lines that come here change only colours: the mode and XSCROLL
+    // stay as they are for the whole line. Then every column is latched at
+    // the same pixel and decoded the same way, and the loop below comes down
+    // to this, which gives the same pixels for a fraction of the work. A
+    // raster bar on every line is what makes it matter (kloten).
+    bool steady = true;
+    for (uint8_t i = 2; i < 44; i++) {
+        steady = steady && (modeAt[i] == modeAt[1]);
+    }
+    for (uint8_t g = 1; g < 40; g++) {
+        steady = steady && (xs[g] == xs[0]);
+    }
+    if (steady) {
+        uint8_t  vm11  = modeAt[1] & 6;
+        uint8_t  vm16  = modeAt[1] & 1;
+        uint8_t  base  = (vm11 | vm16) << 2;
+        uint8_t  latch = xs[0];
+        uint16_t last  = std::min<uint16_t>(end, 41 * 8);
+        // Before the first column is latched the sequencer shifts out zeroes.
+        uint8_t  c0    = colourOf(colours[base], 0, 0);
+        uint16_t x     = 0;
+        for (; (x < latch) && (x < last); x++) {
+            src[x]            = c0;
+            spritedatacoll[x] = 0;
+        }
+        uint8_t vbuf = 0, cbuf = 0;
+        for (uint8_t g = 0; (g <= 40) && (x < last); g++) {
+            uint8_t gb = 0;
+            if (g < 40) {
+                gb   = gfx[g];
+                vbuf = chr[g];
+                cbuf = col[g];
+            }
+            bool    multiOrBitmap = (vm11 & 2) || (cbuf & 8);
+            uint8_t c[4];
+            for (uint8_t p = 0; p < 4; p++) {
+                c[p] = colourOf(colours[base | p], vbuf, cbuf);
+            }
+            uint8_t pix[8];
+            if (vm16 && multiOrBitmap) {
+                for (uint8_t b = 0; b < 8; b += 2) {
+                    pix[b] = pix[b + 1] = (gb >> (6 - b)) & 3;
+                }
+            } else {
+                uint8_t on = (vm16 || !multiOrBitmap) ? 3 : 2;
+                for (uint8_t b = 0; b < 8; b++) {
+                    pix[b] = ((gb << b) & 0x80) ? on : 0;
+                }
+            }
+            uint8_t n = (last - x >= 8) ? 8 : last - x;
+            for (uint8_t b = 0; b < n; b++) {
+                src[x + b]            = c[pix[b]];
+                spritedatacoll[x + b] = pix[b] & 2;
+            }
+            x += n;
+        }
+        return;
+    }
     auto mcmAt = [&](int cyc) -> uint8_t { return modeAt[std::min(std::max(cyc, 15), 58) - 15] & 1; };
     auto m11At = [&](int cyc) -> uint8_t { return modeAt[std::min(std::max(cyc, 15), 58) - 15] & 6; };
     uint8_t gbuf = 0, vbuf = 0, cbuf = 0, pix = 0;
@@ -2068,17 +2137,7 @@ void VIC::pixelSequencer(uint8_t* src, uint16_t end, const uint8_t* gfx, const u
             }
             gbuf <<= 1;
             mcFlop = !mcFlop;
-            uint8_t cc = colours[((vm11 | vm16) << 2) | pix];
-            switch (cc) {
-                case VBUF_L:   cc = SRC_COLOUR | (vbuf & 15); break;
-                case VBUF_H:   cc = SRC_COLOUR | (vbuf >> 4); break;
-                case CBUF:     cc = SRC_COLOUR | (cbuf & 15); break;
-                case CBUF_MC:  cc = SRC_COLOUR | (cbuf & 7); break;
-                case D02X_EXT: cc = vbuf >> 6; break;
-                case NONE:     cc = SRC_COLOUR; break;
-                default:       break;
-            }
-            src[x]            = cc;
+            src[x]            = colourOf(colours[((vm11 | vm16) << 2) | pix], vbuf, cbuf);
             spritedatacoll[x] = pix & 2;
         }
     }
