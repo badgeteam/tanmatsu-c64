@@ -2003,6 +2003,24 @@ void VIC::fetchMatrixLine()
     }
 }
 
+// For each graphics byte, its eight pixels as bytes of 0 or 1, the leftmost
+// first in memory.
+static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "hiresBytes is stored little endian");
+static const struct HiresBytes {
+    uint64_t v[256];
+    constexpr HiresBytes() : v()
+    {
+        for (int g = 0; g < 256; g++) {
+            for (int b = 0; b < 8; b++) {
+                if (g & (0x80 >> b)) {
+                    v[g] |= 1ull << (8 * b);
+                }
+            }
+        }
+    }
+    uint64_t operator[](uint8_t g) const { return v[g]; }
+} hiresBytes;
+
 // The graphics sequencer a pixel at a time, as VICE's draw_graphics() runs it
 // (vicii-draw-cycle.c): the column fetched for window pixels 8g on is latched
 // in cycle 17 + g at the pixel XSCROLL says, and shifted out from there. The
@@ -2077,6 +2095,33 @@ void VIC::pixelSequencer(uint8_t* src, uint16_t end, const uint8_t* gfx, const u
                 c[p] = colourOf(colours[base | p], vbuf, cbuf);
             }
             uint8_t pix[8];
+            if (!(vm16 && multiOrBitmap) && (last - x >= 8)) {
+                // One bit a pixel: eight at once. Byte b of `bits` is 1 where
+                // pixel b is set (memory order, little endian), and a set
+                // pixel is always foreground for the collisions.
+                uint8_t  on   = (vm16 || !multiOrBitmap) ? 3 : 2;
+                uint64_t bits = hiresBytes[gb];
+                uint64_t px   = (bits * (uint8_t)(c[on] ^ c[0])) ^ (0x0101010101010101ull * c[0]);
+                memcpy(src + x, &px, 8);
+                memcpy(spritedatacoll + x, &bits, 8);
+                x += 8;
+                continue;
+            }
+            if (last - x >= 8) {
+                // Two bits a pixel pair: eight pixels from four pairs. Value
+                // 2 and 3 are foreground for the collisions.
+                uint64_t pair[4];
+                for (uint8_t p = 0; p < 4; p++) {
+                    pair[p] = c[p] * 0x0101ull;
+                }
+                uint64_t px = pair[gb >> 6] | (pair[(gb >> 4) & 3] << 16) | (pair[(gb >> 2) & 3] << 32) |
+                              (pair[gb & 3] << 48);
+                uint64_t fg = hiresBytes[gb & 0xaa] | (hiresBytes[gb & 0xaa] << 8);
+                memcpy(src + x, &px, 8);
+                memcpy(spritedatacoll + x, &fg, 8);
+                x += 8;
+                continue;
+            }
             if (vm16 && multiOrBitmap) {
                 for (uint8_t b = 0; b < 8; b += 2) {
                     pix[b] = pix[b + 1] = (gb >> (6 - b)) & 3;
