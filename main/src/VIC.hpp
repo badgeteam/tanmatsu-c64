@@ -323,6 +323,9 @@ class VIC {
     // DEN was set in cycle 1 of line $30, though a write since has
     // changed it: see CPUC64::setMem().
     bool      denBeforeWrite = false;
+    // badlinesenabled as the line began. In line $30 a write that sets DEN
+    // turns bad lines on from its own cycle: drawLineByCycles().
+    bool      badlinesAtStart = false;
     uint8_t   syncd020;
     bool      screenblank;
     uint16_t* bordercolors;

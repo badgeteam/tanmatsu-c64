@@ -1232,6 +1232,7 @@ uint8_t VIC::nextRasterline()
         badlinesenabled = (vicreg[0x11] & 0x10) || denBeforeWrite;
         denBeforeWrite  = false;
     }
+    badlinesAtStart = badlinesenabled;
     uint8_t raster7 = (rasterline & 0xff);
     vicreg[0x12]    = raster7;
     if (compareDone) {
@@ -2019,8 +2020,9 @@ void VIC::drawLineByCycles(bool visible, uint16_t* row)
     uint8_t  bus   = 0x0f;
     uint8_t  ev    = 0;
 
-    bool inDma = (rasterline >= 0x30) && (rasterline <= 0xf7);
-    bool bad   = inDma && badlinesenabled && ((rasterline & 7) == (d011 & 7));
+    bool inDma   = (rasterline >= 0x30) && (rasterline <= 0xf7);
+    bool enabled = badlinesAtStart;
+    bool bad     = inDma && enabled && ((rasterline & 7) == (d011 & 7));
     bool baLow = false;
     uint8_t baSince = 0;
     uint8_t ml      = 0;
@@ -2044,7 +2046,12 @@ void VIC::drawLineByCycles(bool visible, uint16_t* row)
                 case 0x11:
                     d011 = e.val;
                     bus  = e.bus;
-                    bad  = inDma && badlinesenabled && ((rasterline & 7) == (d011 & 7));
+                    // DEN set in line $30 allows bad lines from here on: the
+                    // second way to DMA delay (dmadelay's test3).
+                    if ((rasterline == 0x30) && (d011 & 0x10)) {
+                        enabled = true;
+                    }
+                    bad = inDma && enabled && ((rasterline & 7) == (d011 & 7));
                     break;
                 case 0x16:
                     d016 = e.val;

@@ -1196,6 +1196,32 @@ static void testDataCollisionReadMidLine(int16_t to, uint8_t got, uint8_t left)
     CHECK(m.vic.vicreg[0x1f] == left, "$d01f is $%02x after the frame, expected $%02x", m.vic.vicreg[0x1f], left);
 }
 
+// DMA delay the second way: YSCROLL 0 and DEN clear as line $30 begins, and
+// DEN set part way through it. The bad line starts in the cycle the write
+// lands in, not at the start of the line, and the VIC fetches only the
+// columns after it: 35 for cycle 20 (dmadelay's test3).
+static uint16_t vcAfter30;
+static void testDenSetMidLine30DelaysDma()
+{
+    printf("VIC: DEN set part way through line $30 starts the bad line there\n");
+    Machine m;
+    vcAfter30 = 0;
+    m.drawFrame([](VIC& v, int raster) {
+        if (raster == 0x2f) {
+            v.vicreg[0x11] = 0x08;
+            v.latchd011    = 0x08;
+        } else if (raster == 0x30) {
+            v.recordWrite(20, 0x11, 0x18, 0);
+            v.vicreg[0x11]    = 0x18;
+            v.latchd011       = 0x18;
+            v.badlinesenabled = true;
+        } else if (raster == 0x31) {
+            vcAfter30 = v.vc;
+        }
+    });
+    CHECK(vcAfter30 == 35, "line $30 fetched %d columns, want 35", vcAfter30);
+}
+
 // Sprite 0 with one pixel set in every row, its second, at X, and sprite 1
 // with its first set at X + 1: the two pixels meet at X + 1, wherever in the
 // line that is. $d01e as the frame leaves it.
@@ -1531,6 +1557,7 @@ int main()
     testCollisionReadMidLine(0x7fff, 0x00);  // read at the end of the line
     testCollisionReadRaisesInterrupt();
     testCollisionInterruptOnlyFromEmpty();
+    testDenSetMidLine30DelaysDma();
     testDataCollisionReadMidLine(150, 0x00, 0x01);  // the sprite is still to come
     testDataCollisionReadMidLine(300, 0x01, 0x00);  // the read took it
     testFirstCollisionBeam();
