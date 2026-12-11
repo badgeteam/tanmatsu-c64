@@ -109,28 +109,38 @@ void VIC::sideBorder(bool csel17, bool csel18, bool csel56, bool csel57)
     sideRight = hBorderFF;
 }
 
+// With 38 columns the border reaches X $1f on the left and starts at X $14f
+// on the right: the window's first seven pixels and its last nine.
 void VIC::drawOnly38ColsFrame(uint32_t tmpidx)
 {
     uint16_t x    = tmpidx % ROW;
     bool     left = x < 160;
     if (left ? hBorderLeft : hBorderRight) {
         uint16_t framecol = tftColorFromC64ColorArr[vicreg[0x20] & 15];
-        for (uint8_t xp = 0; xp < 8; xp++) {
+        uint8_t  n        = left ? 7 : 9;
+        if (!left) {
+            tmpidx--;
+            x--;
+        }
+        for (uint8_t xp = 0; xp < n; xp++) {
             bitmap[tmpidx++] = borderVaries ? borderPix[WIN_X + x + xp] : framecol;
         }
     }
 }
 
-// The eight pixels at each end of a 38 column line, given the window's row.
+// The border at each end of a 38 column line, given the window's row: the
+// first seven pixels and the last nine.
 void VIC::edges38(uint16_t* row)
 {
     uint16_t framecol = tftColorFromC64ColorArr[vicreg[0x20] & 15];
-    for (uint8_t i = 0; i < 8; i++) {
-        if (hBorderLeft) {
+    if (hBorderLeft) {
+        for (uint8_t i = 0; i < 7; i++) {
             row[i] = borderVaries ? borderPix[WIN_X + i] : framecol;
         }
-        if (hBorderRight) {
-            row[312 + i] = borderVaries ? borderPix[WIN_X + 312 + i] : framecol;
+    }
+    if (hBorderRight) {
+        for (uint16_t i = 311; i < 320; i++) {
+            row[i] = borderVaries ? borderPix[WIN_X + i] : framecol;
         }
     }
 }
@@ -1276,26 +1286,50 @@ void VIC::borderFromEvents()
     }
 }
 
-// The window with no graphics data at all, under the upper or lower border:
-// the background, or black where the mode takes its colours from the data.
-uint16_t VIC::zeroColour() const
+// The graphics with no data, in an opened side border or in the window
+// under an opened upper or lower border, full row pixels `from` to
+// `from + n`: the background colour where the mode shows it, as it is in
+// each cycle, or black in a mode that takes its colours from the data.
+// Pixel f is in cycle 13 + f / 8, as with the border: borderFromEvents().
+void VIC::fillOpenSide(uint16_t* full, uint16_t from, uint16_t n)
 {
     bool ecm = vicreg[0x11] & 64;
     bool bmm = vicreg[0x11] & 32;
     bool mcm = vicreg[0x16] & 16;
-    if ((!ecm && !bmm) || (!ecm && bmm && mcm) || (ecm && !bmm && !mcm)) {
-        return tftColorFromC64ColorArr[vicreg[0x21] & 15];
+    if (!((!ecm && !bmm) || (!ecm && bmm && mcm) || (ecm && !bmm && !mcm))) {
+        std::fill_n(full + from, n, tftColorFromC64ColorArr[0]);
+        return;
     }
-    return tftColorFromC64ColorArr[0];
+    // In ECM the last character's top bits go on choosing the register: the
+    // VIC keeps it past the window (VICE, vbuf_pipe0_reg in draw_graphics8()).
+    uint8_t reg = ecm ? 0x21 + (matrixLine[39] >> 6) : 0x21;
+    const uint16_t* c = tftColorFromC64ColorArr;
+    for (uint16_t f = from; f < from + n; f = (f & ~7) + 8) {
+        uint8_t cyc    = 18 - WIN_X / 8 + f / 8;
+        uint8_t bg     = startbg[reg - 0x21];
+        uint8_t before = bg;
+        bool    wrote  = false;
+        for (uint8_t i = 0; i < numEvents; i++) {
+            if ((events[i].reg != reg) || (events[i].cycle > cyc)) {
+                continue;
+            }
+            wrote  = events[i].cycle == cyc;
+            before = wrote ? bg : events[i].val;
+            bg     = events[i].val;
+        }
+        uint16_t col = c[bg & 15];
+        uint8_t  len = std::min<uint16_t>(8 - (f & 7), from + n - f);
+        std::fill_n(full + f, len, col);
+        if (wrote && ((f & 7) == 0)) {
+            full[f] = c[newVic ? 0x0f : (before & 15)];
+        }
+    }
 }
 
 void VIC::drawZeroRow(uint16_t* row)
 {
-    uint16_t c = zeroColour();
-    for (uint16_t x = 0; x < 320; x++) {
-        row[x]            = c;
-        spritedatacoll[x] = false;
-    }
+    fillOpenSide(row - WIN_X, WIN_X, 320);
+    memset(spritedatacoll, false, 320);
 }
 
 // The idle picture across the window, for a line outside it that an opened
@@ -1423,6 +1457,7 @@ void IRAM_ATTR VIC::drawRasterline()
     if (borderVaries) {
         borderFromEvents();
     }
+    overflow = 0;
     if (cyclePath) {
         drawLineByCycles(onScreen && !verticalBorder, winRow);
     } else {
@@ -1530,14 +1565,13 @@ void IRAM_ATTR VIC::drawRasterline()
             // An opened side border shows the graphics with no data, and the
             // sprites: the background, or black in a mode that takes its
             // colours from the data.
-            uint16_t bg = zeroColour();
             memset(spritedatacollBuf, false, WIN_X);
-            memset(spritedatacollBuf + WIN_X + 320, false, WIN_X);
+            memset(spritedatacollBuf + WIN_X + 320 + overflow, false, WIN_X - overflow);
             if (!sideLeft) {
-                std::fill_n(full, WIN_X, bg);
+                fillOpenSide(full, 0, WIN_X);
             }
             if (!sideRight) {
-                std::fill_n(full + WIN_X + 320, WIN_X, bg);
+                fillOpenSide(full, WIN_X + 320 + overflow, WIN_X - overflow);
             }
             drawSprites(row);
             // The border is in front of the sprites. Collisions under it
@@ -1677,10 +1711,13 @@ void VIC::drawLineByCycles(bool visible, uint16_t* row)
     uint8_t baSince = 0;
     uint8_t ml      = 0;
 
-    uint8_t gfx[40], chr[40], col[40], mode[40], xs[40];
+    // mode[40] is cycle 57's, for the pixels the last column pushes past
+    // the window.
+    uint8_t gfx[40], chr[40], col[40], mode[41], xs[40];
     // The background registers in cycles 17 to 57. Pixels 8g to 8g+7 of the
-    // window take them from bgAt[g + 1], all but the first: see below.
-    uint8_t bgAt[41][4];
+    // window take them from bgAt[g + 1], all but the first: see below. The
+    // last, cycle 58, is for what XSCROLL pushes past the window's right edge.
+    uint8_t bgAt[42][4];
     bool    csel[4] = {};  // 40 columns in cycles 17, 18, 56 and 57
     // Which background registers were written to take effect in each cycle:
     // bits 1 to 4 for $d021-$d024.
@@ -1790,12 +1827,14 @@ void VIC::drawLineByCycles(bool visible, uint16_t* row)
         }
         // The column fetched in cycle n is drawn in cycle n+1, with the mode,
         // colours and fine scroll of that cycle.
-        if ((cyc >= 17) && (cyc <= 56)) {
+        if ((cyc >= 17) && (cyc <= 57)) {
             uint8_t k = cyc - 17;
             mode[k]   = ((d011 & 0x60) | (d016 & 0x10)) >> 4;
-            xs[k]     = d016 & 7;
+            if (k < 40) {
+                xs[k] = d016 & 7;
+            }
         }
-        if ((cyc >= 17) && (cyc <= 57)) {
+        if ((cyc >= 17) && (cyc <= 58)) {
             memcpy(bgAt[cyc - 17], bg, sizeof(bg));
         }
         if (cyc == 58) {
@@ -1816,14 +1855,29 @@ void VIC::drawLineByCycles(bool visible, uint16_t* row)
         return;
     }
     memset(spritedatacollBuf, false, sizeof(spritedatacollBuf));
-    uint8_t src[320];
+    // XSCROLL pushes the last column's first pixels past the window's right
+    // edge, where an opened side border shows them.
+    uint16_t end = 320 + xs[39];
+    overflow     = xs[39];
+    uint8_t src[328];
     memset(src, 0, sizeof(src));  // $d021 left of a scrolled first column
     uint8_t s[8];
     bool    cl[8];
     for (uint8_t k = 0; k < 40; k++) {
         drawColumn(s, cl, mode[k], gfx[k], chr[k], col[k]);
         uint16_t x = k * 8 + xs[k];
-        for (uint8_t i = 0; (i < 8) && (x + i < 320); i++) {
+        // The pixels XSCROLL pushes into the next cycle's eight show in
+        // that cycle's mode.
+        if ((xs[k] != 0) && (mode[k + 1] != mode[k])) {
+            uint8_t s2[8];
+            bool    cl2[8];
+            drawColumn(s2, cl2, mode[k + 1], gfx[k], chr[k], col[k]);
+            for (uint8_t i = 8 - xs[k]; i < 8; i++) {
+                s[i]  = s2[i];
+                cl[i] = cl2[i];
+            }
+        }
+        for (uint8_t i = 0; (i < 8) && (x + i < end); i++) {
             src[x + i]            = s[i];
             spritedatacoll[x + i] = cl[i];
         }
@@ -1833,7 +1887,7 @@ void VIC::drawLineByCycles(bool visible, uint16_t* row)
     // earlier. On the 6569 it keeps the old colour, on the 8565 it shows
     // light grey if it used the register just written (VICE,
     // vicii-draw-cycle.c, draw_colors_6569() and draw_colors_8565()).
-    for (uint16_t x = 0; x < 320; x++) {
+    for (uint16_t x = 0; x < end; x++) {
         uint8_t v = src[x];
         if (v & SRC_COLOUR) {
             row[x] = c[v & 15];

@@ -143,7 +143,8 @@ class VIC {
     void        drawLineByCycles(bool visible, uint16_t* row);
     void        edges38(uint16_t* row);
     void        drawZeroRow(uint16_t* row);
-    uint16_t    zeroColour() const;
+    void        fillOpenSide(uint16_t* full, uint16_t from, uint16_t n);
+    uint8_t     overflow = 0;  // pixels of the last column past the window
     void        borderFromEvents();
     void        paintBorder(uint16_t* full, uint16_t from, uint16_t n, uint16_t border);
     inline uint8_t vicRead(uint16_t bank, uint16_t addr) __attribute__((always_inline));

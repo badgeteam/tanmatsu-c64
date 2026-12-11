@@ -854,6 +854,68 @@ static void testSideBorderKeepsLowerBorderOpen()
     CHECK(plain.px(0xfc - FIRST_LINE, 160) == border, "line $fc was open without the trick");
 }
 
+// With 38 columns the border ends at X $1f on the left and starts at X $14f
+// on the right: seven pixels of the window on one side, nine on the other
+// (VICE's hvborder1).
+static void testThirtyEightColumnEdges()
+{
+    printf("VIC: 38 columns cover seven pixels on the left and nine on the right\n");
+    Machine m;
+    for (int i = 0; i < 1000; i++) {
+        ram[0x0400 + i] = 0x20;
+    }
+    m.vic.vicreg[0x16] = 0x00;
+    m.drawFrame();
+    int      row    = 100;
+    uint16_t border = m.px(row, -8);
+    uint16_t bg     = m.px(row, 160);
+    CHECK(m.px(row, 6) == border, "pixel 6 is not border");
+    CHECK(m.px(row, 7) == bg, "pixel 7 is not the window");
+    CHECK(m.px(row, 310) == bg, "pixel 310 is not the window");
+    CHECK(m.px(row, 311) == border, "pixel 311 is not border");
+}
+
+// An opened right border shows the background as it is in each cycle, not
+// as the line leaves it, grey dot included (VICE's vicii_reg_timing). And
+// with XSCROLL the last column's first pixels go on past the window's
+// right edge into it.
+static void testOpenRightBorderPerCycle()
+{
+    printf("VIC: an opened right border shows the background cycle by cycle, and the last column\n");
+    Machine m;
+    for (int i = 0; i < 1000; i++) {
+        ram[0x0400 + i]   = 0x20;
+        m.vic.colormap[i] = 0x01;
+    }
+    ram[0x0400 + 9 * 40 + 39] = 0xa0;  // all pixels set, in column 39 of row 9
+    m.drawFrame([](VIC& v, int raster) {
+        if ((raster >= 0x7b) && (raster <= 0x82)) {  // character row 9
+            v.vicreg[0x16] = 0x0b;
+            v.recordWrite(1, 0x16, 0x0b, 0);
+            v.vicreg[0x16] = 0x03;
+            v.recordWrite(57, 0x16, 0x03, 0);  // the right edge never closes
+            v.vicreg[0x21] = 0x06;
+            v.recordWrite(1, 0x21, 0x06, 0);
+            v.vicreg[0x21] = 0x02;
+            v.recordWrite(60, 0x21, 0x02, 0);  // window pixels 336 on
+        } else {
+            v.vicreg[0x16] = 0x08;
+            v.vicreg[0x21] = 0x06;
+        }
+    });
+    int      row    = 0x7c - FIRST_LINE;
+    uint16_t was    = m.px(0x60 - FIRST_LINE, 160);
+    uint16_t ink    = m.px(row, 316);
+    uint16_t grey   = m.px(row, 336);
+    uint16_t now    = m.px(row, 337);
+    CHECK(ink != was, "column 39 shows no ink");
+    CHECK(m.px(row, 322) == ink, "pixel 322, pushed out of the window by XSCROLL 3, is not the ink");
+    CHECK(m.px(row, 323) == was, "pixel 323 is not the background as it was");
+    CHECK(m.px(row, 335) == was, "pixel 335, before the write, is not the old background");
+    CHECK((grey != was) && (grey != now), "pixel 336, where the write lands, is not grey");
+    CHECK((now != was) && (m.px(row, 350) == now), "the background written in cycle 60 did not show");
+}
+
 // Two sprites on top of each other, sprite 0 and 1 at the same place.
 static void overlappingSprites(Machine& m, uint8_t y)
 {
@@ -1074,6 +1136,8 @@ int main()
     testSpriteXWrittenMidLine();
     testSpriteShownTwice(367, true);
     testSpriteShownTwice(366, false);
+    testThirtyEightColumnEdges();
+    testOpenRightBorderPerCycle();
     testSpriteColourWrittenMidSprite(true);
     testSpriteColourWrittenMidSprite(false);
     testSpriteExpandedMidSprite();
