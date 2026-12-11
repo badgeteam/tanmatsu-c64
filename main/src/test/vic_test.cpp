@@ -1196,6 +1196,39 @@ static void testDataCollisionReadMidLine(int16_t to, uint8_t got, uint8_t left)
     CHECK(m.vic.vicreg[0x1f] == left, "$d01f is $%02x after the frame, expected $%02x", m.vic.vicreg[0x1f], left);
 }
 
+// What the VIC leaves on the bus in each cycle's first half, set up the way
+// VICE's phi1timing sets up memory: the sprite pointers hold their own
+// number, $3f00-$3ffe $55, $3fff $ff and $39ff $aa. With DEN clear and ECM
+// set, every line is idle, and the graphics cycles read $39ff.
+static void testPhi1Fetches()
+{
+    printf("VIC: the phi1 fetch of each cycle\n");
+    Machine m;
+    for (uint8_t i = 0; i < 8; i++) {
+        ram[0x07f8 + i] = i;
+    }
+    memset(&ram[0x3f00], 0x55, 0xff);
+    ram[0x3fff]          = 0xff;
+    ram[0x39ff]          = 0xaa;
+    m.vic.vicreg[0x11]   = 0x4b;
+    m.vic.vicreg[0x18]   = 0x14;
+    m.vic.rasterline     = 4;
+    m.vic.displaystate   = false;
+    const char* want = "3i4i5i6i7irrrrrggggggggggggggggggggggggggggggggggggggggii0i1i2i";
+    char        got[64];
+    for (uint8_t c = 1; c <= 63; c++) {
+        uint8_t b = m.vic.phi1Byte(c);
+        got[c - 1] = (b == 0xaa) ? 'g' : (b == 0x55) ? 'r' : (b == 0xff) ? 'i' : (b < 8) ? '0' + b : '?';
+    }
+    got[63] = 0;
+    CHECK(strcmp(got, want) == 0, "phi1 fetches\n    got  %s\n    want %s", got, want);
+    // The refresh counter starts at $ff in line 0 and counts down by one
+    // for each of the five refreshes in a line.
+    memset(&ram[0x3f00], 0, 0x100);
+    ram[0x3f00 | (uint8_t)(0xff - 5 * 4 - 2)] = 0x42;
+    CHECK(m.vic.phi1Byte(13) == 0x42, "line 4, cycle 13 refreshes $3f%02x", (uint8_t)(0xff - 5 * 4 - 2));
+}
+
 // DMA delay the second way: YSCROLL 0 and DEN clear as line $30 begins, and
 // DEN set part way through it. The bad line starts in the cycle the write
 // lands in, not at the start of the line, and the VIC fetches only the
@@ -1558,6 +1591,7 @@ int main()
     testCollisionReadRaisesInterrupt();
     testCollisionInterruptOnlyFromEmpty();
     testDenSetMidLine30DelaysDma();
+    testPhi1Fetches();
     testDataCollisionReadMidLine(150, 0x00, 0x01);  // the sprite is still to come
     testDataCollisionReadMidLine(300, 0x01, 0x00);  // the read took it
     testFirstCollisionBeam();

@@ -141,7 +141,10 @@ uint8_t CPUC64::getMem(uint16_t addr) {
         }
         // ** Colorram **
         else if (addr <= 0xdbff) {
-            return vic->colormap[addr - 0xd800];
+            // Four bits wide: the top four are whatever the VIC left on
+            // the bus (VICE's colorram_read).
+            uint8_t pos = ioCycle(addr, false) - lineStart;
+            return (vic->colormap[addr - 0xd800] & 0x0f) | (vic->phi1Byte((pos % 63) + 1) & 0xf0);
         }
         // ** CIA 1 **
         else if (addr <= 0xdcff) {
@@ -199,6 +202,14 @@ uint8_t CPUC64::getMem(uint16_t addr) {
                 return cia2.timerOnPB(cia2.ciaReg[0x01] | ~ddrb);
             }
             return cia2.getCommonCIAReg(ciaidx);
+        }
+        // ** I/O 1 and 2 **
+        // Nothing answers there without a cartridge, so the read gets what
+        // the VIC fetched in the first half of the cycle (VICE's
+        // vicii_read_phi1(); phi1timing and openio's gauntlet).
+        else {
+            uint8_t pos = ioCycle(addr, false) - lineStart;
+            return vic->phi1Byte((pos % 63) + 1);
         }
     } else if ((!bankDRAM) && (addr >= 0xd000) && (addr <= 0xdfff)) {
         // dxxx character rom

@@ -278,6 +278,11 @@ class VIC {
     // The bad line condition for the current raster line and register state,
     // as Frodo's is_bad_line (src/VIC_SC.cpp).
     bool badLineCondition() const;
+    // What the VIC reads in the first half of cycle 1 to 63 of the current
+    // line, as it is left on the data bus: VICE's vicii_read_phi1(). The I/O
+    // areas with nothing in them read it, and so does the top half of the
+    // colour RAM.
+    uint8_t phi1Byte(uint8_t cycle);
     bool nextLineBad() const;
     bool rasterCompareMatches(uint16_t line) const;
     bool rasterCompareMatchesWith(uint16_t line, uint8_t d011, uint8_t d012) const;

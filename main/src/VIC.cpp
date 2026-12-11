@@ -1897,6 +1897,71 @@ uint8_t VIC::vicRead(uint16_t bank, uint16_t addr)
     return ram[bank + a];
 }
 
+// The fetch in the first half of a cycle, worked out when it is asked for:
+// - The sprite pointers in cycles 58, 60, 62, 1, 3, 5, 7 and 9, and in the
+//   cycle after each the middle byte of the sprite's data if it is fetching,
+//   an idle fetch if not.
+// - The five refresh accesses in cycles 11 to 15, $3fxx with a counter that
+//   starts at $ff in line 0 and counts down by one for each.
+// - The graphics in cycles 16 to 55: from the matrix or the bitmap in the
+//   display state, $3fff in the idle state ($39ff with ECM).
+// - $3fff in every other cycle.
+// Following VICE's vicii-fetch.c and vicii-cycle.c; phi1timing checks it.
+uint8_t VIC::phi1Byte(uint8_t cycle)
+{
+    uint16_t matrix = (vicreg[0x18] & 0xf0) << 6;
+    int8_t   sp     = -1;
+    bool     ptr    = false;
+    if (cycle >= 58) {
+        sp  = (cycle - 58) >> 1;
+        ptr = !(cycle & 1);
+    } else if (cycle <= 10) {
+        sp  = 3 + ((cycle - 1) >> 1);
+        ptr = cycle & 1;
+    }
+    if (sp >= 0) {
+        if (ptr) {
+            return vicRead(vicmem, matrix | 0x3f8 | sp);
+        }
+        uint8_t m = 1 << sp;
+        if (sp >= 3) {
+            // Fetched at the end of the line before, as this one began.
+            return (spDma & m) ? spData[sp][1] : vicRead(vicmem, 0x3fff);
+        }
+        if (spDma & m) {
+            uint16_t p = vicRead(vicmem, matrix | 0x3f8 | sp) << 6;
+            return vicRead(vicmem, p | ((mcbase[sp] + 1) & 0x3f));
+        }
+        return vicRead(vicmem, 0x3fff);
+    }
+    if (cycle <= 15) {
+        uint8_t refresh = 0xff - 5 * rasterline - (cycle - 11);
+        return vicRead(vicmem, 0x3f00 | refresh);
+    }
+    if (cycle >= 56) {
+        return vicRead(vicmem, 0x3fff);
+    }
+    uint8_t d011 = vicreg[0x11];
+    bool    bad  = badLineCondition();
+    if (!displaystate && !(bad && (cycle > 14))) {
+        return vicRead(vicmem, (d011 & 0x40) ? 0x39ff : 0x3fff);
+    }
+    uint8_t  col = cycle - 16;
+    uint8_t  r   = bad ? 0 : rc;
+    uint16_t v   = (vcbase + col) & 0x3ff;
+    uint16_t addr;
+    if (d011 & 0x20) {
+        addr = ((vicreg[0x18] & 0x08) << 10) | (v << 3) | r;
+    } else {
+        uint8_t ch = bad ? vicRead(vicmem, matrix | v) : matrixLine[col];
+        addr       = ((vicreg[0x18] & 0x0e) << 10) | (ch << 3) | r;
+    }
+    if (d011 & 0x40) {
+        addr &= 0xf9ff;
+    }
+    return vicRead(vicmem, addr);
+}
+
 // The c-accesses of a whole bad line, for the fast path: the 40 screen codes
 // and colours from VC on.
 void VIC::fetchMatrixLine()
