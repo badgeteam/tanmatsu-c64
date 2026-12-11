@@ -241,27 +241,35 @@ int IRAM_ATTR SID::cycle(unsigned char num,
         period = ADSRperiods[step];
         step   = ADSRstep[step];
         if (ratecnt[channel] >= period && ratecnt[channel] < period + CLOCK_RATIO &&
-            tmp == 0) {                  // ratecounter shot (matches rateperiod) (in genuine SID ratecounter is LFSR)
-            ratecnt[channel] -= period;  // compensation for timing instead of simply setting 0 on rate-counter overload
-            if ((ADSRstate[channel] & ATTACK_BITMASK) || ++expcnt[channel] == ADSR_exptable[envcnt[channel]]) {
-                if (!(ADSRstate[channel] & HOLDZERO_BITMASK)) {
-                    if (ADSRstate[channel] & ATTACK_BITMASK) {
-                        envcnt[channel] += step;
-                        if (envcnt[channel] >= 0xFF) {
-                            envcnt[channel]     = 0xFF;
-                            ADSRstate[channel] &= 0xFF - ATTACK_BITMASK;
-                        }
-                    } else if (!(ADSRstate[channel] & DECAYSUSTAIN_BITMASK) ||
-                               envcnt[channel] > (SR & 0xF0) + (SR >> 4)) {
-                        envcnt[channel] -= step;
-                        if (envcnt[channel] <= 0 && envcnt[channel] + step != 0) {
-                            envcnt[channel]     = 0;
-                            ADSRstate[channel] |= HOLDZERO_BITMASK;
+            tmp == 0) {  // ratecounter shot (matches rateperiod) (in genuine SID ratecounter is LFSR)
+            // Rate 1's period, 32 cycles, is shorter than a sample (44.68 at
+            // 22050 Hz), so it can come round twice in one. Take every shot:
+            // with one per sample the remainder grew past the window above and
+            // the counter ran on to the 15 bit wrap, so an attack of 1 took
+            // 6.7 seconds instead of 8 ms, and a decay or release of 1 took
+            // 20 seconds instead of 25 ms.
+            do {
+                ratecnt[channel] -= period;  // compensation for timing instead of simply setting 0 on rate-counter overload
+                if ((ADSRstate[channel] & ATTACK_BITMASK) || ++expcnt[channel] == ADSR_exptable[envcnt[channel]]) {
+                    if (!(ADSRstate[channel] & HOLDZERO_BITMASK)) {
+                        if (ADSRstate[channel] & ATTACK_BITMASK) {
+                            envcnt[channel] += step;
+                            if (envcnt[channel] >= 0xFF) {
+                                envcnt[channel]     = 0xFF;
+                                ADSRstate[channel] &= 0xFF - ATTACK_BITMASK;
+                            }
+                        } else if (!(ADSRstate[channel] & DECAYSUSTAIN_BITMASK) ||
+                                   envcnt[channel] > (SR & 0xF0) + (SR >> 4)) {
+                            envcnt[channel] -= step;
+                            if (envcnt[channel] <= 0 && envcnt[channel] + step != 0) {
+                                envcnt[channel]     = 0;
+                                ADSRstate[channel] |= HOLDZERO_BITMASK;
+                            }
                         }
                     }
+                    expcnt[channel] = 0;
                 }
-                expcnt[channel] = 0;
-            }
+            } while (ratecnt[channel] >= period);
         }
         envcnt[channel] &= 0xFF;
 
@@ -546,8 +554,19 @@ int32_t IRAM_ATTR SID::combinedWF(uint8_t num, uint8_t channel, const uint32_t* 
                                   uint8_t freqh)
 {
     float addf = combined_addf[freqh];
-    if (differ6581 && SID_model[num] == 6581) index &= 0x7FF;
-    prevwavdata[channel] = wfarray[index] * addf + prevwavdata[channel] * (1.0f - addf);
+    float gain = addf;
+    if (SID_model[num] == SIDMODEL_8580) {
+        // The tables hold the 12 bit wave times 12, so they top out at 3/4 of
+        // the 16 bit scale every other waveform uses. On the 8580 that put
+        // pulse+triangle and the other combined waves 3-4 dB below reSID's,
+        // and a melody that turns to one of them (Giana's title) sank under
+        // the rest of the mix. 16/12 is the same DAC as every other wave. The
+        // 6581's combined waves are weaker, and its level already matches.
+        gain *= 16.0f / 12.0f;
+    } else if (differ6581) {
+        index &= 0x7FF;
+    }
+    prevwavdata[channel] = wfarray[index] * gain + prevwavdata[channel] * (1.0f - addf);
     return prevwavdata[channel];
 }
 

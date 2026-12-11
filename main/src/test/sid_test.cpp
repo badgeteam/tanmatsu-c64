@@ -247,10 +247,66 @@ static void testFilter(int model)
     checkRatio(what, filteredRms(model, 3500, true, 0x10, 64) / high, 0, 0.2);
 }
 
+// Voice 1 alone: RMS of the output from sample `from` to `to` after the gate
+// goes on.
+static double voiceRms(int model, uint8_t ctrl, uint8_t ad, uint8_t sr, uint16_t freq, int from, int to)
+{
+    static uint8_t regs[0x20];
+    for (auto& r : regs) {
+        r = 0;
+    }
+    SID* sid = new SID();
+    sid->init(regs, nullptr, model);
+    regs[0x00] = freq & 0xff;
+    regs[0x01] = freq >> 8;
+    regs[0x03] = 0x08;  // pulse width $800
+    regs[0x05] = ad;
+    regs[0x06] = sr;
+    regs[0x18] = 0x0f;
+    regs[0x04] = ctrl;
+    double sum = 0;
+    for (int i = 0; i < to; i++) {
+        int v = sid->cycle(0, 0);
+        if (i >= from) {
+            sum += (double)v * v;
+        }
+    }
+    delete sid;
+    return sqrt(sum / (to - from));
+}
+
+// Rate 1 is 32 cycles, less than one sample at 22050 Hz (44.68). Taken once
+// a sample, the counter ran past it to the 15 bit wrap, and an attack of 1
+// took 6.7 seconds instead of 8 ms.
+static void testFastAttack()
+{
+    printf("SID: an attack of 1 is up in about 8 ms\n");
+    double early  = voiceRms(SIDMODEL_8580, 0x41, 0x10, 0xf0, 0x1000, 22050 * 20 / 1000, 22050 * 40 / 1000);
+    double steady = voiceRms(SIDMODEL_8580, 0x41, 0x10, 0xf0, 0x1000, 22050 / 4, 22050 / 2);
+    checkRatio("attack 1, level 20 to 40 ms after the gate", early / steady, 0.8, 1.25);
+}
+
+// The combined-waveform tables hold the 12 bit wave times 12, a quarter
+// below every other wave. On the 8580 that put pulse+saw at -7 dB against a
+// plain pulse, where reSID has -3.5.
+static void testCombinedWaveLevel()
+{
+    printf("SID 8580: pulse+saw is about as loud as reSID makes it\n");
+    double pulse = voiceRms(SIDMODEL_8580, 0x41, 0x00, 0xf0, 0x1800, 22050 / 4, 22050 / 2);
+    double ps    = voiceRms(SIDMODEL_8580, 0x61, 0x00, 0xf0, 0x1800, 22050 / 4, 22050 / 2);
+    double db    = 20 * log10(ps / pulse);
+    if ((db < -5.5) || (db > -2.0)) {
+        printf("FAIL pulse+saw is %.1f dB against a plain pulse, want -5.5 to -2 (reSID -3.5)\n", db);
+        failures++;
+    }
+}
+
 int main()
 {
     testFilter(SIDMODEL_8580);
     testFilter(SIDMODEL_6581);
+    testFastAttack();
+    testCombinedWaveLevel();
     testAttackRates();
     testSawtooth(false);
     testSawtooth(true);
