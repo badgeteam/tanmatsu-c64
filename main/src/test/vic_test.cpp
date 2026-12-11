@@ -1163,6 +1163,39 @@ static void testFirstCollisionBeam()
     CHECK(firstBeamAfterRead == 0x7fff, "after the read, a collision at beam %d is left", firstBeamAfterRead);
 }
 
+// A read of $d01f during a line takes the sprite-background collisions the
+// beam has passed, as one of $d01e does: the graphics are worked out ahead of
+// the line for it. Sprite 0 has pixels in its fifth row only, line $85, at
+// beam positions 196 to 219, over characters that are solid.
+static int16_t dataReadAt;
+static uint8_t dataRead;
+static void testDataCollisionReadMidLine(int16_t to, uint8_t got, uint8_t left)
+{
+    printf("VIC: $d01f read mid-line up to beam %d gives $%02x, leaves $%02x\n", to, got, left);
+    Machine m;
+    uint8_t keep[8];
+    memcpy(keep, charset_rom + 8, sizeof(keep));
+    memset(charset_rom + 8, 0xff, 8);
+    memset(ram + 0x0400, 0x01, 1000);
+    memset(ram + 0x0800, 0, 63);
+    memset(ram + 0x0800 + 3 * 4, 0xff, 3);
+    ram[0x0400 + 1016] = 0x20;
+    m.vic.vicreg[0x15] = 0x01;
+    m.vic.vicreg[0x00] = 0x60;
+    m.vic.vicreg[0x01] = 0x80;
+    m.vic.vicreg[0x1f] = 0;
+    dataReadAt         = to;
+    dataRead           = 0xee;
+    m.drawFrame([](VIC& v, int raster) {
+        if (raster == 0x85) {
+            dataRead = v.readSpriteDataCollisions(dataReadAt);
+        }
+    });
+    memcpy(charset_rom + 8, keep, sizeof(keep));
+    CHECK(dataRead == got, "the read gave $%02x, expected $%02x", dataRead, got);
+    CHECK(m.vic.vicreg[0x1f] == left, "$d01f is $%02x after the frame, expected $%02x", m.vic.vicreg[0x1f], left);
+}
+
 // Sprite 0 with one pixel set in every row, its second, at X, and sprite 1
 // with its first set at X + 1: the two pixels meet at X + 1, wherever in the
 // line that is. $d01e as the frame leaves it.
@@ -1498,6 +1531,8 @@ int main()
     testCollisionReadMidLine(0x7fff, 0x00);  // read at the end of the line
     testCollisionReadRaisesInterrupt();
     testCollisionInterruptOnlyFromEmpty();
+    testDataCollisionReadMidLine(150, 0x00, 0x01);  // the sprite is still to come
+    testDataCollisionReadMidLine(300, 0x01, 0x00);  // the read took it
     testFirstCollisionBeam();
     testSpritesCollideAllAlongTheLine();
     testSpriteHeldByItsDma();

@@ -88,9 +88,10 @@ uint8_t CPUC64::getMem(uint16_t addr) {
                 collisionIrqTo(pos);
                 return vic->vicreg[0x19] | unusedVicBits(0x19);
             } else if (vicidx == 0x1f) {
-                uint8_t val         = vic->vicreg[vicidx];
-                vic->vicreg[vicidx] = 0;
-                return val;
+                // As $d01e above.
+                int     rc = numofcycles + 3;
+                int16_t to = (rc >= 63) ? 0x7fff : (int16_t)(8 * rc - 4);
+                return vic->readSpriteDataCollisions(to);
             } else if ((vicidx == 0x11) || (vicidx == 0x12)) {
                 // The raster counter as of the cycle the read lands on. An
                 // absolute read takes the bus on its fourth cycle, and an

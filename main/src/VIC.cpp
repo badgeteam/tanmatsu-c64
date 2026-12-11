@@ -441,7 +441,7 @@ void VIC::drawSpriteLine(uint8_t bitnr, int16_t xpos, uint16_t* row, const uint8
         int16_t x       = xpos + p;
         bool    inFrame = (x >= -(int16_t)WIN_X) && (x < 320 + (int16_t)WIN_X);
         if (inFrame && spritedatacoll[x]) {
-            collideSD(bitnr, x);  // sprite - data collision
+            collideSD(bitnr, at + p);  // sprite - data collision
         }
         uint8_t sprcoll = spritespritecoll[at + p];
         if (sprcoll != 0) {
@@ -829,7 +829,7 @@ void VIC::drawSpriteSplit(uint8_t nr, int16_t at, uint16_t* row, const uint8_t* 
         }
         bool inFrame = (x >= -(int16_t)WIN_X) && (x < 320 + (int16_t)WIN_X);
         if (inFrame && spritedatacoll[x]) {
-            collideSD(m, x);
+            collideSD(m, b);
         }
         uint8_t sprcoll = spritespritecoll[b];
         if (sprcoll != 0) {
@@ -1028,6 +1028,53 @@ uint8_t VIC::readSpriteSpriteCollisions(int16_t to)
     }
     uint8_t val    = vicreg[0x1e] | got;
     vicreg[0x1e]   = 0;
+    return val;
+}
+
+// A read of $d01f during the line, the same way as one of $d01e. The sprites
+// collide with the line's graphics, which are drawn for that ahead of time,
+// into the row the end of the line draws again. Only a line that is plainly
+// in the window, with no bad line or mid-line write to redo it, is worked out
+// so; on any other the read sees the lines before, and this one adds its
+// collisions when it is drawn (sprite-gfx-collision-cycle, VICE's testprogs).
+uint8_t VIC::readSpriteDataCollisions(int16_t to)
+{
+    uint16_t line = rasterline;
+    bool     ahead = (spDisp | (vicreg[0x15] & 0x07)) && (to > sdReadBeam) && (line >= 0x33) && (line <= 0xfa) &&
+                 !verticalBorderFor(line) && !lateEvent && !badLineCondition();
+    uint8_t got = 0;
+    if (ahead) {
+        uint16_t keepVc = vc;
+        vc              = vcbase;
+        drawGraphics(line - 0x33, vicreg[0x11]);
+        vc = keepVc;
+        // The side borders hide no graphics, but there are none to hit there.
+        memset(spritedatacollBuf, false, WIN_X);
+        memset(spritedatacollBuf + WIN_X + 320, false, WIN_X);
+        uint8_t  ssGot  = 0;
+        uint8_t* outSS  = ssOut;
+        uint8_t* outSD  = sdOut;
+        int16_t  from   = sdFrom;
+        int16_t  limit  = sdTo;
+        ssOut           = &ssGot;
+        sdOut           = &got;
+        sdFrom          = sdReadBeam;
+        sdTo            = to;
+        probing         = true;
+        drawSprites(nullptr);
+        probing         = false;
+        numLateSprites  = 0;
+        ssOut           = outSS;
+        sdOut           = outSD;
+        sdFrom          = from;
+        sdTo            = limit;
+        if ((got != 0) && (vicreg[0x1f] == 0)) {
+            vicreg[0x19] |= (vicreg[0x1a] & 2) ? 0x82 : 0x02;
+        }
+        sdReadBeam = (to >= 0x7fff - 12) ? 0x7fff : to + 12;
+    }
+    uint8_t val  = vicreg[0x1f] | got;
+    vicreg[0x1f] = 0;
     return val;
 }
 
@@ -1231,6 +1278,7 @@ uint8_t VIC::nextRasterline()
     numSpEvents    = 0;
     numSpRegWrites = 0;
     ssReadBeam     = 0;  // no read of $d01e in this line yet
+    sdReadBeam     = 0;  // nor of $d01f
     if (spriteCollDrawn) {
         memcpy(spriteCollCarry, spritespritecoll + 504, sizeof(spriteCollCarry));
     } else {
@@ -1645,6 +1693,45 @@ bool VIC::verticalBorderFor(uint16_t line)
 // 16..55 moves VC on while the display is on, and cycle 58 either closes the
 // row (RC was 7: VCBASE takes VC and the VIC goes idle) or steps RC.
 //
+// The graphics of a line in the window, into its row, with the pixels
+// sprites collide with marked in spritedatacoll[].
+void VIC::drawGraphics(uint8_t dline, uint8_t d011)
+{
+    memset(spritedatacollBuf, false, sizeof(spritedatacollBuf));
+    uint8_t d016   = vicreg[0x16];
+    uint8_t deltax = d016 & 7;
+    bool    bmm    = d011 & 32;  // Bitmap mode
+    bool    ecm    = d011 & 64;  // Extended color mode
+    bool    mcm    = d016 & 16;  // Multicolor mode
+    if (!displaystate) {
+        // The VIC has fallen out of the display state and is fetching
+        // from $3fff instead of the screen matrix. Drawing the idle
+        // picture is what stretches an FLD screen.
+        drawIdleMode(vicreg[0x21], dline, deltax, ecm, bmm, mcm);
+    } else if (bmm) {
+        if (ecm) {
+            drawBlackLine(dline);
+        } else if (mcm) {
+            drawMCBitmapMode(ram + bitmapstart, matrixLine, vicreg[0x21], dline, deltax, vc, rc);
+        } else {
+            drawStdBitmapMode(ram + bitmapstart, matrixLine, dline, deltax, vc, rc);
+        }
+    } else {
+        if ((!ecm) && (!mcm)) {
+            drawStdCharMode(matrixLine, vicreg[0x21], dline, deltax, rc);
+        } else if ((!ecm) && mcm) {
+            drawMCCharMode(matrixLine, vicreg[0x21], vicreg[0x22], vicreg[0x23], dline, deltax, rc);
+        } else if (ecm && (!mcm)) {
+            uint8_t bgColArr[] = {vicreg[0x21], vicreg[0x22], vicreg[0x23], vicreg[0x24]};
+            drawExtBGColCharMode(matrixLine, bgColArr, dline, deltax, rc);
+        } else {
+            // ECM and MCM together is one of the VIC's invalid modes:
+            // the chip outputs black.
+            drawBlackLine(dline);
+        }
+    }
+}
+
 // Most lines are drawn whole, from the registers as they ended up, which is
 // right whenever nothing that shapes the display was written after cycle 11.
 // A line that was written to later than that -- a mid-line colour split, FLI,
@@ -1656,6 +1743,7 @@ void IRAM_ATTR VIC::drawRasterline()
     // The sprite-sprite collisions a read of $d01e during the line has
     // given, or lost, are not the register's any more.
     ssFrom        = ssReadBeam;
+    sdFrom        = sdReadBeam;
     uint16_t line = rasterline;
     uint8_t  d011 = vicreg[0x11];
     verticalBorder = verticalBorderFor(line);
@@ -1704,39 +1792,7 @@ void IRAM_ATTR VIC::drawRasterline()
             vbufNow = displaystate ? matrixLine[39] : 0;
         }
         if (visible) {
-            memset(spritedatacollBuf, false, sizeof(spritedatacollBuf));
-            uint8_t d016   = vicreg[0x16];
-            uint8_t deltax = d016 & 7;
-            bool    bmm    = d011 & 32;  // Bitmap mode
-            bool    ecm    = d011 & 64;  // Extended color mode
-            bool    mcm    = d016 & 16;  // Multicolor mode
-            if (!displaystate) {
-                // The VIC has fallen out of the display state and is fetching
-                // from $3fff instead of the screen matrix. Drawing the idle
-                // picture is what stretches an FLD screen.
-                drawIdleMode(vicreg[0x21], dline, deltax, ecm, bmm, mcm);
-            } else if (bmm) {
-                if (ecm) {
-                    drawBlackLine(dline);
-                } else if (mcm) {
-                    drawMCBitmapMode(ram + bitmapstart, matrixLine, vicreg[0x21], dline, deltax, vc, rc);
-                } else {
-                    drawStdBitmapMode(ram + bitmapstart, matrixLine, dline, deltax, vc, rc);
-                }
-            } else {
-                if ((!ecm) && (!mcm)) {
-                    drawStdCharMode(matrixLine, vicreg[0x21], dline, deltax, rc);
-                } else if ((!ecm) && mcm) {
-                    drawMCCharMode(matrixLine, vicreg[0x21], vicreg[0x22], vicreg[0x23], dline, deltax, rc);
-                } else if (ecm && (!mcm)) {
-                    uint8_t bgColArr[] = {vicreg[0x21], vicreg[0x22], vicreg[0x23], vicreg[0x24]};
-                    drawExtBGColCharMode(matrixLine, bgColArr, dline, deltax, rc);
-                } else {
-                    // ECM and MCM together is one of the VIC's invalid modes:
-                    // the chip outputs black.
-                    drawBlackLine(dline);
-                }
-            }
+            drawGraphics(dline, d011);
         }
         // Only a line the VIC really fetched moves the video counter on. VC is
         // ten bits wide on the chip.

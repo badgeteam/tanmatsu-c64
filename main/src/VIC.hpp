@@ -173,12 +173,18 @@ class VIC {
             }
         }
     }
-    void                 collideSD(uint8_t bits, int16_t x)
+    // The same for the sprite-background collisions and $d01f.
+    uint8_t*             sdOut      = &vicreg[0x1f];
+    int16_t              sdFrom     = 0;
+    int16_t              sdTo       = 0x7fff;
+    int16_t              sdReadBeam = 0;
+    void                 collideSD(uint8_t bits, int16_t b)
     {
-        if (!probing) {
-            vicreg[0x1f] |= bits;
+        if ((b >= sdFrom) && (b < sdTo)) {
+            *sdOut |= bits;
         }
     }
+    void                 drawGraphics(uint8_t dline, uint8_t d011);
     struct LateSprite {
         uint8_t nr;
         int16_t at;
@@ -327,6 +333,8 @@ class VIC {
     // Reads $d01e during the line: what the line has collided before beam
     // position `to`, and the register, which the read clears.
     uint8_t readSpriteSpriteCollisions(int16_t to);
+    // Reads $d01f during the line, the same way.
+    uint8_t readSpriteDataCollisions(int16_t to);
     // The sprite-sprite collisions of this line from the last read of $d01e
     // up to beam position `to`, found without drawing.
     uint8_t probeSpriteSprite(int16_t to);
