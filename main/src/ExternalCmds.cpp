@@ -140,6 +140,10 @@ void ExternalCmds::setVarTab(uint16_t addr) {
     // set VARTAB
     ram[0x2d] = addr % 256;
     ram[0x2e] = addr / 256;
+    // and the end address the kernal's LOAD leaves in $ae/$af, which some
+    // programs read
+    ram[0xae] = addr % 256;
+    ram[0xaf] = addr / 256;
     // clr
     c64emu->cpu.setPC(0xa52a);
 }

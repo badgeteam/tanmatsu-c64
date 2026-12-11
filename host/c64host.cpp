@@ -153,6 +153,10 @@ static bool injectPrg(const char* path)
     // Point BASIC at the end so RUN works for a BASIC program.
     ram[0x2d] = (uint8_t)(pos & 0xff);
     ram[0x2e] = (uint8_t)(pos >> 8);
+    // The kernal's LOAD leaves the end address in $ae/$af as well, and
+    // programs read it (VICE's autostart/basic tests).
+    ram[0xae] = ram[0x2d];
+    ram[0xaf] = ram[0x2e];
     return true;
 }
 
