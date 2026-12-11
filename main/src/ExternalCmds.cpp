@@ -148,6 +148,13 @@ void ExternalCmds::setVarTab(uint16_t addr) {
     c64emu->cpu.setPC(0xa52a);
 }
 
+void ExternalCmds::typeRun() {
+    // Into the kernal's keyboard buffer, which BASIC reads at READY.
+    static const uint8_t keys[] = {'R', 'U', 'N', 13};
+    memcpy(ram + 0x0277, keys, sizeof(keys));
+    ram[0xc6] = sizeof(keys);
+}
+
 void ExternalCmds::finishLoad(bool fileloaded, bool error) {
     uint16_t addr = src_loadactions_prg[0] + (src_loadactions_prg[1] << 8);
     memcpy(ram + addr, src_loadactions_prg + 2, src_loadactions_prg_len - 2);
@@ -452,10 +459,16 @@ bool ExternalCmds::loadPrgFromPath(const char* fullpath) {
     c64emu->cpu.cpuhalted = true;
     bool fileloaded = false;
 
-    uint16_t addr = SDCard::readPrg(fullpath, ram);
+    uint16_t start = 0;
+    uint16_t addr  = SDCard::readPrg(fullpath, ram, &start);
     if (addr != 0) {
         setVarTab(addr);
         fileloaded = true;
+        // A program at the start of BASIC is RUN, as LOAD and RUN would.
+        // Machine code loaded elsewhere is left for its SYS.
+        if (start == 0x0801) {
+            typeRun();
+        }
     } else {
         ESP_LOGE(TAG, "failed to load %s", fullpath);
     }
