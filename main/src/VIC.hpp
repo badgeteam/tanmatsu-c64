@@ -320,6 +320,9 @@ class VIC {
     uint8_t   rc;
     bool      displaystate;
     bool      badlinesenabled;
+    // DEN was set in cycle 1 of line $30, though a write since has
+    // changed it: see CPUC64::setMem().
+    bool      denBeforeWrite = false;
     uint8_t   syncd020;
     bool      screenblank;
     uint16_t* bordercolors;

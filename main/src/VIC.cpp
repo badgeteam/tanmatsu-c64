@@ -1228,8 +1228,9 @@ uint8_t VIC::nextRasterline()
     if (rasterline == 0x30) {
         // DEN is sampled in line $30, and that alone decides whether bad lines
         // can happen for the rest of the frame. setMem() also turns them on
-        // when DEN is set by a write later in this same line, as Frodo does.
-        badlinesenabled = vicreg[0x11] & 0x10;
+        // when DEN is set by a write later in this same line.
+        badlinesenabled = (vicreg[0x11] & 0x10) || denBeforeWrite;
+        denBeforeWrite  = false;
     }
     uint8_t raster7 = (rasterline & 0xff);
     vicreg[0x12]    = raster7;

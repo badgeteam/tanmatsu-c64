@@ -836,6 +836,43 @@ static void testAckAtNextLinesRasterIrq()
     vic.compareDone = false;
 }
 
+static void testDenSampledInLine30()
+{
+    printf("DEN counts from cycle 1 of line $30 to cycle 1 of line $31\n");
+    // LDA #v / STA $d011 / JAM, the write in position start + 5, which the
+    // VIC acts on in cycle start + 7: 64 is cycle 1 of the next line.
+    const struct {
+        uint16_t line;
+        uint8_t  before;
+        uint8_t  val;
+        uint8_t  start;
+        bool     want;
+    } cases[] = {
+        {0x2f, 0x1b, 0x0b, 57, false},  // cleared in time for cycle 1 of $30
+        {0x2f, 0x1b, 0x0b, 58, true},   // a cycle later: $30 saw it set first
+        {0x30, 0x0b, 0x1b, 57, true},   // set by cycle 1 of $31
+        {0x30, 0x0b, 0x1b, 58, false},  // a cycle too late
+    };
+    for (const auto& c : cases) {
+        uint8_t prog[] = {0xa9, c.val, 0x8d, 0x11, 0xd0, 0x02};
+        startInterruptProg(prog, sizeof(prog));
+        setLine(c.line, 0x00);
+        vic.vicreg[0x11]    = c.before;
+        vic.latchd011       = c.before;
+        vic.badlinesenabled = (c.line == 0x30) ? ((c.before & 0x10) != 0) : false;
+        cpu.numofcycles     = c.start;
+        cpu.executeUntilCycle(70);
+        if (c.line == 0x2f) {
+            vic.nextRasterline();
+        }
+        CHECK(vic.badlinesenabled == c.want, "line $%02x, DEN $%02x to $%02x acted on in cycle %d: bad lines %s",
+              c.line, c.before, c.val, c.start + 7, c.want ? "off" : "on");
+    }
+    vic.badlinesenabled = false;
+    vic.vicreg[0x11]    = 0x0b;
+    vic.latchd011       = 0x0b;
+}
+
 int main()
 {
     printf("the C64's view of the VIC registers\n\n");
@@ -860,6 +897,7 @@ int main()
     testDummyReadAcknowledges();
     testNmiTakesOverBrk();
     testAckAtNextLinesRasterIrq();
+    testDenSampledInLine30();
     testInterruptWaitsForNextBadLine();
     testInterruptWaitsForNextLinesSprites();
     testJsrPushesThroughBa();

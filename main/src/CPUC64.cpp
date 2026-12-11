@@ -591,8 +591,18 @@ void CPUC64::setMem(uint16_t addr, uint8_t val) {
                 // only bit 7 of latch register d011 is used
                 vic->latchd011      = val;
                 vic->vicreg[vicidx] = val & 0x7f;
-                if ((vic->rasterline == 0x30) && (val & 0x10)) {
+                // The VIC samples DEN in every cycle from cycle 1 of line $30
+                // to cycle 1 of line $31, and once it has seen it set, bad
+                // lines can happen for the rest of the frame (VICE,
+                // vicii-cycle.c). A write from line $2f that lands after
+                // cycle 1 of $30 leaves the old DEN there for a cycle; one in
+                // line $30 that lands after cycle 1 of $31 is too late
+                // (dentest's den01-49 and den10-48).
+                if ((vic->rasterline == 0x30) && (val & 0x10) && (eff <= 64)) {
                     vic->badlinesenabled = true;
+                }
+                if ((vic->rasterline == 0x2f) && (eff > 64) && (old11 & 0x10)) {
+                    vic->denBeforeWrite = true;
                 }
                 adaptVICBaseAddrs(false);
                 bool isBad = vic->badLineCondition();
