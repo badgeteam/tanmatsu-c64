@@ -438,8 +438,12 @@ void VIC::drawSpriteLine(uint8_t bitnr, int16_t xpos, uint16_t* row, const uint8
             vicreg[0x1e] |= sprcoll | bitnr;  // sprite - sprite collision
         }
         spritespritecoll[x] = sprcoll | bitnr;
-        if ((row != nullptr) && !(behind && spritedatacoll[x])) {
-            row[x] = colors[c];
+        if (row != nullptr) {
+            if (!(behind && spritedatacoll[x])) {
+                row[x] = colors[c];
+            } else if (gfxRow != nullptr) {
+                row[x] = gfxRow[x];  // in front of any higher sprite as well
+            }
         }
     }
 }
@@ -751,9 +755,13 @@ void VIC::drawSpriteSplit(uint8_t nr, int16_t at, uint16_t* row, const uint8_t* 
             vicreg[0x1e] |= sprcoll | m;
         }
         spritespritecoll[x] = sprcoll | m;
-        if ((row != nullptr) && !((pri & m) && spritedatacoll[x])) {
-            static const uint8_t reg[4] = {0, 0x25, 0, 0x26};
-            row[x] = tftColorFromC64ColorArr[spriteColourAt((pixel == 2) ? 0x27 + nr : reg[pixel], x)];
+        if (row != nullptr) {
+            if (!((pri & m) && spritedatacoll[x])) {
+                static const uint8_t reg[4] = {0, 0x25, 0, 0x26};
+                row[x] = tftColorFromC64ColorArr[spriteColourAt((pixel == 2) ? 0x27 + nr : reg[pixel], x)];
+            } else if (gfxRow != nullptr) {
+                row[x] = gfxRow[x];
+            }
         }
     }
 }
@@ -799,6 +807,15 @@ void VIC::drawSprites(uint16_t* row)
     lateRow        = row;
     // Shown with last line's data, or, sprites 0 to 2 only, with this line's.
     uint8_t candidates = spDisp | (vicreg[0x15] & 0x07);
+    // The sprite with the lowest number that has a pixel decides it: behind
+    // the foreground, the foreground shows, even over a higher sprite in
+    // front of it. Drawn from 7 down to 0, that needs the graphics as they
+    // were before any sprite.
+    gfxRow = nullptr;
+    if ((row != nullptr) && (candidates & (vicreg[0x1b] | (numSpRegWrites ? startSpRegs[0x1b] : 0)))) {
+        memcpy(gfxRowBuf, row - WIN_X, sizeof(gfxRowBuf));
+        gfxRow = gfxRowBuf + WIN_X;
+    }
     for (int8_t nr = 7; nr >= 0; nr--) {
         uint8_t m = 1 << nr;
         if (!(candidates & m)) {

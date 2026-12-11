@@ -147,6 +147,9 @@ class VIC {
     // The last character byte the VIC read inside the window, as of the end
     // of this line and of the one before: what the side borders see.
     uint8_t     vbufNow    = 0;
+    // The window's row before the sprites, while drawSprites() needs it.
+    uint16_t        gfxRowBuf[FRAME_W];
+    const uint16_t* gfxRow = nullptr;
     uint8_t     vbufBefore = 0;
     void        pixelSequencer(uint8_t* src, uint16_t end, const uint8_t* gfx, const uint8_t* chr, const uint8_t* col,
                                const uint8_t* xs, const uint8_t* modeAt);

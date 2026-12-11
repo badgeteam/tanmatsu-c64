@@ -998,6 +998,31 @@ static void overlappingSprites(Machine& m, uint8_t y)
     m.vic.vicreg[0x1e] = 0;
 }
 
+// The sprite with the lowest number that has a pixel decides it. Sprite 0
+// behind the foreground over sprite 1 in front: the foreground shows, sprite
+// 1 does not (VICE's spritepriorities).
+static void testLowestSpriteDecidesPriority()
+{
+    printf("VIC: a lower sprite behind the foreground hides a higher one in front\n");
+    Machine m;
+    for (int i = 0; i < 1000; i++) {
+        ram[0x0400 + i]   = 0x01;
+        m.vic.colormap[i] = 0x05;
+    }
+    for (int i = 0; i < 8; i++) {
+        ram[0x2008 + i] = 0xff;  // character 1 at $2000: all foreground
+    }
+    m.vic.vicreg[0x18] = 0x18;
+    overlappingSprites(m, 0x80);
+    m.vic.vicreg[0x27] = 0x02;
+    m.vic.vicreg[0x28] = 0x07;
+    m.vic.vicreg[0x1b] = 0x01;  // sprite 0 behind, sprite 1 in front
+    m.drawFrame();
+    int      row = 0x88 - FIRST_LINE;
+    uint16_t fg  = m.px(row - 0x10, 80);  // above the sprites
+    CHECK(m.px(row, 80) == fg, "sprite 1 showed through sprite 0 behind the foreground");
+}
+
 static void testSpritesCollideUnderTheBorder()
 {
     printf("VIC: sprites under the lower border still collide with each other\n");
@@ -1207,6 +1232,7 @@ int main()
     testThirtyEightColumnEdges();
     testMulticolourSwitchedOnMidCycle();
     testOpenBorderInBitmapKeepsCharacter();
+    testLowestSpriteDecidesPriority();
     testOpenRightBorderPerCycle();
     testSpriteColourWrittenMidSprite(true);
     testSpriteColourWrittenMidSprite(false);
