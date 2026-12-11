@@ -113,6 +113,8 @@ class VIC {
     SpriteEvent spEvents[MAXSPEVENTS];
     uint8_t     numSpEvents = 0;
     uint8_t     startd017   = 0;
+    // $d017 as cycle 63 left it, for a write carried into the next line.
+    uint8_t     d017AtEnd   = 0;
     uint8_t     dmaCheckY[8]   = {};
     uint8_t     dmaCheckEnable = 0;
     bool        dmaCheckKept   = false;

@@ -597,7 +597,10 @@ void VIC::advanceSprites()
         }
     }
 
-    applyUntil(0xff);
+    applyUntil(63);
+    // A write that lands after cycle 63 belongs to the next line, and is
+    // carried into it at its start.
+    d017AtEnd = mye;
     for (uint8_t i = 0; i < 8; i++) {
         uint8_t m = 1 << i;
         mc[i]     = mcbase[i];
@@ -1274,10 +1277,19 @@ uint8_t VIC::nextRasterline()
             setStartValue(reg, carriedFrom[i]);
         }
     }
-    startd017      = vicreg[0x17];
+    // A $d017 write the line before that lands in this one is kept, with its
+    // cycle counted from this line's start: one in cycle 15 crunches the
+    // sprite (sequencer-bug).
+    uint8_t keep = 0;
+    for (uint8_t k = 0; k < numSpEvents; k++) {
+        if (spEvents[k].cycle > 63) {
+            spEvents[keep++] = {static_cast<uint8_t>(spEvents[k].cycle - 63), spEvents[k].val};
+        }
+    }
+    startd017      = keep ? d017AtEnd : vicreg[0x17];
     dmaCheckKept   = false;
     dmaCheckKept55 = false;
-    numSpEvents    = 0;
+    numSpEvents    = keep;
     numSpRegWrites = 0;
     ssReadBeam     = 0;  // no read of $d01e in this line yet
     sdReadBeam     = 0;  // nor of $d01f

@@ -580,6 +580,49 @@ static void testSpriteYExpansion()
     CHECK(expanded == 42, "a Y expanded sprite covered %d lines, expected 42", expanded);
 }
 
+// A $d017 write late in a line lands in the next one, and is carried into
+// it. The sequence from sequencer-bug: on a Y expanded sprite, $d017 cleared
+// in the sprite's first line lands in cycle 15 of the second, cleared again
+// to land in cycle 16 of the third (the crunch), and set later in it. The
+// crunch moves MCBASE from 3 to 7, the sprite never reaches 63 the way it
+// should, and it runs on to cover 82 lines rather than 42.
+static void testSpriteCrunchCarriedIntoNextLine()
+{
+    printf("VIC: a $d017 write landing in the next line crunches the sprite there\n");
+    Machine m;
+    for (int i = 0; i < 64; i++) ram[0x0800 + i] = 0xff;
+    ram[0x0400 + 1016] = 0x20;
+    for (int i = 0; i < 1000; i++) m.vic.colormap[i] = 0x00;
+    m.vic.vicreg[0x21] = 0x06;
+    m.vic.vicreg[0x15] = 0x01;
+    m.vic.vicreg[0x17] = 0x01;
+    m.vic.vicreg[0x00] = 0x40;
+    m.vic.vicreg[0x01] = 0x60;
+    m.vic.vicreg[0x27] = 0x01;
+    m.drawFrame([](VIC& v, int raster) {
+        if (raster == 0x60) {
+            v.vicreg[0x17] = 0x00;
+            v.recordSpriteYExpand(78, 0x00);
+        } else if (raster == 0x61) {
+            v.vicreg[0x17] = 0x01;
+            v.recordSpriteYExpand(29, 0x01);
+            v.vicreg[0x17] = 0x00;
+            v.recordSpriteYExpand(79, 0x00);
+        } else if (raster == 0x62) {
+            v.vicreg[0x17] = 0x01;
+            v.recordSpriteYExpand(37, 0x01);
+        }
+    });
+    const uint16_t white = HeadlessDisplay::colors[1];
+    int rows = 0;
+    for (int r = 0; r < 200; r++) {
+        for (int c = 0; c < 320; c++) {
+            if (m.px(r, c) == white) { rows++; break; }
+        }
+    }
+    CHECK(rows == 82, "the crunched sprite covered %d lines, expected 82", rows);
+}
+
 // A raster split part way along a line. CPUC64 records each display write
 // with the cycle the VIC first sees it on, and a line written after cycle 11 is
 // replayed a cycle at a time. A background colour recorded for cycle 37 shows
@@ -1592,6 +1635,7 @@ int main()
     testCollisionInterruptOnlyFromEmpty();
     testDenSetMidLine30DelaysDma();
     testPhi1Fetches();
+    testSpriteCrunchCarriedIntoNextLine();
     testDataCollisionReadMidLine(150, 0x00, 0x01);  // the sprite is still to come
     testDataCollisionReadMidLine(300, 0x01, 0x00);  // the read took it
     testFirstCollisionBeam();
