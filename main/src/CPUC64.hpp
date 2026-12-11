@@ -181,6 +181,12 @@ private:
   bool vicIrqLine() const { return (vic->vicreg[0x19] & vic->vicreg[0x1a] & 0x0f) != 0; }
   bool     vicIrqWas = false;
   uint32_t vicIrqAt  = 0;
+  // A write to $d019 let the line go at vicFellAt. The CPU still takes an
+  // interrupt it had seen, if the instruction ends within three cycles of
+  // that (VICE's IK_IRQPEND and irq_pending_clk).
+  bool     vicFell   = false;
+  uint32_t vicFellAt = 0;
+  void     nextLineRasterIrq(uint8_t pos);
   inline void logDebugInfo() __attribute__((always_inline));
   inline uint8_t getVirtJoyValue(bool port2) __attribute__((always_inline));
 
@@ -228,7 +234,7 @@ public:
   void setMem(uint16_t addr, uint8_t val) override;
   void rmwDummyWrite(uint16_t addr, uint8_t val) override;
   void dummyRead(uint16_t addr, uint8_t offset) override;
-  void ackVicIrq(uint8_t val);
+  void ackVicIrq(uint8_t val, uint8_t pos);
   uint8_t  vicWriteCycle() const;
   uint16_t vicWriteLine(uint8_t eff) const;
   void     rasterCompareOnWrite(uint8_t eff, uint16_t line, uint8_t old11, uint8_t old12);

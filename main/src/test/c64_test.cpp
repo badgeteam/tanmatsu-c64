@@ -785,6 +785,57 @@ static void testStalledSeiDelaysOnlyIrq()
           pushedPC(ram[0x11]), PROG + 8);
 }
 
+static void testAckAtNextLinesRasterIrq()
+{
+    printf("an acknowledge past the end of the line meets the next line's raster IRQ\n");
+    // CLI / LDA #$01 / 28 NOPs / STA $d019 / NOP / NOP / JAM, with $d012 at
+    // the next line. The VIC raises the interrupt in position 63. A write
+    // then clears it before the CPU has seen it, and it is lost; a write a
+    // cycle later comes after the poll, and the CPU takes the interrupt all
+    // the same. irq-ack-vicii, from VICE's testprogs, sees the same on a real
+    // C64.
+    // It runs before the tests that leave bad lines in the BA mask.
+    uint8_t prog[40];
+    memset(prog, 0xea, sizeof(prog));
+    prog[0]  = 0x58;
+    prog[1]  = 0xa9;
+    prog[2]  = 0x01;
+    prog[31] = 0x8d;
+    prog[32] = 0x19;
+    prog[33] = 0xd0;
+    prog[36] = 0x02;
+    const struct {
+        uint8_t start;
+        bool    taken;
+    } cases[] = {{0, false}, {1, true}};
+    for (const auto& c : cases) {
+        startInterruptProg(prog, sizeof(prog));
+        setLine(0x40, 0x41);
+        vic.compareDone = false;
+        cpu.numofcycles = c.start;
+        cpu.executeUntilCycle(90);
+        uint8_t write = c.start + 63;
+        CHECK((ram[0x10] != 0) == c.taken, "a write in position %d: the IRQ was %s", write,
+              c.taken ? "lost" : "taken");
+        if (c.taken && (ram[0x10] != 0)) {
+            CHECK(pushedPC(ram[0x10]) == PROG + 34, "a write in position %d: the IRQ came back to $%04x, want $%04x",
+                  write, pushedPC(ram[0x10]), PROG + 34);
+        }
+        CHECK((vic.vicreg[0x19] & 0x01) == 0, "a write in position %d left $d019 at $%02x", write, vic.vicreg[0x19]);
+        CHECK(vic.compareDone, "a write in position %d: the VIC will raise the interrupt again", write);
+    }
+
+    // LDA $d019 reading in position 63 finds the flag set.
+    const uint8_t lda[] = {0xad, 0x19, 0xd0, 0x85, 0x12, 0x02};
+    startInterruptProg(lda, sizeof(lda));
+    setLine(0x40, 0x41);
+    vic.compareDone = false;
+    cpu.numofcycles = 60;
+    cpu.executeUntilCycle(70);
+    CHECK(ram[0x12] == 0xf1, "LDA $d019 in position 63 read $%02x, want $f1", ram[0x12]);
+    vic.compareDone = false;
+}
+
 int main()
 {
     printf("the C64's view of the VIC registers\n\n");
@@ -808,6 +859,7 @@ int main()
     testReadAcknowledgeAfterPoll();
     testDummyReadAcknowledges();
     testNmiTakesOverBrk();
+    testAckAtNextLinesRasterIrq();
     testInterruptWaitsForNextBadLine();
     testInterruptWaitsForNextLinesSprites();
     testJsrPushesThroughBa();

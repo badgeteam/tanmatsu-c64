@@ -81,6 +81,9 @@ uint8_t CPUC64::getMem(uint16_t addr) {
                 int     rc = numofcycles + 3;  // an absolute read's last cycle
                 int16_t to = (rc >= 63) ? 0x7fff : (int16_t)(8 * rc - 4);
                 return vic->readSpriteSpriteCollisions(to);
+            } else if (vicidx == 0x19) {
+                nextLineRasterIrq(static_cast<uint8_t>(ioCycle(addr, false) - lineStart));
+                return vic->vicreg[0x19] | unusedVicBits(0x19);
             } else if (vicidx == 0x1f) {
                 uint8_t val         = vic->vicreg[vicidx];
                 vic->vicreg[vicidx] = 0;
@@ -465,7 +468,7 @@ void CPUC64::rmwDummyWrite(uint16_t addr, uint8_t val) {
         // INC $D019 and LSR $D019 acknowledge with this first write: it
         // writes back the flags as read, so it clears every one that was
         // set. The second write is usually zero in those bits.
-        ackVicIrq(val);
+        ackVicIrq(val, vicWriteCycle() - 3);
         return;
     }
     if ((vicidx >= 0x20) && (vicidx <= 0x24)) {
@@ -494,12 +497,42 @@ void CPUC64::rmwDummyWrite(uint16_t addr, uint8_t val) {
 // and bit 7 stays set while an enabled one is still pending. (An attempt at
 // this once broke Bubble Bobble, but it stored the value written rather than
 // what was left, and RMW instructions did not pass on their first write.)
-void CPUC64::ackVicIrq(uint8_t val) {
+//
+// The write lands in position `pos` of the line. One that lets the line go
+// after the CPU has seen it does not take the interrupt back: the CPU polled
+// the line in the cycle before (irq-ack-vicii, from VICE's testprogs).
+void CPUC64::ackVicIrq(uint8_t val, uint8_t pos) {
+    nextLineRasterIrq(pos);
+    bool    was  = vicIrqLine();
     uint8_t left = vic->vicreg[0x19] & 0x0f & ~val;
     if (left & vic->vicreg[0x1a] & 0x0f) {
         left |= 0x80;
     }
     vic->vicreg[0x19] = left;
+    if (was && vicIrqWas && !vicIrqLine()) {
+        vicFell   = true;
+        vicFellAt = lineStart + pos;
+    }
+}
+
+// The VIC raises the raster interrupt as the next line begins, in what is
+// position 63 here. A $d019 access by an instruction that runs past the end
+// of the line sees it already: the read finds the flag set, and the write
+// acknowledges it. The VIC then skips its own check at the start of the line.
+void CPUC64::nextLineRasterIrq(uint8_t pos) {
+    if ((pos < 63) || vic->compareDone) {
+        return;
+    }
+    uint16_t next = (vic->rasterline >= 311) ? 0 : vic->rasterline + 1;
+    bool     was  = vicIrqLine();
+    if (vic->rasterCompareMatches(next)) {
+        vic->raiseRasterIrq();
+    }
+    vic->compareDone = true;
+    if (!was && vicIrqLine()) {
+        vicIrqAt  = lineStart + 63;
+        vicIrqWas = true;
+    }
 }
 
 void CPUC64::setMem(uint16_t addr, uint8_t val) {
@@ -554,7 +587,7 @@ void CPUC64::setMem(uint16_t addr, uint8_t val) {
                 vic->vicreg[vicidx] = val;
                 vic->recordWrite(eff, vicidx, val, 0);
             } else if (vicidx == 0x19) {
-                ackVicIrq(val);
+                ackVicIrq(val, eff - 2);
             } else if ((vicidx == 0x1e) || (vicidx == 0x1f)) {
                 vic->vicreg[vicidx] = 0;
             } else if (vicidx == 0x1a) {
@@ -1284,6 +1317,7 @@ bool CPUC64::takeInterrupt() {
         entered    = false;
         branchHold = false;
         iHeld      = false;
+        vicFell    = false;
         return false;
     }
     uint32_t lag = branchHold ? 3 : 2;
@@ -1310,8 +1344,13 @@ bool CPUC64::takeInterrupt() {
         vicIrqAt = now;
     }
     vicIrqWas = vicLine;
+    bool vicUp = vicLine;
+    if (vicFell) {
+        vicFell = false;
+        vicUp   = vicUp || (static_cast<int32_t>(now - vicFellAt) < 3);
+    }
     if (!masked) {
-        if (vicLine && (cyclesSeen(vicIrqAt, now) >= lag)) {
+        if (vicUp && (cyclesSeen(vicIrqAt, now) >= lag)) {
             interruptSequence(false);
             entered = true;
             return true;
