@@ -1903,7 +1903,8 @@ void IRAM_ATTR VIC::drawRasterline()
     advanceSprites();
     drawLateSprites();
 
-    if ((line >= 16) && (line <= 276)) {
+    // bordercolors holds 260 lines, 16 to 275.
+    if ((line >= 16) && (line < 16 + 260)) {
         uint16_t bline      = line - 16;
         bordercolors[bline] = tftColorFromC64ColorArr[vicreg[0x20] & 15];
     }
