@@ -893,6 +893,28 @@ static void testPowerOnRamPattern()
     }
 }
 
+// A reset clears every CIA register, and the kernal never writes port B, so
+// a program that makes it an output reads 0 there.
+static void testCiaPortBResetsToZero()
+{
+    printf("CIA port B comes out of reset as 0\n");
+    CHECK(cpu.cia1.ciaReg[0x01] == 0x00, "CIA 1 port B is $%02x after reset", cpu.cia1.ciaReg[0x01]);
+    CHECK(cpu.cia2.ciaReg[0x01] == 0x00, "CIA 2 port B is $%02x after reset", cpu.cia2.ciaReg[0x01]);
+}
+
+// The port register takes the whole byte written, inputs too: made an
+// output afterwards, a bit drives what was written while it was an input.
+static void testCiaPortKeepsInputBitsWritten()
+{
+    printf("CIA port register keeps bits written while they are inputs\n");
+    cpu.setMem(0xdc03, 0x00);
+    cpu.setMem(0xdc01, 0xff);
+    cpu.setMem(0xdc03, 0xff);
+    CHECK(cpu.cia1.ciaReg[0x01] == 0xff, "port B is $%02x after $ff written as inputs", cpu.cia1.ciaReg[0x01]);
+    cpu.setMem(0xdc03, 0x00);
+    cpu.setMem(0xdc01, 0x00);
+}
+
 int main()
 {
     printf("the C64's view of the VIC registers\n\n");
@@ -902,6 +924,8 @@ int main()
     sid.init(cpu.getSidRegs(), [](int16_t*, size_t) {}, 8580);
 
     testPowerOnRamPattern();
+    testCiaPortBResetsToZero();
+    testCiaPortKeepsInputBitsWritten();
     testUnusedBitsReadAsOne();
     testCompareOnWrite();
     testRmwFirstWrite();

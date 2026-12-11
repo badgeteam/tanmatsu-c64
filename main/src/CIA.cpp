@@ -448,13 +448,14 @@ void CIA::init(bool isCIA1) {
     todPowerCount  = 0;
     todNext        = CYCLES_PER_SECOND / MAINS_HZ;
 
+    // Port A and its direction as the kernal sets them up. Port B is left as
+    // the reset leaves it, 0: the kernal never writes it, and a program that
+    // makes it an output sees that (VICE's autostart/defaults test).
     if (isCIA1) {
         ciaReg[0] = 127;
-        ciaReg[1] = 255;
         ciaReg[2] = 255;
     } else {
         ciaReg[0] = 151;
-        ciaReg[1] = 255;
         ciaReg[2] = 63;
     }
 }

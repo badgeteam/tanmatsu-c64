@@ -156,7 +156,9 @@ uint8_t CPUC64::getMem(uint16_t addr) {
                 // port 2
                 uint8_t ddra = cia1.ciaReg[0x02];
                 // check for keyboard input first, a pressed key wins over the joystick
-                uint8_t input = c64emu->konsoolkb.getdc01(cia1.ciaReg[0x01], true);
+                // The keyboard sees what the port drives: a bit set as an
+                // input floats high.
+                uint8_t input = c64emu->konsoolkb.getdc01(cia1.ciaReg[0x01] | ~cia1.ciaReg[0x03], true);
                 if (input == 0xff) {
                     // no key pressed -> return the value of whatever drives port 2
                     input = (joystickmode == 2) ? joystick.getValue() : getVirtJoyValue(true);
@@ -164,15 +166,16 @@ uint8_t CPUC64::getMem(uint16_t addr) {
                 return (cia1.ciaReg[0x00] | ~ddra) & input;
             } else if (ciaidx == 0x01) {
                 // port 1
-                uint8_t ddrb = cia1.ciaReg[0x03];
+                uint8_t ddrb  = cia1.ciaReg[0x03];
+                uint8_t lines = cia1.ciaReg[0x00] | ~cia1.ciaReg[0x02];
                 if (joystickmode == 2) {
                     // special case: handle fire2 button -> space key
-                    if ((cia1.ciaReg[0x00] == 0x7f) && joystick.getFire2()) {
+                    if ((lines == 0x7f) && joystick.getFire2()) {
                         return 0xef;
                     }
                 }
                 // check for keyboard input first, a pressed key wins over the joystick
-                uint8_t input = c64emu->konsoolkb.getdc01(cia1.ciaReg[0x00], false);
+                uint8_t input = c64emu->konsoolkb.getdc01(lines, false);
                 if (input == 0xff) {
                     // no key pressed -> return the value of whatever drives port 1
                     input = (joystickmode == 1) ? joystick.getValue() : getVirtJoyValue(false);
@@ -700,12 +703,11 @@ void CPUC64::setMem(uint16_t addr, uint8_t val) {
         // ** CIA 1 **
         else if (addr <= 0xdcff) {
             uint8_t ciaidx = (addr - 0xdc00) % 0x10;
-            if (ciaidx == 0x00) {
-                uint8_t ddra        = cia1.ciaReg[0x02];
-                cia1.ciaReg[ciaidx] = (cia1.ciaReg[ciaidx] & ~ddra) | (val & ddra);
-            } else if (ciaidx == 0x01) {
-                uint8_t ddrb        = cia1.ciaReg[0x03];
-                cia1.ciaReg[ciaidx] = (cia1.ciaReg[ciaidx] & ~ddrb) | (val & ddrb);
+            if ((ciaidx == 0x00) || (ciaidx == 0x01)) {
+                // The port register takes the whole byte, whatever the data
+                // direction: a bit made an output later drives what was
+                // written before (lplatency relies on it).
+                cia1.ciaReg[ciaidx] = val;
             } else {
                 cia1.runTo(ioCycle(addr, true) + 1);
                 cia1.setCommonCIAReg(ciaidx, val);
