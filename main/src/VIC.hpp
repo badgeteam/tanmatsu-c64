@@ -123,7 +123,18 @@ class VIC {
     SpriteRegWrite       spRegWrites[MAXSPREGWRITES];
     uint8_t              numSpRegWrites = 0;
     uint8_t              startSpRegs[0x2f];
-    static uint8_t       spriteStartCycle(const uint8_t* regs, uint8_t nr);
+    static int16_t       writeBeam(uint8_t cycle);
+    int16_t              spriteTrigger(uint8_t nr, int16_t from);
+    void                 drawSpriteAt(uint8_t nr, int16_t at, uint16_t* row, const uint8_t* data);
+    void                 drawLateSprites();
+    void                 raiseCollisions();
+    struct LateSprite {
+        uint8_t nr;
+        int16_t at;
+    };
+    LateSprite           lateSprites[16];
+    uint8_t              numLateSprites = 0;
+    uint16_t*            lateRow        = nullptr;
 
     // The cycle exact path for a line on which the display registers were
     // written while the VIC was fetching. See drawRasterline().

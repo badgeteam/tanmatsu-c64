@@ -817,6 +817,61 @@ static void testSpritesCollideInASkippedFrame()
     CHECK((m.vic.vicreg[0x1e] & 0x03) == 0x03, "$d01e is %02x, expected sprites 0 and 1", m.vic.vicreg[0x1e]);
 }
 
+// A sprite X written while the beam is near the sprite: the VIC compares X
+// with the beam at every pixel, and the write lands half way through the
+// cycle before the one it is recorded for. Recorded for cycle 26, it lands at
+// X 96: a sprite at 95 has started already, one at 96 has not and starts at
+// its new X (VICE's spritex testsuite, tests 2 to 13).
+static void testSpriteXWrittenMidLine()
+{
+    printf("VIC: a sprite X written mid-line takes effect from the pixel the write lands on\n");
+    Machine m;
+    overlappingSprites(m, 0x80);
+    m.vic.vicreg[0x15] = 0x01;
+    m.vic.vicreg[0x00] = 95;
+    m.vic.vicreg[0x27] = 0x02;
+    m.drawFrame([](VIC& v, int raster) {
+        if (raster == 0x88) {
+            v.recordSpriteReg(26, 0x00, 96);  // 95 to 96: already started at 95
+            v.vicreg[0x00] = 96;
+        } else if (raster == 0x89) {
+            v.recordSpriteReg(26, 0x00, 97);  // 96 to 97: starts at 97
+            v.vicreg[0x00] = 97;
+        }
+    });
+    uint16_t bg = m.px(0x88 - 0x33, 200);
+    // Window x is sprite X minus 24.
+    CHECK(m.px(0x88 - 0x33, 71) != bg, "the sprite moved from 95 did not start at 95");
+    CHECK(m.px(0x88 - 0x33, 95) == bg, "the sprite moved from 95 reached past 95 + 23");
+    CHECK(m.px(0x89 - 0x33, 72) == bg, "the sprite moved from 96 still started at 96");
+    CHECK(m.px(0x89 - 0x33, 73) != bg, "the sprite moved from 96 did not start at 97");
+}
+
+// Sprite 0 is fetched in cycles 58 and 59. Moved, after it has been shown,
+// to where the beam gets after that fetch, it shows a second time in the same
+// line with the data just fetched: the nine sprite trick of Krestage 3. X 367
+// is the first pixel that works (VICE's spritex testsuite, tests 14 to 17).
+static void testSpriteShownTwice(uint16_t moveTo, bool twice)
+{
+    printf("VIC: sprite 0 moved to X %d after it was shown %s again\n", moveTo, twice ? "shows" : "does not show");
+    Machine m;
+    overlappingSprites(m, 0x80);
+    m.vic.vicreg[0x10] = 0x03;
+    m.vic.vicreg[0x00] = 0x00;  // 256
+    m.vic.vicreg[0x02] = 367 - 256;
+    static uint8_t to;
+    to = moveTo - 256;
+    m.drawFrame([](VIC& v, int raster) {
+        if (raster == 0x88) {
+            v.recordSpriteReg(50, 0x00, to);
+            v.vicreg[0x00] = to;
+        } else if (raster == 0x89) {
+            v.vicreg[0x00] = 0x00;
+        }
+    });
+    CHECK(((m.vic.vicreg[0x1e] & 0x03) == 0x03) == twice, "$d01e is %02x", m.vic.vicreg[0x1e]);
+}
+
 // The light pen: CIA 1 PB4 going low latches the beam into $d013 and $d014,
 // once a frame. The values follow the 8565 dump of the testprogs'
 // split-tests/lightpen, which this emulation matches.
@@ -874,6 +929,9 @@ int main()
     testSideBorderKeepsLowerBorderOpen();
     testMidLineBorderSplit();
     testSpritesCollideUnderTheBorder();
+    testSpriteXWrittenMidLine();
+    testSpriteShownTwice(367, true);
+    testSpriteShownTwice(366, false);
     testSpritesCollideInASkippedFrame();
     testLightPenLatches();
     testLightPenLastLine();

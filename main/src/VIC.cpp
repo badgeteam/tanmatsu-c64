@@ -569,58 +569,163 @@ void VIC::recordSpriteReg(uint8_t cycle, uint8_t reg, uint8_t val)
     spRegWrites[numSpRegWrites++] = {cycle, reg, val};
 }
 
-// The cycle in which the beam reaches sprite nr's X. On a PAL VIC cycle 1 is
-// at X $194 and each cycle is 8 pixels, the line wrapping at $1f8.
-uint8_t VIC::spriteStartCycle(const uint8_t* regs, uint8_t nr)
+// Where the beam is, in pixels from the start of cycle 1 (X $194), when it
+// reaches sprite X x. The line wraps at $1f8.
+static inline int16_t xBeam(uint16_t x)
 {
-    uint16_t x = regs[nr * 2] | ((regs[0x10] >> nr) & 1) << 8;
-    return 1 + ((x + 0x1f8 - 0x194) % 0x1f8) / 8;
+    return (x + 0x1f8 - 0x194) % 0x1f8;
+}
+
+// From where in the line the VIC compares a sprite X written to take effect
+// in `cycle`: the CPU writes in the second half of the cycle before. VICE's
+// spritex testsuite pins it to the pixel: a sprite at X 95 moved in its
+// cycle shows at 95, one at 96 shows at its new X.
+int16_t VIC::writeBeam(uint8_t cycle)
+{
+    return 8 * (cycle - 1) - 4;
+}
+
+// Where in the line sprite nr starts, from beam position `from` on, given
+// the writes made to its X during the line, or -1 if it does not. The VIC compares X with the beam at every
+// pixel, with whatever X holds then: moved ahead of the beam, the sprite
+// starts at its new X; moved after the beam passed its old X, it started
+// there already. $1f8 and up never match.
+int16_t VIC::spriteTrigger(uint8_t nr, int16_t from)
+{
+    uint8_t        m    = 1 << nr;
+    const uint8_t* regs = numSpRegWrites ? startSpRegs : vicreg;
+    uint16_t       x    = regs[nr * 2] | ((regs[0x10] & m) ? 0x100 : 0);
+    for (uint8_t i = 0; i <= numSpRegWrites; i++) {
+        int16_t to = 0x1f8;
+        if (i < numSpRegWrites) {
+            const SpriteRegWrite& w = spRegWrites[i];
+            if ((w.reg != nr * 2) && (w.reg != 0x10)) {
+                continue;
+            }
+            to = writeBeam(w.cycle);
+        }
+        if (x < 0x1f8) {
+            int16_t b = xBeam(x);
+            if ((b >= from) && (b < to)) {
+                return b;
+            }
+        }
+        if (i < numSpRegWrites) {
+            const SpriteRegWrite& w = spRegWrites[i];
+            if (w.reg == 0x10) {
+                x = (x & 0xff) | ((w.val & m) ? 0x100 : 0);
+            } else {
+                x = (x & 0x100) | w.val;
+            }
+            if (to > from) {
+                from = to;
+            }
+            if (from >= 0x1f8) {
+                break;
+            }
+        }
+    }
+    return -1;
+}
+
+// From where in the line sprite nr shows what its DMA fetched in this line,
+// rather than in the line before: sprites 0 to 2 fetch in cycles 58 to 63,
+// before the beam leaves the line, the others in the next line. VICE's
+// spritex testsuite puts the first pixel sprite 0 can show again at X 367.
+static int16_t freshBeam(uint8_t nr)
+{
+    return (nr < 3) ? 467 + 16 * nr : 0x1f8;
+}
+
+// One sprite, started at beam position `at` with the data `data`, with the
+// registers as they were there.
+void VIC::drawSpriteAt(uint8_t nr, int16_t at, uint16_t* row, const uint8_t* data)
+{
+    uint8_t        regs[sizeof(startSpRegs)];
+    const uint8_t* r = vicreg;
+    if (numSpRegWrites != 0) {
+        memcpy(regs, startSpRegs, sizeof(regs));
+        for (uint8_t i = 0; i < numSpRegWrites; i++) {
+            if (writeBeam(spRegWrites[i].cycle) <= at) {
+                regs[spRegWrites[i].reg] = spRegWrites[i].val;
+            }
+        }
+        r = regs;
+    }
+    // A PAL line is 504 pixels, X 0 to $1f7: a sprite placed near its end
+    // carries on at the left of the next pixel row, which is how one shows
+    // in the left border.
+    int16_t x = (at + 0x194) % 0x1f8 - 24;
+    if (x > 400) {
+        x -= 504;
+    }
+    uint8_t m = 1 << nr;
+    drawSpriteLine(m, x, row, data, r[0x1c] & m, r[0x1d] & m, r[0x1b] & m, r[0x27 + nr] & 0x0f, r[0x25] & 0x0f,
+                   r[0x26] & 0x0f);
 }
 
 void VIC::drawSprites(uint16_t* row)
 {
     memset(spritespritecollBuf, 0, sizeof(spritespritecollBuf));
-    uint8_t regs[sizeof(startSpRegs)];
-    uint8_t bitval = 128;
+    numLateSprites = 0;
+    lateRow        = row;
+    // Shown with last line's data, or, sprites 0 to 2 only, with this line's.
+    uint8_t candidates = spDisp | (vicreg[0x15] & 0x07);
     for (int8_t nr = 7; nr >= 0; nr--) {
-        // What the sequencer fetched at the end of the line before.
-        if (spDisp & bitval) {
-            const uint8_t* r = vicreg;
-            if (numSpRegWrites != 0) {
-                // Replay the writes made before the beam got to the sprite,
-                // twice in case one of them moved it.
-                uint8_t cycle = spriteStartCycle(startSpRegs, nr);
-                for (uint8_t pass = 0; pass < 2; pass++) {
-                    memcpy(regs, startSpRegs, sizeof(regs));
-                    for (uint8_t i = 0; i < numSpRegWrites; i++) {
-                        if (spRegWrites[i].cycle <= cycle) {
-                            regs[spRegWrites[i].reg] = spRegWrites[i].val;
-                        }
-                    }
-                    cycle = spriteStartCycle(regs, nr);
-                }
-                r = regs;
-            }
-            int16_t sx = r[nr * 2];
-            if (r[0x10] & bitval) {
-                sx += 256;
-            }
-            // A PAL line is 504 pixels, X 0 to $1f7: a sprite placed near
-            // its end carries on at the left of the next pixel row, which is
-            // how one shows in the left border. $1f8 and up never match.
-            if (sx >= 0x1f8) {
-                bitval >>= 1;
-                continue;
-            }
-            int16_t x = sx - 24;
-            if (x > 400) {
-                x -= 504;
-            }
-            drawSpriteLine(bitval, x, row, spData[nr], r[0x1c] & bitval, r[0x1d] & bitval, r[0x1b] & bitval,
-                           r[0x27 + nr] & 0x0f, r[0x25] & 0x0f, r[0x26] & 0x0f);
+        uint8_t m = 1 << nr;
+        if (!(candidates & m)) {
+            continue;
         }
-        bitval >>= 1;
+        int16_t at;
+        if (numSpRegWrites == 0) {
+            uint16_t x = vicreg[nr * 2] | ((vicreg[0x10] & m) ? 0x100 : 0);
+            at         = (x < 0x1f8) ? xBeam(x) : -1;
+        } else {
+            at = spriteTrigger(nr, 0);
+        }
+        if (at < 0) {
+            continue;
+        }
+        if (at >= freshBeam(nr)) {
+            // Shown with what the DMA is about to fetch: drawLateSprites().
+            lateSprites[numLateSprites++] = {(uint8_t)nr, at};
+            continue;
+        }
+        // What the sequencer fetched at the end of the line before.
+        if (spDisp & m) {
+            drawSpriteAt(nr, at, row, spData[nr]);
+        }
+        // Moved on after showing, it can start again once the fetch has
+        // refilled it: the nine sprite trick of Krestage 3.
+        if (numSpRegWrites != 0) {
+            int16_t width = (startSpRegs[0x1d] & m) ? 48 : 24;
+            int16_t again = spriteTrigger(nr, std::max<int16_t>(at + width, freshBeam(nr)));
+            if (again >= 0) {
+                lateSprites[numLateSprites++] = {(uint8_t)nr, again};
+            }
+        }
     }
+    raiseCollisions();
+}
+
+// The sprites the beam reached after their DMA in this line, drawn with the
+// data it fetched, once advanceSprites() has fetched it.
+void VIC::drawLateSprites()
+{
+    for (uint8_t i = 0; i < numLateSprites; i++) {
+        uint8_t nr = lateSprites[i].nr;
+        if (spDma & (1 << nr)) {
+            drawSpriteAt(nr, lateSprites[i].at, lateRow, spData[nr]);
+        }
+    }
+    if (numLateSprites != 0) {
+        raiseCollisions();
+    }
+    numLateSprites = 0;
+}
+
+void VIC::raiseCollisions()
+{
     if (vicreg[0x1f] != 0) {
         if (vicreg[0x1a] & 2) {
             vicreg[0x19] |= 0x82;
@@ -1323,6 +1428,7 @@ void IRAM_ATTR VIC::drawRasterline()
         }
     }
     advanceSprites();
+    drawLateSprites();
 
     if ((line >= 16) && (line <= 276)) {
         uint16_t bline      = line - 16;
