@@ -1838,10 +1838,12 @@ void IRAM_ATTR VIC::drawRasterline()
         }
         drawSprites(nullptr);
     }
-    if (!onScreen && spDisp) {
+    if (!onScreen && spDisp && collisionsWatched) {
         // Off the picture, but sprites collide there all the same, with
         // each other only: the graphics are cut off by the upper and lower
-        // border (VICE, draw_graphics8()).
+        // border (VICE, draw_graphics8()). Only looked for once the program
+        // looks at collisions: The Lab never does, and keeps sprites on
+        // these lines, where finding them cost it an eighth of its time.
         memset(spritedatacollBuf, false, sizeof(spritedatacollBuf));
         drawSprites(nullptr);
     }

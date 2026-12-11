@@ -1426,6 +1426,24 @@ static void testSpritesCollideUnderTheBorder()
     CHECK((m.vic.vicreg[0x1e] & 0x03) == 0x03, "$d01e is %02x, expected sprites 0 and 1", m.vic.vicreg[0x1e]);
 }
 
+// Off the picture they collide as well, but that is only looked for once
+// the program looks at collisions. The VIC compares Y with the low 8 bits of
+// the line, so a sprite at $10 shows from line $11 and again from $111; with
+// only its first 13 rows set, both are wholly off the picture.
+static void testSpritesCollideOffThePicture()
+{
+    printf("VIC: sprites off the picture collide, once collisions are watched\n");
+    Machine m;
+    overlappingSprites(m, 0x10);
+    memset(ram + 0x0800 + 13 * 3, 0, 63 - 13 * 3);
+    m.vic.collisionsWatched = false;
+    m.drawFrame();
+    CHECK(m.vic.vicreg[0x1e] == 0, "unwatched, $d01e is %02x, expected none", m.vic.vicreg[0x1e]);
+    m.vic.collisionsWatched = true;
+    m.drawFrame();
+    CHECK((m.vic.vicreg[0x1e] & 0x03) == 0x03, "watched, $d01e is %02x, expected sprites 0 and 1", m.vic.vicreg[0x1e]);
+}
+
 // The same for a sprite over the graphics, $d01f. A skipped frame finds it
 // against the graphics the fast path gives, without drawing the line.
 static void testSpriteHitsGraphicsInASkippedFrame()
@@ -1644,6 +1662,7 @@ int main()
     testBitmapWrapsAtVc1024();
     testOpenBorderDrawsLast24RowLines();
     testSpritesCollideUnderTheBorder();
+    testSpritesCollideOffThePicture();
     testSpriteXWrittenMidLine();
     testSpriteShownTwice(367, true);
     testSpriteShownTwice(366, false);
