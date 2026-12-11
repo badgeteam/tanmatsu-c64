@@ -263,6 +263,9 @@ public:
   // different thing, the pause the menu takes to change memory under the
   // CPU, which stops the whole machine.
   bool jammed = false;
+  // Host build only: leave this many frames undrawn in every this many
+  // plus one, the way the badge does when it falls behind (--skip).
+  uint8_t hostSkip = 0;
   void run() override;
 
   // Serial bus, and the Kernal routines we stand in for.

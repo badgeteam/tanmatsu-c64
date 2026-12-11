@@ -72,6 +72,7 @@ static void printScreen()
 // programs report that way, 0 for pass and $ff for fail. It is an I/O device,
 // so it only sees the write while the I/O area is mapped in.
 static bool debugCart = false;
+static uint8_t skipFrames = 0;
 
 // --dumpmem: all 64K of RAM, written at the end of the run, however it ends.
 static const char* memDump = nullptr;
@@ -247,6 +248,7 @@ int main(int argc, char** argv)
         else if (a == "--dumpmem" && i + 1 < argc) memDump = argv[++i];
         else if (a == "--rom-dir" && i + 1 < argc) romDir = argv[++i];
         else if (a == "--debugcart") debugCart = true;
+        else if (a == "--skip" && i + 1 < argc) skipFrames = (uint8_t)atoi(argv[++i]);
         else {
             fprintf(stderr,
                     "usage: %s [--frames N] [--screenshot out.ppm] [--shot-every N] [--seed N]\n"
@@ -255,6 +257,8 @@ int main(int argc, char** argv)
                     "          [--prg p.prg] [--type \"LOAD*,8,1\\rRUN\\r\"]\n"
                     "          [--sys addr] [--autostart] [--dumpmem out.bin]\n"
                     "          [--debugcart]   (a write to $d7ff exits with that value, as in VICE)\n"
+                    "          [--skip N]   (leave N frames in every N+1 undrawn, as the badge does\n"
+                    "                        when it falls behind; 3 is its most)\n"
                     "          [--rom-dir dir]   (kernal-901227-03.bin, basic-901226-01.bin,\n"
                     "                             chargen-901225-01.bin; default /usr/share/vice/C64)\n"
                     "\n"
@@ -278,6 +282,7 @@ int main(int argc, char** argv)
     memset(ram, 0, sizeof(ram));
     vic.init(ram, charset_rom, &sid);
     cpu.init(ram, charset_rom, &vic, &emu);
+    cpu.hostSkip = skipFrames;
 
     // The VIC ticks the SID once a rasterline, so it has to be set up even
     // though nothing here listens. The samples go nowhere.

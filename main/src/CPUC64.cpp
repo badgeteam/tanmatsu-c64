@@ -1539,6 +1539,10 @@ void IRAM_ATTR CPUC64::run() {
                 vic->skipDraw = false;
                 vic->skipRun  = 0;
             }
+#else
+            if (hostSkip) {
+                vic->skipDraw = (vic->skipRun++ % (hostSkip + 1)) != 0;
+            }
 #endif
             xSemaphoreTake(frameRateMutex, 1000);
             // the menu can change the ports at any time, so pick the change up here
