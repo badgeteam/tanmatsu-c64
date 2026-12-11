@@ -3,6 +3,7 @@
 // cSID by Hermit (Mihaly Horvath), (Year 2017) http://hermit.sidrip.com
 // (based on jsSID, this version has much lower CPU-usage, as mainloop runs at samplerate)
 // License: WTF - Do what the fuck you want with this code, but please mention me as its original author.
+#include <algorithm>
 #include "sid.hpp"
 #include <string.h>
 #include <cmath>
@@ -325,13 +326,15 @@ int IRAM_ATTR SID::cycle(unsigned char num,
                 else if (tmp < pw) {
                     lim = (0xFFFF - pw) * step;
                     if (lim > 0xFFFF) lim = 0xFFFF;
-                    tmp   = lim - (pw - tmp) * step;
+                    // In 64 bits: at a low pitch the step is near 0xFFFF,
+                    // and the product overflows 32.
+                    tmp   = (int32_t)std::max<int64_t>(lim - (int64_t)(pw - tmp) * step, -1);
                     wfout = (tmp < 0) ? 0 : tmp;
                 }  // rising edge
                 else {
                     lim = pw * step;
                     if (lim > 0xFFFF) lim = 0xFFFF;
-                    tmp   = (0xFFFF - tmp) * step - lim;
+                    tmp   = (int32_t)std::min<int64_t>((int64_t)(0xFFFF - tmp) * step - lim, 0);
                     wfout = (tmp >= 0) ? 0xFFFF : tmp;
                 }  // falling edge
             } else {  // combined pulse
