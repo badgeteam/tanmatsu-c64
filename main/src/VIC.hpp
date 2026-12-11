@@ -126,6 +126,8 @@ class VIC {
     static int16_t       writeBeam(uint8_t cycle);
     int16_t              spriteTrigger(uint8_t nr, int16_t from);
     void                 drawSpriteAt(uint8_t nr, int16_t at, uint16_t* row, const uint8_t* data);
+    void                 drawSpriteSplit(uint8_t nr, int16_t at, uint16_t* row, const uint8_t* data);
+    uint8_t              spriteColourAt(uint8_t reg, int16_t x) const;
     void                 drawLateSprites();
     void                 raiseCollisions();
     struct LateSprite {

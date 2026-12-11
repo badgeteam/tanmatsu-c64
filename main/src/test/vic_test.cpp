@@ -917,6 +917,75 @@ static void testSpriteXWrittenMidLine()
     CHECK(m.px(0x89 - 0x33, 73) != bg, "the sprite moved from 96 did not start at 97");
 }
 
+// A sprite colour written while the sprite is drawn changes it from the
+// second pixel of that cycle's eight, as with the background; the first is
+// light grey on the 8565 and keeps the old colour on the 6569 (VICE's
+// spritesplit ss-hires-color). Cycle 26 is window pixels 64 to 71.
+static void testSpriteColourWrittenMidSprite(bool vic8565)
+{
+    printf("VIC: a sprite colour written mid-sprite, %s\n", vic8565 ? "8565" : "6569");
+    Machine m;
+    m.vic.newVic = vic8565;
+    for (int i = 0; i < 1000; i++) {
+        ram[0x0400 + i] = 0x20;
+    }
+    overlappingSprites(m, 0x80);
+    m.vic.vicreg[0x15] = 0x01;
+    m.vic.vicreg[0x00] = 80;  // window pixels 56 to 79
+    m.vic.vicreg[0x27] = 0x02;
+    m.drawFrame([](VIC& v, int raster) {
+        if (raster == 0x88) {
+            v.recordSpriteReg(26, 0x27, 0x05);
+            v.vicreg[0x27] = 0x05;
+        } else if (raster == 0x89) {
+            v.vicreg[0x27] = 0x02;
+        } else if (raster == 0x8a) {
+            v.vicreg[0x27] = 0x05;  // only to read the colour from
+        }
+    });
+    int      row  = 0x88 - 0x33;
+    uint16_t was  = m.px(row + 1, 70);
+    uint16_t now  = m.px(row + 2, 70);
+    uint16_t at64 = m.px(row, 64);
+    CHECK(m.px(row, 63) == was, "pixel 63, before the write, changed colour");
+    if (vic8565) {
+        CHECK((at64 != was) && (at64 != now), "pixel 64, the first of the cycle, is not grey");
+    } else {
+        CHECK(at64 == was, "pixel 64, the first of the cycle, did not keep the old colour");
+    }
+    CHECK(m.px(row, 65) == now, "pixel 65 is not the new colour");
+    CHECK(m.px(row, 79) == now, "pixel 79 is not the new colour");
+}
+
+// $d01d set while an unexpanded sprite is drawn: from that pixel on, the
+// expansion flip-flop shifts the data out every other pixel, so the rest of
+// the sprite comes out twice as wide (VICE's spritesplit ss-unexp-exp).
+// Written for cycle 26 it is read at pixel 14 of a sprite at X 80.
+static void testSpriteExpandedMidSprite()
+{
+    printf("VIC: a sprite expanded mid-sprite stretches from that pixel on\n");
+    Machine m;
+    for (int i = 0; i < 1000; i++) {
+        ram[0x0400 + i] = 0x20;
+    }
+    overlappingSprites(m, 0x80);
+    m.vic.vicreg[0x15] = 0x01;
+    m.vic.vicreg[0x00] = 80;  // window pixels 56 on
+    m.drawFrame([](VIC& v, int raster) {
+        if (raster == 0x88) {
+            v.recordSpriteReg(26, 0x1d, 0x01);
+            v.vicreg[0x1d] = 0x01;
+        } else if (raster == 0x89) {
+            v.vicreg[0x1d] = 0x00;
+        }
+    });
+    int      row = 0x88 - 0x33;
+    uint16_t bg  = m.px(row, 200);
+    // Fourteen pixels as they were, and the last ten bits twice each.
+    CHECK(m.px(row, 56 + 33) != bg, "the sprite ended before pixel 33");
+    CHECK(m.px(row, 56 + 34) == bg, "the sprite reached past pixel 33");
+}
+
 // Sprite 0 is fetched in cycles 58 and 59. Moved, after it has been shown,
 // to where the beam gets after that fetch, it shows a second time in the same
 // line with the data just fetched: the nine sprite trick of Krestage 3. X 367
@@ -1005,6 +1074,9 @@ int main()
     testSpriteXWrittenMidLine();
     testSpriteShownTwice(367, true);
     testSpriteShownTwice(366, false);
+    testSpriteColourWrittenMidSprite(true);
+    testSpriteColourWrittenMidSprite(false);
+    testSpriteExpandedMidSprite();
     testSpritesCollideInASkippedFrame();
     testLightPenLatches();
     testLightPenLastLine();

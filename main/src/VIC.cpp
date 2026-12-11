@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <cstdlib>
 #include "DisplayDriver.hpp"
 #include "esp_attr.h"
 #include "esp_heap_caps.h"
@@ -535,7 +536,8 @@ void VIC::advanceSprites()
 
 void VIC::recordSpriteReg(uint8_t cycle, uint8_t reg, uint8_t val)
 {
-    if (vicreg[reg] == val) {
+    // A colour written with the value it has still shows the 8565's grey dot.
+    if ((vicreg[reg] == val) && !(newVic && (reg >= 0x25))) {
         return;
     }
     if (numSpRegWrites == 0) {
@@ -615,6 +617,138 @@ static int16_t freshBeam(uint8_t nr)
     return (nr < 3) ? 467 + 16 * nr : 0x1f8;
 }
 
+// From where in the line the VIC uses a priority, multicolour or expansion
+// bit written to take effect in `cycle`. VICE reads them at pixel 6 of a
+// cycle's eight, two before it latches a new X.
+static int16_t attrBeam(uint8_t cycle)
+{
+    return 8 * cycle - 14;
+}
+
+// The colour register `reg` as it shows at window pixel x. As with the
+// background, pixels 8g to 8g+7 take the value of cycle 18 + g, all but the
+// first: written in that very cycle it keeps the old colour on the 6569 and
+// is light grey on the 8565 (VICE, draw_colors_6569() and draw_colors_8565()).
+uint8_t VIC::spriteColourAt(uint8_t reg, int16_t x) const
+{
+    uint8_t cyc    = (uint8_t)(18 + ((x + 64) >> 3) - 8);
+    uint8_t val    = startSpRegs[reg];
+    uint8_t before = val;
+    bool    wrote  = false;
+    for (uint8_t i = 0; i < numSpRegWrites; i++) {
+        const SpriteRegWrite& w = spRegWrites[i];
+        if ((w.reg != reg) || (w.cycle > cyc)) {
+            continue;
+        }
+        if (w.cycle == cyc) {
+            wrote = true;
+        } else {
+            before = w.val;
+        }
+        val = w.val;
+    }
+    if (wrote && ((x & 7) == 0)) {
+        return newVic ? 0x0f : (before & 0x0f);
+    }
+    return val & 0x0f;
+}
+
+// A sprite whose priority, multicolour, expansion or colour registers are
+// written while it is being drawn, pixel by pixel the way VICE's
+// draw_sprites() does it (vicii-draw-cycle.c): a shift register, moved on
+// every pixel or every other one by the expansion flip-flop, and a
+// multicolour flip-flop that latches a pair every other shift. Switching
+// multicolour or expansion in the middle of a sprite shows in how those two
+// flip-flops stand at that moment.
+void VIC::drawSpriteSplit(uint8_t nr, int16_t at, uint16_t* row, const uint8_t* data)
+{
+    uint8_t m    = 1 << nr;
+    uint8_t pri  = startSpRegs[0x1b];
+    uint8_t mcb  = startSpRegs[0x1c];
+    uint8_t exp  = startSpRegs[0x1d];
+    uint8_t next = 0;
+    // Writes that took effect before the sprite started leave nothing but
+    // the bits: the trigger sets both flip-flops.
+    for (; next < numSpRegWrites; next++) {
+        const SpriteRegWrite& w = spRegWrites[next];
+        if (attrBeam(w.cycle) > at) {
+            break;
+        }
+        if (w.reg == 0x1b) {
+            pri = w.val;
+        } else if (w.reg == 0x1c) {
+            mcb = w.val;
+        } else if (w.reg == 0x1d) {
+            exp = w.val;
+        }
+    }
+    uint32_t sbuf    = (data[0] << 16) | (data[1] << 8) | data[2];
+    uint8_t  pixel   = 0;
+    bool     expFlop = true;
+    bool     mcFlop  = true;
+    int16_t  x0      = (at + 0x194) % 0x1f8 - 24;
+    if (x0 > 400) {
+        x0 -= 504;
+    }
+    for (int16_t p = 0; (sbuf != 0) || (pixel != 0); p++) {
+        int16_t b = at + p;
+        for (; next < numSpRegWrites; next++) {
+            const SpriteRegWrite& w = spRegWrites[next];
+            if (attrBeam(w.cycle) > b) {
+                break;
+            }
+            if (w.reg == 0x1b) {
+                pri = w.val;
+            } else if (w.reg == 0x1d) {
+                exp = w.val;
+            } else if (w.reg == 0x1c) {
+                bool toggled = (mcb ^ w.val) & m;
+                if (toggled) {
+                    if (!newVic) {
+                        mcFlop = false;
+                    } else if (!expFlop) {
+                        mcFlop = !mcFlop;
+                        if (!(w.val & m)) {
+                            mcFlop = true;
+                        }
+                    }
+                }
+                mcb = w.val;
+            }
+        }
+        if (expFlop) {
+            if (mcb & m) {
+                if (mcFlop) {
+                    pixel = (sbuf >> 22) & 3;
+                }
+                mcFlop = !mcFlop;
+            } else if (mcFlop || !newVic) {
+                pixel = ((sbuf >> 23) & 1) << 1;
+            } else {
+                mcFlop = true;
+            }
+            sbuf = (sbuf << 1) & 0xffffff;
+        }
+        expFlop = (exp & m) ? !expFlop : true;
+        int16_t x = x0 + p;
+        if ((pixel == 0) || (x < -(int16_t)WIN_X) || (x >= 320 + (int16_t)WIN_X)) {
+            continue;
+        }
+        if (spritedatacoll[x]) {
+            vicreg[0x1f] |= m;
+        }
+        uint8_t sprcoll = spritespritecoll[x];
+        if (sprcoll != 0) {
+            vicreg[0x1e] |= sprcoll | m;
+        }
+        spritespritecoll[x] = sprcoll | m;
+        if ((row != nullptr) && !((pri & m) && spritedatacoll[x])) {
+            static const uint8_t reg[4] = {0, 0x25, 0, 0x26};
+            row[x] = tftColorFromC64ColorArr[spriteColourAt((pixel == 2) ? 0x27 + nr : reg[pixel], x)];
+        }
+    }
+}
+
 // One sprite, started at beam position `at` with the data `data`, with the
 // registers as they were there.
 void VIC::drawSpriteAt(uint8_t nr, int16_t at, uint16_t* row, const uint8_t* data)
@@ -622,6 +756,13 @@ void VIC::drawSpriteAt(uint8_t nr, int16_t at, uint16_t* row, const uint8_t* dat
     uint8_t        regs[sizeof(startSpRegs)];
     const uint8_t* r = vicreg;
     if (numSpRegWrites != 0) {
+        for (uint8_t i = 0; i < numSpRegWrites; i++) {
+            uint8_t reg = spRegWrites[i].reg;
+            if (((reg >= 0x1b) && (reg <= 0x1d)) || (reg == 0x25) || (reg == 0x26) || (reg == 0x27 + nr)) {
+                drawSpriteSplit(nr, at, row, data);
+                return;
+            }
+        }
         memcpy(regs, startSpRegs, sizeof(regs));
         for (uint8_t i = 0; i < numSpRegWrites; i++) {
             if (writeBeam(spRegWrites[i].cycle) <= at) {
