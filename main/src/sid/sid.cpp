@@ -468,12 +468,17 @@ int IRAM_ATTR SID::cycle(unsigned char num,
     ftmp             = output - dcblock_in[num] + DC_BLOCK_R * dcblock_out[num];
     dcblock_in[num]  = output;
     dcblock_out[num] = ftmp;
-    output           = (int32_t)ftmp;
-    if (output >= 32767)
-        output = 32767;
-    else if (output <= -32768)
-        output = -32768;  // saturation logic on overload (not
-    // needed if the callback handles it)
+    // A soft knee rather than a hard clip: above three quarters of full scale
+    // the output bends towards the limit and never quite reaches it. A
+    // filtered bass with resonance goes over (Hard'n'Heavy), and clipping it
+    // crackles. Below the knee nothing changes.
+    const float knee = 24576.0f, room = 32767.0f - knee;
+    float       over = fabsf(ftmp) - knee;
+    if (over > 0) {
+        float bent = knee + over / (1.0f + over / room);
+        ftmp       = (ftmp < 0) ? -bent : bent;
+    }
+    output = (int32_t)ftmp;
     return (int)output;  // master output
 }
 
