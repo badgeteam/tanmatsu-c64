@@ -1234,8 +1234,10 @@ bool CPUC64::nmiHijacks() {
 // `rise`, by `now`. VICE counts a stall as one cycle, however long it is, and
 // only if no cycle was counted before it (maincpu_steal_cycles()); only the
 // last instruction's stalls are kept, which is all that can matter for the
-// two or three cycles that are asked for.
-uint32_t CPUC64::cyclesSeen(uint32_t rise, uint32_t now) const {
+// two or three cycles that are asked for. SEI's exception to that is for
+// the IRQ only (maincpu_steal_cycles() again); irqdma's nmitest6, measured on
+// a real C64, agrees.
+uint32_t CPUC64::cyclesSeen(uint32_t rise, uint32_t now, bool nmi) const {
     int32_t seen = static_cast<int32_t>(now - rise);
     if (seen <= 0) {
         return 0;
@@ -1244,7 +1246,7 @@ uint32_t CPUC64::cyclesSeen(uint32_t rise, uint32_t now) const {
     for (uint8_t i = 0; i < stallCount; i++) {
         int32_t from = static_cast<int32_t>(stallFrom[i] - rise);
         int32_t to   = static_cast<int32_t>(stallTo[i] - rise);
-        bool counts = !stallNoCount || (static_cast<int32_t>(stallFrom[i] - stallNoCountFrom) < 0);
+        bool counts = nmi || !stallNoCount || (static_cast<int32_t>(stallFrom[i] - stallNoCountFrom) < 0);
         if ((from <= 0) && (to > 0) && counts) {
             inStall = true;
         }
@@ -1293,7 +1295,7 @@ bool CPUC64::takeInterrupt() {
         // NMI is an edge, latched inside the 6502: once the line has gone
         // low it comes, even if reading $dd0d lets the line go again before
         // the CPU gets to it (Lorenz's icr01).
-        if (cia2.edge && (cyclesSeen(cia2.riseAt, now) >= lag)) {
+        if (cia2.edge && (cyclesSeen(cia2.riseAt, now, true) >= lag)) {
             cia2.edge = false;
             interruptSequence(true);
             entered = true;

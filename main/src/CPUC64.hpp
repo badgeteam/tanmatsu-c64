@@ -109,10 +109,11 @@ private:
   mutable uint8_t  stallCount   = 0;
   mutable uint32_t stallFrom[MAX_STALLS] = {};
   mutable uint32_t stallTo[MAX_STALLS]   = {};
-  // SEI's own stalls, from stallNoCountFrom on, add nothing to the delay.
+  // SEI's own stalls, from stallNoCountFrom on, add nothing to the delay of
+  // an IRQ. An NMI's delay counts them as any other.
   bool     stallNoCount     = false;
   uint32_t stallNoCountFrom = 0;
-  uint32_t cyclesSeen(uint32_t rise, uint32_t now) const;
+  uint32_t cyclesSeen(uint32_t rise, uint32_t now, bool nmi = false) const;
   bool    dmaOnLastRead() const override;
   bool    nmiHijacks() override;
   // numofcycles when the instruction now running began, before any wait for BA.

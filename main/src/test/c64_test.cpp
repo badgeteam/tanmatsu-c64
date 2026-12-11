@@ -759,6 +759,32 @@ static void testStalledCliLetsIrqIn()
           pushedPC(ram[0x10]), PROG + 8);
 }
 
+static void testStalledSeiDelaysOnlyIrq()
+{
+    printf("a SEI held by BA after its fetch holds back an IRQ, not an NMI\n");
+    // CLI / LDA #$1b / STA $d011 / NOP / SEI / NOP / NOP / JAM. SEI is fetched
+    // at 10 and its second cycle waits until 54. For the IRQ that stall does
+    // not count, so one from 40 has had one cycle by the poll and is then
+    // masked; an NMI from 40 counts it, and comes right after SEI. irqdma's
+    // nmitest6, measured on a real C64, sees the same.
+    const uint8_t prog[] = {0x58, 0xa9, 0x1b, 0x8d, 0x11, 0xd0, 0xea, 0x78, 0xea, 0xea, 0x02};
+    uint32_t base = startOnBadLine(prog, sizeof(prog), 0);
+    raiseIrq(cpu.cia1, base + 40);
+    cpu.executeUntilCycle(100);
+    dropIrq(cpu.cia1);
+    vic.badlinesenabled = false;
+    CHECK(ram[0x10] == 0, "the IRQ was taken after SEI, back to $%04x", pushedPC(ram[0x10]));
+
+    base = startOnBadLine(prog, sizeof(prog), 0);
+    raiseIrq(cpu.cia2, base + 40);
+    cpu.executeUntilCycle(100);
+    dropIrq(cpu.cia2);
+    vic.badlinesenabled = false;
+    CHECK(ram[0x11] != 0, "the NMI was not taken");
+    CHECK(pushedPC(ram[0x11]) == PROG + 8, "the NMI came back to $%04x, want $%04x right after SEI",
+          pushedPC(ram[0x11]), PROG + 8);
+}
+
 int main()
 {
     printf("the C64's view of the VIC registers\n\n");
@@ -787,6 +813,7 @@ int main()
     testJsrPushesThroughBa();
     testStallCountsOnce();
     testStalledCliLetsIrqIn();
+    testStalledSeiDelaysOnlyIrq();
 
     printf("\n%d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
