@@ -934,6 +934,10 @@ void VIC::drawSprites(uint16_t* row)
     memcpy(spritespritecoll, spriteCollCarry, sizeof(spriteCollCarry));
     memset(spritespritecoll + sizeof(spriteCollCarry), 0, sizeof(spritespritecoll) - sizeof(spriteCollCarry));
     spriteCollDrawn = spriteCollDrawn || !probing;
+    if (!probing) {
+        ssBefore = vicreg[0x1e];
+        sdBefore = vicreg[0x1f];
+    }
     numLateSprites = 0;
     lateRow        = row;
     // Shown with last line's data, or, sprites 0 to 2 only, with this line's.
@@ -1009,6 +1013,33 @@ void VIC::drawLateSprites()
 // line adds its own when it is drawn.
 uint8_t VIC::readSpriteSpriteCollisions(int16_t to)
 {
+    uint8_t got = probeSpriteSprite(to);
+    // They happened before the read, and raised the interrupt then if the
+    // register was empty.
+    if ((got != 0) && (vicreg[0x1e] == 0)) {
+        vicreg[0x19] |= (vicreg[0x1a] & 4) ? 0x84 : 0x04;
+    }
+    // The read clears the register only after the VIC has drawn the next
+    // cycle's pixels, so their collisions are lost: up to the end of that
+    // cycle, twelve pixels on (VICE, clear_collisions in vicii-cycle.c). A
+    // read at the end of the line has taken all of it.
+    if (to > ssReadBeam) {
+        ssReadBeam = (to >= 0x7fff - 12) ? 0x7fff : to + 12;
+    }
+    uint8_t val    = vicreg[0x1e] | got;
+    vicreg[0x1e]   = 0;
+    return val;
+}
+
+int16_t VIC::firstSpriteSpriteBeam()
+{
+    ssFirst = 0x7fff;
+    probeSpriteSprite(0x7fff);
+    return ssFirst;
+}
+
+uint8_t VIC::probeSpriteSprite(int16_t to)
+{
     uint8_t got = 0;
     if ((spDisp | (vicreg[0x15] & 0x07)) && (to > ssReadBeam)) {
         uint8_t* out   = ssOut;
@@ -1025,21 +1056,8 @@ uint8_t VIC::readSpriteSpriteCollisions(int16_t to)
         ssOut          = out;
         ssFrom         = from;
         ssTo           = limit;
-        // They happened before the read, and raised the interrupt then.
-        if (got != 0) {
-            vicreg[0x19] |= (vicreg[0x1a] & 4) ? 0x84 : 0x04;
-        }
     }
-    // The read clears the register only after the VIC has drawn the next
-    // cycle's pixels, so their collisions are lost: up to the end of that
-    // cycle, twelve pixels on (VICE, clear_collisions in vicii-cycle.c). A
-    // read at the end of the line has taken all of it.
-    if (to > ssReadBeam) {
-        ssReadBeam = (to >= 0x7fff - 12) ? 0x7fff : to + 12;
-    }
-    uint8_t val    = vicreg[0x1e] | got;
-    vicreg[0x1e]   = 0;
-    return val;
+    return got;
 }
 
 void VIC::raiseCollisions()
@@ -1047,14 +1065,14 @@ void VIC::raiseCollisions()
     if (probing) {
         return;
     }
-    if (vicreg[0x1f] != 0) {
+    if ((vicreg[0x1f] != 0) && (sdBefore == 0)) {
         if (vicreg[0x1a] & 2) {
             vicreg[0x19] |= 0x82;
         } else {
             vicreg[0x19] |= 0x02;
         }
     }
-    if (vicreg[0x1e] != 0) {
+    if ((vicreg[0x1e] != 0) && (ssBefore == 0)) {
         if (vicreg[0x1a] & 4) {
             vicreg[0x19] |= 0x84;
         } else {

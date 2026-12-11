@@ -187,6 +187,21 @@ private:
   bool     vicFell   = false;
   uint32_t vicFellAt = 0;
   void     nextLineRasterIrq(uint8_t pos);
+  // The position in the line where the VIC raises the sprite-sprite
+  // collision interrupt, 0xff for none, and 0 to work it out again. Anything
+  // that can move it sets 0: a new line, a sprite register, a read of $d01e
+  // or a write to $d01a.
+  uint8_t  collPos = 0;
+  void     collisionIrq(uint8_t pos) __attribute__((noinline, cold));
+  inline void collisionIrqTo(uint8_t pos) __attribute__((always_inline)) {
+      if (__builtin_expect(pos >= collPos, 0)) {
+          collisionIrq(pos);
+      }
+  }
+  // Only when the interrupt is enabled is there anything to work out.
+  inline void collisionIrqMoved() __attribute__((always_inline)) {
+      collPos = (vic->vicreg[0x1a] & 4) ? 0 : 0xff;
+  }
   inline void logDebugInfo() __attribute__((always_inline));
   inline uint8_t getVirtJoyValue(bool port2) __attribute__((always_inline));
 

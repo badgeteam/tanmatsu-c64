@@ -80,9 +80,12 @@ uint8_t CPUC64::getMem(uint16_t addr) {
                 // sprite-sprite-collision-cycle.
                 int     rc = numofcycles + 3;  // an absolute read's last cycle
                 int16_t to = (rc >= 63) ? 0x7fff : (int16_t)(8 * rc - 4);
+                collisionIrqMoved();
                 return vic->readSpriteSpriteCollisions(to);
             } else if (vicidx == 0x19) {
-                nextLineRasterIrq(static_cast<uint8_t>(ioCycle(addr, false) - lineStart));
+                uint8_t pos = static_cast<uint8_t>(ioCycle(addr, false) - lineStart);
+                nextLineRasterIrq(pos);
+                collisionIrqTo(pos);
                 return vic->vicreg[0x19] | unusedVicBits(0x19);
             } else if (vicidx == 0x1f) {
                 uint8_t val         = vic->vicreg[vicidx];
@@ -503,6 +506,7 @@ void CPUC64::rmwDummyWrite(uint16_t addr, uint8_t val) {
 // the line in the cycle before (irq-ack-vicii, from VICE's testprogs).
 void CPUC64::ackVicIrq(uint8_t val, uint8_t pos) {
     nextLineRasterIrq(pos);
+    collisionIrqTo(pos);
     bool    was  = vicIrqLine();
     uint8_t left = vic->vicreg[0x19] & 0x0f & ~val;
     if (left & vic->vicreg[0x1a] & 0x0f) {
@@ -531,6 +535,39 @@ void CPUC64::nextLineRasterIrq(uint8_t pos) {
     vic->compareDone = true;
     if (!was && vicIrqLine()) {
         vicIrqAt  = lineStart + 63;
+        vicIrqWas = true;
+    }
+}
+
+// The VIC raises the sprite-sprite collision interrupt as the beam meets the
+// collision, not at the end of the line, and only if $d01e was empty. A read
+// of $d01e in position p has the collisions before beam 8 * p - 4, so the
+// first one there is in the register from that position on.
+// (irq-ack-vicii, from VICE's testprogs.)
+void CPUC64::collisionIrq(uint8_t at) {
+    if (collPos == 0) {
+        collPos = 0xff;
+        if (!(vic->vicreg[0x1a] & 4) || (vic->vicreg[0x1e] != 0)) {
+            return;
+        }
+        int16_t beam = vic->firstSpriteSpriteBeam();
+        if (beam != 0x7fff) {
+            collPos = static_cast<uint8_t>((beam + 4) / 8 + 1);
+        }
+    }
+    if (at < collPos) {
+        return;
+    }
+    uint8_t pos = collPos;
+    collPos     = 0xff;
+    bool    was = vicIrqLine();
+    uint8_t got = vic->probeSpriteSprite(8 * pos - 4);
+    if ((got != 0) && (vic->vicreg[0x1e] == 0)) {
+        vic->vicreg[0x1e] = got;
+        vic->vicreg[0x19] |= 0x84;
+    }
+    if (!was && vicIrqLine()) {
+        vicIrqAt  = lineStart + pos;
         vicIrqWas = true;
     }
 }
@@ -594,6 +631,7 @@ void CPUC64::setMem(uint16_t addr, uint8_t val) {
                 // Bit 7 of $d019 follows whether an enabled interrupt is
                 // pending.
                 vic->vicreg[0x1a] = val;
+                collisionIrqMoved();
                 if (vic->vicreg[0x19] & val & 0x0f) {
                     vic->vicreg[0x19] |= 0x80;
                 } else {
@@ -606,6 +644,7 @@ void CPUC64::setMem(uint16_t addr, uint8_t val) {
                     ((vicidx >= 0x25) && (vicidx <= 0x2e))) {
                     vic->recordSpriteReg(eff, vicidx, val);
                 }
+                collisionIrqMoved();
                 bool dmaReg = ((vicidx < 0x10) && (vicidx & 1)) || (vicidx == 0x15);
                 if (dmaReg) {
                     vic->noteSpriteDmaWrite(eff);
@@ -1389,6 +1428,7 @@ void IRAM_ATTR CPUC64::run() {
         }
 
         vic->nextRasterline();
+        collisionIrqMoved();
         buildBaMask();
 
         // The raster interrupt goes up in cycle 1. takeInterrupt() lets it in
@@ -1406,6 +1446,25 @@ void IRAM_ATTR CPUC64::run() {
         // holds the CPU in the line is in baLow[], which setMem() keeps up to
         // date when a write to $d011 starts or cancels a bad line.
 
+        // Stopping where the VIC raises a sprite-sprite collision interrupt,
+        // if it is enabled and there is one in this line. A sprite register
+        // written after that was worked out moves it, and the next stop
+        // finds out; one written after the last stop raises it at the end of
+        // the line.
+        for (;;) {
+            if (collPos == 0) {
+                collisionIrq(numofcycles);
+            }
+            uint8_t to = collPos;
+            if (to >= 63) {
+                break;
+            }
+            executeUntilCycle(to);
+            if (numofcycles < to) {
+                break;
+            }
+            collisionIrq(numofcycles);
+        }
         executeUntilCycle(63);
 
         // The CIAs count every cycle, the ones the VIC took from the CPU as

@@ -1121,6 +1121,48 @@ static void testCollisionReadRaisesInterrupt()
     CHECK((m.vic.vicreg[0x19] & 0x84) == 0x84, "$d019 is $%02x, expected the interrupt", m.vic.vicreg[0x19]);
 }
 
+// The interrupt comes when $d01e goes from empty to not, as on the chip
+// (VICE, vicii-cycle.c): a program that acknowledges it in $d019 without
+// reading $d01e is not interrupted again by the sprites still colliding.
+static void testCollisionInterruptOnlyFromEmpty()
+{
+    printf("VIC: a collision raises the interrupt only when $d01e was empty\n");
+    Machine m;
+    overlappingSprites(m, 0x80);
+    m.vic.vicreg[0x1a] = 0x04;
+    m.drawFrame([](VIC& v, int raster) {
+        if (raster == 0x82) {
+            v.vicreg[0x19] = 0;
+        }
+    });
+    CHECK(m.vic.vicreg[0x1e] == 0x03, "$d01e is $%02x, expected sprites 0 and 1", m.vic.vicreg[0x1e]);
+    CHECK((m.vic.vicreg[0x19] & 0x04) == 0, "$d019 is $%02x: the sprites raised it again", m.vic.vicreg[0x19]);
+}
+
+// Where in the line the first collision is, for the CPU to raise the
+// interrupt there: the overlap at beam 219, and none once a read of $d01e
+// has taken it.
+static int16_t firstBeam;
+static int16_t firstBeamAfterRead;
+static void testFirstCollisionBeam()
+{
+    printf("VIC: the first sprite-sprite collision of the line is found by beam position\n");
+    Machine m;
+    overlappingSprites(m, 0x80);
+    m.vic.vicreg[0x02] = 0x60 + 23;
+    firstBeam          = 0;
+    firstBeamAfterRead = 0;
+    m.drawFrame([](VIC& v, int raster) {
+        if (raster == 0x95) {
+            firstBeam = v.firstSpriteSpriteBeam();
+            v.readSpriteSpriteCollisions(300);
+            firstBeamAfterRead = v.firstSpriteSpriteBeam();
+        }
+    });
+    CHECK(firstBeam == 219, "the first collision is at beam %d, want 219", firstBeam);
+    CHECK(firstBeamAfterRead == 0x7fff, "after the read, a collision at beam %d is left", firstBeamAfterRead);
+}
+
 // Sprite 0 with one pixel set in every row, its second, at X, and sprite 1
 // with its first set at X + 1: the two pixels meet at X + 1, wherever in the
 // line that is. $d01e as the frame leaves it.
@@ -1455,6 +1497,8 @@ int main()
     testCollisionReadMidLine(300, 0x00);  // the read took it
     testCollisionReadMidLine(0x7fff, 0x00);  // read at the end of the line
     testCollisionReadRaisesInterrupt();
+    testCollisionInterruptOnlyFromEmpty();
+    testFirstCollisionBeam();
     testSpritesCollideAllAlongTheLine();
     testSpriteHeldByItsDma();
     testSpriteBeforeItsFetchShowsTheRowBefore();

@@ -156,10 +156,21 @@ class VIC {
     int16_t              ssTo       = 0x7fff;
     int16_t              ssReadBeam = 0;
     bool                 probing    = false;
+    // The first beam position a collision was found at, for
+    // firstSpriteSpriteBeam().
+    int16_t              ssFirst    = 0x7fff;
+    // The collision registers as the line's sprites began to be drawn. The
+    // interrupt is raised only when one of them goes from empty to not (VICE,
+    // vicii-cycle.c).
+    uint8_t              ssBefore   = 0;
+    uint8_t              sdBefore   = 0;
     void                 collideSS(uint8_t bits, int16_t b)
     {
         if ((b >= ssFrom) && (b < ssTo)) {
             *ssOut |= bits;
+            if (b < ssFirst) {
+                ssFirst = b;
+            }
         }
     }
     void                 collideSD(uint8_t bits, int16_t x)
@@ -316,6 +327,12 @@ class VIC {
     // Reads $d01e during the line: what the line has collided before beam
     // position `to`, and the register, which the read clears.
     uint8_t readSpriteSpriteCollisions(int16_t to);
+    // The sprite-sprite collisions of this line from the last read of $d01e
+    // up to beam position `to`, found without drawing.
+    uint8_t probeSpriteSprite(int16_t to);
+    // The beam position of the first sprite-sprite collision in the line
+    // after the last read of $d01e, or 0x7fff if there is none.
+    int16_t firstSpriteSpriteBeam();
     // Whether only cycle 56's check starts sprite 0's DMA in this line.
     bool    spriteZeroLateStart() const
     {
