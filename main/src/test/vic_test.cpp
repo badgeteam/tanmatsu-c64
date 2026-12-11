@@ -1023,6 +1023,59 @@ static void testLowestSpriteDecidesPriority()
     CHECK(m.px(row, 80) == fg, "sprite 1 showed through sprite 0 behind the foreground");
 }
 
+// The DMA check runs in cycle 55 and again in 56, and either starts the DMA.
+// INC $D015 from $07 to $08 enables sprites 0 to 2 for cycle 55 and takes
+// them away for 56: their DMA still starts (VICE's spriteenable1).
+static uint8_t dmaSeen;
+static void testSpriteDmaCheckedInCycle55()
+{
+    printf("VIC: a sprite enabled only for cycle 55's DMA check still starts its DMA\n");
+    Machine m;
+    overlappingSprites(m, 0x80);
+    m.vic.vicreg[0x15] = 0x00;
+    dmaSeen            = 0;
+    m.drawFrame([](VIC& v, int raster) {
+        if (raster == 0x80) {
+            v.noteSpriteDmaWrite(55);
+            v.vicreg[0x15] = 0x01;
+            v.noteSpriteDmaWrite(56);
+            v.vicreg[0x15] = 0x00;
+        } else if (raster == 0x81) {
+            dmaSeen = v.spriteFetchHead();
+        }
+    });
+    CHECK(dmaSeen & 1, "sprite 0's DMA did not start");
+}
+
+// Enabled only for cycle 56's check, sprite 0's DMA starts too, but BA goes
+// low only two cycles before its first data fetch in cycle 58, while the CPU
+// still has the bus, and the VIC reads $ff for the first byte (VICE's
+// spriteenable2).
+static void testSpriteZeroStartedLateReadsFF()
+{
+    printf("VIC: sprite 0 started by cycle 56's check alone reads $ff for its first byte\n");
+    Machine m;
+    for (int i = 0; i < 1000; i++) {
+        ram[0x0400 + i] = 0x20;
+    }
+    overlappingSprites(m, 0x80);
+    memset(ram + 0x0800, 0, 63);  // an empty sprite
+    m.vic.vicreg[0x15] = 0x00;
+    m.vic.vicreg[0x00] = 80;  // window pixels 56 on
+    m.drawFrame([](VIC& v, int raster) {
+        if (raster == 0x80) {
+            v.noteSpriteDmaWrite(56);
+            v.vicreg[0x15] = 0x01;
+        }
+    });
+    int      row = 0x81 - FIRST_LINE;
+    uint16_t bg  = m.px(row, 200);
+    CHECK(m.px(row, 56) != bg, "the first eight pixels are not $ff");
+    CHECK(m.px(row, 63) != bg, "pixel 7 is not set");
+    CHECK(m.px(row, 64) == bg, "pixel 8, from memory, is set");
+    CHECK(m.px(row + 1, 56) == bg, "the second line also starts with $ff");
+}
+
 static void testSpritesCollideUnderTheBorder()
 {
     printf("VIC: sprites under the lower border still collide with each other\n");
@@ -1233,6 +1286,8 @@ int main()
     testMulticolourSwitchedOnMidCycle();
     testOpenBorderInBitmapKeepsCharacter();
     testLowestSpriteDecidesPriority();
+    testSpriteDmaCheckedInCycle55();
+    testSpriteZeroStartedLateReadsFF();
     testOpenRightBorderPerCycle();
     testSpriteColourWrittenMidSprite(true);
     testSpriteColourWrittenMidSprite(false);

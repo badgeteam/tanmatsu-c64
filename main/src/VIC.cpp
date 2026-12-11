@@ -458,12 +458,41 @@ uint8_t VIC::spriteFetchTail() const
         if ((dma & m) && (spAdv & m) && ((mc[i] & 0x3f) == 63)) {
             dma &= ~m;
         }
-        // Cycles 55 and 56 start one whose Y is this line.
-        if ((vicreg[0x15] & m) && (vicreg[0x01 + i * 2] == y)) {
-            dma |= m;
+    }
+    // Cycles 55 and 56 start one whose Y is this line.
+    uint8_t late;
+    return dma | dmaStartMask(y, late);
+}
+
+// The enabled sprites among `enable` whose Y, at y0[0], y0[stride] and so
+// on, is y.
+static inline uint8_t yMatches(uint8_t enable, const uint8_t* y0, uint8_t stride, uint8_t y)
+{
+    uint8_t mask = 0;
+    for (uint8_t b = enable; b != 0; b &= b - 1) {
+        uint8_t nr = __builtin_ctz(b);
+        if (y0[nr * stride] == y) {
+            mask |= 1 << nr;
         }
     }
-    return dma;
+    return mask;
+}
+
+// The sprites whose DMA the check in cycle 55 or the one in 56 starts in
+// line y, each with the registers it saw. Those only cycle 56's check starts
+// go in lateOnly as well.
+uint8_t VIC::dmaStartMask(uint8_t y, uint8_t& lateOnly) const
+{
+    if (!dmaCheckKept55) {
+        // Nothing written since cycle 55: both checks see the registers.
+        lateOnly = 0;
+        return yMatches(vicreg[0x15], vicreg + 1, 2, y);
+    }
+    uint8_t at55 = yMatches(dmaCheckEnable55, dmaCheckY55, 1, y);
+    uint8_t at56 = dmaCheckKept ? yMatches(dmaCheckEnable, dmaCheckY, 1, y)
+                                : yMatches(vicreg[0x15], vicreg + 1, 2, y);
+    lateOnly     = at56 & ~at55;
+    return at55 | at56;
 }
 
 void VIC::recordSpriteYExpand(uint8_t cycle, uint8_t val)
@@ -514,14 +543,16 @@ void VIC::advanceSprites()
     applyUntil(56);
     uint8_t me = vicreg[0x15];
     uint8_t y  = rasterline & 0xff;
+    uint8_t late;
+    uint8_t starts = dmaStartMask(y, late);
+    lateStart      = 0;
     for (uint8_t i = 0; i < 8; i++) {
         uint8_t m      = 1 << i;
-        bool    starts = dmaCheckKept ? ((dmaCheckEnable & m) && (dmaCheckY[i] == y))
-                                      : ((me & m) && (vicreg[0x01 + i * 2] == y));
-        if (starts && !(spDma & m)) {
+        if ((starts & m) && !(spDma & m)) {
             spDma |= m;
             mcbase[i] = 0;
             spAdv |= m;
+            lateStart |= late & m;
         }
         if ((spDma & m) && (mye & m)) {
             spAdv ^= m;
@@ -540,6 +571,12 @@ void VIC::advanceSprites()
             for (uint8_t b = 0; b < 3; b++) {
                 spData[i][b] = vicRead(vicmem, ptr | mc[i]);
                 mc[i]        = (mc[i] + 1) & 0x3f;
+            }
+            // Started by cycle 56's check alone, sprite 0 pulls BA only two
+            // cycles before its first data fetch in cycle 58, while the CPU
+            // still has the bus: the VIC reads $ff (VICE's spriteenable2).
+            if ((i == 0) && (lateStart & m)) {
+                spData[0][0] = 0xff;
             }
         } else {
             spDisp &= ~m;
@@ -1033,6 +1070,7 @@ uint8_t VIC::nextRasterline()
     }
     startd017      = vicreg[0x17];
     dmaCheckKept   = false;
+    dmaCheckKept55 = false;
     numSpEvents    = 0;
     numSpRegWrites = 0;
     // The CPU decides on its own when the bad line takes the bus; see

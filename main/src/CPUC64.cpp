@@ -1039,7 +1039,9 @@ void CPUC64::markSpriteTail() {
     for (uint8_t nr = 0; nr < 8; nr++) {
         if (next & (1 << nr)) {
             if (nr < 3) {
-                markBa(55 + 2 * nr, 59 + 2 * nr);
+                // Started by cycle 56's check alone, BA goes low from there.
+                bool late = (nr == 0) && vic->spriteZeroLateStart();
+                markBa(late ? 56 : 55 + 2 * nr, 59 + 2 * nr);
             } else {
                 int pcycle = 1 + 2 * (nr - 3);
                 markBa(63 + pcycle - 3, 63 + pcycle + 1);

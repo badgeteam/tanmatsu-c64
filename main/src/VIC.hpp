@@ -108,6 +108,12 @@ class VIC {
     uint8_t     dmaCheckY[8]   = {};
     uint8_t     dmaCheckEnable = 0;
     bool        dmaCheckKept   = false;
+    // The same as cycle 55 saw them.
+    uint8_t     dmaCheckY55[8]   = {};
+    uint8_t     dmaCheckEnable55 = 0;
+    bool        dmaCheckKept55   = false;
+    uint8_t     dmaStartMask(uint8_t y, uint8_t& lateOnly) const;
+    uint8_t     lateStart = 0;  // sprites whose DMA only cycle 56 started
 
     // Writes made this line to the registers that place, size and colour a
     // sprite, with the cycle each takes effect from, and those registers as
@@ -275,14 +281,28 @@ class VIC {
     // 3 to 7 for the next line). The second is a prediction made as the line
     // starts, from the state the sprites are in then.
     uint8_t spriteFetchHead() const { return spDma; }
+    // Whether only cycle 56's check starts sprite 0's DMA in this line.
+    bool    spriteZeroLateStart() const
+    {
+        uint8_t late;
+        dmaStartMask(rasterline & 0xff, late);
+        return !(spDma & 1) && (late & 1);
+    }
     uint8_t spriteFetchTail() const;
     // Cycles 55 and 56 compare each sprite's Y with the line to start its
-    // DMA. A multiplexer moves the sprites while the line runs, so a write
-    // before then counts, and one after must not: call this before storing a
-    // Y register or $d015 written at `cycle`, and the values the comparison
-    // saw are kept.
+    // DMA, and either can start it. A multiplexer moves the sprites while the
+    // line runs, so a write before then counts, and one after must not: call
+    // this before storing a Y register or $d015 written at `cycle`, and the
+    // values each comparison saw are kept.
     void    noteSpriteDmaWrite(uint8_t cycle)
     {
+        if ((cycle > 55) && !dmaCheckKept55) {
+            for (uint8_t i = 0; i < 8; i++) {
+                dmaCheckY55[i] = vicreg[0x01 + i * 2];
+            }
+            dmaCheckEnable55 = vicreg[0x15];
+            dmaCheckKept55   = true;
+        }
         if ((cycle > 56) && !dmaCheckKept) {
             for (uint8_t i = 0; i < 8; i++) {
                 dmaCheckY[i] = vicreg[0x01 + i * 2];
