@@ -186,6 +186,34 @@ static void testRmwFirstWrite()
     CHECK(vic.latchd012 == 0x8e, "INC $D012 left $d012 at $%02x, want $8e", vic.latchd012);
 }
 
+// The compare fires on the change from no match to a match, judged cycle by
+// cycle. Writing $d012 the number of the next line exactly in that line's
+// first cycle, while the old value matched the line before, leaves no cycle
+// without a match, and nothing fires. VICE's rasterirq_hold holds the
+// interrupt off line after line so. A cycle later it fires.
+static void testCompareHold()
+{
+    printf("writing the new line into $d012 in its first cycle holds the interrupt off\n");
+    // LDA #$41 / STA $D012: run from cycle 57 (VIC cycle 58), the STA writes
+    // in cycle 63 and the VIC sees it from the next line's first.
+    const uint8_t prog[] = {0xa9, 0x41, 0x8d, 0x12, 0xd0};
+    memcpy(ram + PROG, prog, sizeof(prog));
+    // The write decides line $41's first cycle; the VIC's own check at the
+    // start of the line must not fire it after all.
+    setLine(0x40, 0x40);
+    vic.compareDone = false;
+    runFrom(57, 2);
+    vic.nextRasterline();
+    CHECK(vic.rasterline == 0x41, "the VIC went to line $%x, want $41", vic.rasterline);
+    CHECK(!rasterFlagged(), "$d012 written $41 in line $41's first cycle, after $40 matched, flagged it");
+
+    setLine(0x40, 0x40);
+    vic.compareDone = false;
+    runFrom(58, 2);
+    CHECK(rasterFlagged(), "$d012 written $41 in line $41's second cycle did not flag it");
+    vic.compareDone = false;
+}
+
 // A write to $d019 acknowledges the interrupts whose bits are one and leaves
 // the others. It used to clear all of them. INC $D019 and LSR $D019, the
 // usual acknowledge, do it with their first write, which writes back the
@@ -542,6 +570,7 @@ int main()
     testCompareOnWrite();
     testRmwFirstWrite();
     testAckD019();
+    testCompareHold();
     testJamStopsOnlyTheCpu();
     testCpuPort();
     testTimeOfDay();

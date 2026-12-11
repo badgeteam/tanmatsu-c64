@@ -199,7 +199,7 @@ public:
   void ackVicIrq(uint8_t val);
   uint8_t  vicWriteCycle() const;
   uint16_t vicWriteLine(uint8_t eff) const;
-  void     rasterCompareOnWrite(uint16_t line, bool matchedBefore);
+  void     rasterCompareOnWrite(uint8_t eff, uint16_t line, uint8_t old11, uint8_t old12);
   SemaphoreHandle_t getFrameRateMutex() { return frameRateMutex; }
 
   uint8_t *getSidRegs();

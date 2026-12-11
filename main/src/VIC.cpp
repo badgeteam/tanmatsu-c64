@@ -664,6 +664,7 @@ void VIC::initVarsAndRegs()
     lpLow          = false;
     lpDone         = false;
     lpFrameStarted = false;
+    compareDone    = false;
     lpFramePending = false;
     verticalBorder = true;
     vBorderFF      = true;
@@ -738,7 +739,9 @@ uint8_t VIC::nextRasterline()
     }
     uint8_t raster7 = (rasterline & 0xff);
     vicreg[0x12]    = raster7;
-    if (rasterCompareMatches(rasterline)) {
+    if (compareDone) {
+        compareDone = false;
+    } else if (rasterCompareMatches(rasterline)) {
         raiseRasterIrq();
     }
     // The registers as the line begins, so drawRasterline() can replay the
@@ -843,8 +846,13 @@ void VIC::setStartValue(uint8_t reg, uint8_t val)
 
 bool VIC::rasterCompareMatches(uint16_t line) const
 {
+    return rasterCompareMatchesWith(line, latchd011, latchd012);
+}
+
+bool VIC::rasterCompareMatchesWith(uint16_t line, uint8_t d011, uint8_t d012) const
+{
     uint8_t raster8 = (line >= 256) ? 0x80 : 0;
-    return (latchd012 == (line & 0xff)) && ((latchd011 & 0x80) == raster8);
+    return (d012 == (line & 0xff)) && ((d011 & 0x80) == raster8);
 }
 
 void VIC::raiseRasterIrq()

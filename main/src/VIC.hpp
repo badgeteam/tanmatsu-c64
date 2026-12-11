@@ -196,6 +196,9 @@ class VIC {
     bool badLineCondition() const;
     bool nextLineBad() const;
     bool rasterCompareMatches(uint16_t line) const;
+    bool rasterCompareMatchesWith(uint16_t line, uint8_t d011, uint8_t d012) const;
+    // A write already decided the compare for the first cycle of the next line.
+    bool compareDone = false;
     void raiseRasterIrq();
     void lightPenLine(bool low, uint16_t line, uint8_t cycle);
 

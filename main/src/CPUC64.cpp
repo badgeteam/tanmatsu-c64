@@ -390,10 +390,27 @@ uint16_t CPUC64::vicWriteLine(uint8_t eff) const {
 // there and then. Edge of Disgrace's NMI sets $d012 to the line it is already
 // on; compared only at the start of each line, that interrupt was lost, and
 // every other frame of the effect with it.
-void CPUC64::rasterCompareOnWrite(uint16_t line, bool matchedBefore) {
-    if (!matchedBefore && vic->rasterCompareMatches(line)) {
+//
+// It fires on the change from no match to a match, judged against the cycle
+// before. A write that lands in the first cycle of the next line, before the
+// VIC has got there, decides that cycle here, and the VIC skips its own check
+// at the start of the line. Writing $d012 the new line's number exactly then,
+// while the old line matched, keeps the match without a gap, and nothing
+// fires: VICE's rasterirq_hold holds the interrupt off line after line so.
+void CPUC64::rasterCompareOnWrite(uint8_t eff, uint16_t line, uint8_t old11, uint8_t old12) {
+    bool now = vic->rasterCompareMatches(line);
+    if (eff <= 63) {
+        if (now && !vic->rasterCompareMatchesWith(line, old11, old12)) {
+            vic->raiseRasterIrq();
+        }
+        return;
+    }
+    bool prev  = vic->rasterCompareMatchesWith(vic->rasterline, old11, old12);
+    bool first = (eff == 64) ? now : vic->rasterCompareMatchesWith(line, old11, old12);
+    if ((first && !prev) || (now && !first)) {
         vic->raiseRasterIrq();
     }
+    vic->compareDone = true;
 }
 
 // A read-modify-write first writes back the value it read. To $d012 that is
@@ -419,14 +436,16 @@ void CPUC64::rmwDummyWrite(uint16_t addr, uint8_t val) {
         return;
     }
     // One cycle before the instruction's own write.
-    uint16_t line = vicWriteLine(vicWriteCycle() - 1);
-    bool     was  = vic->rasterCompareMatches(line);
+    uint8_t  eff   = vicWriteCycle() - 1;
+    uint16_t line  = vicWriteLine(eff);
+    uint8_t  old11 = vic->latchd011;
+    uint8_t  old12 = vic->latchd012;
     if (vicidx == 0x11) {
         vic->latchd011 = val;
     } else {
         vic->latchd012 = val;
     }
-    rasterCompareOnWrite(line, was);
+    rasterCompareOnWrite(eff, line, old11, old12);
 }
 
 // A write to $d019: a one acknowledges that interrupt, a zero leaves it be,
@@ -452,7 +471,8 @@ void CPUC64::setMem(uint16_t addr, uint8_t val) {
             // numofcycles yet.
             uint8_t  eff       = vicWriteCycle();
             uint16_t wline     = vicWriteLine(eff);
-            bool     rasterWas = vic->rasterCompareMatches(wline);
+            uint8_t  old11     = vic->latchd011;
+            uint8_t  old12     = vic->latchd012;
             if (vicidx == 0x11) {
                 bool wasBad = vic->badLineCondition();
                 // only bit 7 of latch register d011 is used
@@ -523,7 +543,7 @@ void CPUC64::setMem(uint16_t addr, uint8_t val) {
                 }
             }
             if ((vicidx == 0x11) || (vicidx == 0x12)) {
-                rasterCompareOnWrite(wline, rasterWas);
+                rasterCompareOnWrite(eff, wline, old11, old12);
             }
         }
         // ** SID **
