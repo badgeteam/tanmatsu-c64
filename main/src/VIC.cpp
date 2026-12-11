@@ -1814,7 +1814,18 @@ void IRAM_ATTR VIC::drawRasterline()
         if (!verticalBorder) {
             vbufNow = displaystate ? matrixLine[39] : 0;
         }
-        if (visible) {
+        if (visible && skip) {
+            // Only for the collisions. Drawn into the framebuffer, the line
+            // would replace the last frame drawn with one without its
+            // sprites, and the display shows the framebuffer whenever it gets
+            // to it: Giana and every enemy blinked on and off whenever the
+            // badge fell behind. The drawers write row dline of bitmap, so
+            // row 0 of a bitmap that is the scratch row.
+            uint16_t* shown = bitmap;
+            bitmap          = collideRow + WIN_X;
+            drawGraphics(0, d011);
+            bitmap = shown;
+        } else if (visible) {
             drawGraphics(dline, d011);
         }
         // Only a line the VIC really fetched moves the video counter on. VC is

@@ -1512,6 +1512,45 @@ static void testSpriteHitsGraphicsInASkippedFrame()
     CHECK((m.vic.vicreg[0x1f] & 0x01) == 0x01, "$d01f is %02x, expected sprite 0", m.vic.vicreg[0x1f]);
 }
 
+// Finding those collisions must not touch the picture. The framebuffer still
+// holds the last frame drawn, and the badge's display shows it whenever it
+// gets to it: a skipped frame that drew its sprite lines without the sprites
+// made Giana and every enemy blink whenever the emulation fell behind.
+static void testSkippedFrameLeavesTheSpritesShown()
+{
+    printf("VIC: a skipped frame that finds collisions leaves the last frame's sprites on show\n");
+    Machine m;
+    for (int i = 0; i < 63; i++) ram[0x0800 + i] = 0xff;
+    ram[0x0400 + 1016] = 0x20;
+    for (int i = 0; i < 1000; i++) {
+        ram[0x0400 + i]   = 0x01;
+        m.vic.colormap[i] = 0x00;
+    }
+    uint8_t saved[8];
+    memcpy(saved, charset_rom + 8, 8);
+    memset(charset_rom + 8, 0xff, 8);
+    m.vic.vicreg[0x15]      = 0x01;
+    m.vic.vicreg[0x00]      = 0x60;
+    m.vic.vicreg[0x01]      = 0x80;
+    m.vic.vicreg[0x27]      = 0x01;
+    m.vic.collisionsWatched = true;
+    m.drawFrame();
+    // The sprite is at X $60, Y $80: window column 72, row $80 - $33.
+    int row = 0x80 - FIRST_LINE;
+    CHECK(m.px(row + 4, 76) != m.px(row + 4, 200), "the drawn frame shows no sprite, so the test shows nothing");
+    HeadlessDisplay* d     = static_cast<HeadlessDisplay*>(m.vic.getDriver());
+    static uint16_t  shown[HeadlessDisplay::W * HeadlessDisplay::H];
+    memcpy(shown, d->screen, sizeof(shown));
+    m.vic.vicreg[0x1f] = 0;
+    m.vic.skipDraw     = true;
+    m.drawFrame();
+    memcpy(charset_rom + 8, saved, 8);
+    CHECK((m.vic.vicreg[0x1f] & 0x01) == 0x01, "$d01f is %02x, expected sprite 0", m.vic.vicreg[0x1f]);
+    int changed = 0;
+    for (int i = 0; i < HeadlessDisplay::W * HeadlessDisplay::H; i++) changed += (d->screen[i] != shown[i]);
+    CHECK(changed == 0, "the skipped frame changed %d pixels of the frame on show", changed);
+}
+
 static void testSpritesCollideInASkippedFrame()
 {
     printf("VIC: sprites collide in a frame that is not drawn\n");
@@ -1740,6 +1779,7 @@ int main()
     testSpriteExpandedMidSprite();
     testSpritesCollideInASkippedFrame();
     testSpriteHitsGraphicsInASkippedFrame();
+    testSkippedFrameLeavesTheSpritesShown();
     testLightPenLatches();
     testLightPenLastLine();
     printf("\n%d checks, %d failures\n", checks, failures);

@@ -49,6 +49,10 @@ class VIC {
     uint8_t   spriteCollCarry[48];
     bool      spriteCollDrawn = false;
     bool      spritedatacollBuf[FRAME_W];
+    // Where a skipped frame draws a line's graphics, only to find the
+    // sprite-data collisions against them. Not the framebuffer: that still
+    // holds the last frame drawn, sprites and all, and is on show.
+    uint16_t  collideRow[FRAME_W];
     bool*     spritedatacoll   = spritedatacollBuf + WIN_X;
     void      drawIdleRow(uint16_t* row);
     uint8_t       startbyte;
