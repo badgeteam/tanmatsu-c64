@@ -583,6 +583,16 @@ public:
   // the next cycle the result. Only the last goes through setMem(); this is
   // told of the first, for the chips that react to it.
   virtual void rmwDummyWrite(uint16_t /*addr*/, uint8_t /*val*/) {}
+  // An indexed access reads the address before its high byte is fixed, in
+  // cycle `offset` of the instruction: a read only when the index carries,
+  // a store or a read-modify-write always. The value is thrown away, but a
+  // chip whose registers react to being read still sees it.
+  virtual void dummyRead(uint16_t /*addr*/, uint8_t /*offset*/) {}
+  // Only addresses with (addr & dummyReadMask) == dummyReadMatch get as far
+  // as dummyRead(), which spares the call for the indexed stores that make
+  // up much of any demo. Nothing matches until a subclass says.
+  uint16_t dummyReadMask  = 0;
+  uint16_t dummyReadMatch = 1;
   // Whether the VIC stopped the CPU on the last read of the instruction now
   // running, the one before its write. SHA, SHX, SHY and TAS store something
   // else when it did.

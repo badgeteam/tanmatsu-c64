@@ -139,6 +139,7 @@ private:
   // Takes an NMI or IRQ that was raised two cycles before now, as the 6510
   // does. True if one was taken.
   bool takeInterrupt();
+  bool cia1LineAtPoll(uint32_t now, uint32_t lag);
   void interruptSequence(bool nmi);
   // The last instruction was a taken branch inside its page, which delays an
   // interrupt that came in its last cycle.
@@ -199,6 +200,7 @@ public:
   uint8_t getMem(uint16_t addr) override;
   void setMem(uint16_t addr, uint8_t val) override;
   void rmwDummyWrite(uint16_t addr, uint8_t val) override;
+  void dummyRead(uint16_t addr, uint8_t offset) override;
   void ackVicIrq(uint8_t val);
   uint8_t  vicWriteCycle() const;
   uint16_t vicWriteLine(uint8_t eff) const;

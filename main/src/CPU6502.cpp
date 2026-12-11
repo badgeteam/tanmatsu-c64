@@ -45,6 +45,10 @@ void CPU6502::modeAbsoluteX() {
     uint16_t sum = (uint16_t)zl + x;
     pagecrossed  = sum >> 8;
     z            = sum + (zh << 8);
+    uint16_t first = (zh << 8) | (sum & 0xff);
+    if (((first & dummyReadMask) == dummyReadMatch) && (pagecrossed || !pageCrossDelaysRead(curopcode))) {
+        dummyRead(first, 3);
+    }
 }
 
 void CPU6502::modeAbsoluteY() {
@@ -53,6 +57,10 @@ void CPU6502::modeAbsoluteY() {
     uint16_t sum = (uint16_t)zl + y;
     pagecrossed  = sum >> 8;
     z            = sum + (zh << 8);
+    uint16_t first = (zh << 8) | (sum & 0xff);
+    if (((first & dummyReadMask) == dummyReadMatch) && (pagecrossed || !pageCrossDelaysRead(curopcode))) {
+        dummyRead(first, 3);
+    }
 }
 
 void CPU6502::modeIndirectX() {
@@ -73,6 +81,10 @@ void CPU6502::modeIndirectY() {
     uint16_t sum = (uint16_t)zl + y;
     pagecrossed  = sum >> 8;
     z            = sum + (zh << 8);
+    uint16_t first = (zh << 8) | (sum & 0xff);
+    if (((first & dummyReadMask) == dummyReadMatch) && (pagecrossed || !pageCrossDelaysRead(curopcode))) {
+        dummyRead(first, 4);
+    }
 }
 
 void CPU6502::setNZ(uint8_t r) {

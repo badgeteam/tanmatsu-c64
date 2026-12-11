@@ -429,7 +429,34 @@ void CPUC64::rasterCompareOnWrite(uint8_t eff, uint16_t line, uint8_t old11, uin
 // floor part depends on it: its first IRQ is late in one frame, the INC lands
 // in the next line, and without this the NOP slide runs out and the guard
 // INC $D020 turns the border green.
+// Only the CIA registers that change when read: the ICR, which a read
+// acknowledges, and the time of day, which reading the hours latches and
+// reading the tenths lets go. Bounty Bob acknowledges CIA 1 with STA $DC0D,X
+// holding 0, which changes no mask bit: the read before the store does it.
+void CPUC64::dummyRead(uint16_t addr, uint8_t offset) {
+    if (!bankDIO || (addr < 0xdc00) || (addr > 0xddff)) {
+        return;
+    }
+    uint8_t ciaidx = addr & 0x0f;
+    if ((ciaidx != 0x0d) && (ciaidx != 0x08) && (ciaidx != 0x0b)) {
+        return;
+    }
+    CIA& cia = (addr < 0xdd00) ? cia1 : cia2;
+    cia.runTo(lineStart + numofcycles + offset + 1);
+    cia.getCommonCIAReg(ciaidx);
+}
+
 void CPUC64::rmwDummyWrite(uint16_t addr, uint8_t val) {
+    if (bankDIO && (addr >= 0xdc00) && (addr <= 0xddff) && ((addr & 0x0f) >= 0x04)) {
+        // The CIA takes the first write too, a cycle before the second: INC
+        // $DD0D writes back the flags it read, and with bit 7 set that turns
+        // mask bits on. The ports are left out, where a value written back
+        // unchanged does nothing.
+        CIA& cia = (addr < 0xdd00) ? cia1 : cia2;
+        cia.runTo(ioCycle(addr, true));
+        cia.setCommonCIAReg(addr & 0x0f, val);
+        return;
+    }
     if (!bankDIO || (addr < 0xd000) || (addr > 0xd3ff)) {
         return;
     }
@@ -1211,6 +1238,16 @@ uint32_t CPUC64::cyclesSeen(uint32_t rise, uint32_t now) const {
     return static_cast<uint32_t>(seen) + (inStall ? 1 : 0);
 }
 
+// Whether CIA 1's line was up at the poll, `lag` cycles before `now`.
+bool CPUC64::cia1LineAtPoll(uint32_t now, uint32_t lag) {
+    bool line = cia1.irqLine;
+    if (cia1.fell) {
+        cia1.fell = false;
+        line      = line || (cyclesSeen(cia1.fallAt, now) < lag);
+    }
+    return line && (cyclesSeen(cia1.riseAt, now) >= lag);
+}
+
 bool CPUC64::takeInterrupt() {
     uint32_t now = lineStart + numofcycles;
     // The CPU polls the lines in the second to last cycle of an instruction,
@@ -1255,7 +1292,9 @@ bool CPUC64::takeInterrupt() {
             return true;
         }
         cia1.catchUp(now - 1);
-        if ((cia1.irqLine && (cyclesSeen(cia1.riseAt, now) >= lag))) {
+        // A read of ICR in this instruction may have let it go after the
+        // poll.
+        if ((cia1.irqLine | cia1.fell) && cia1LineAtPoll(now, lag)) {
             interruptSequence(false);
             entered = true;
             return true;
@@ -1409,6 +1448,9 @@ void CPUC64::init(uint8_t* ram, uint8_t* charrom, VIC* vic, C64Emu* c64emu) {
     this->charrom = charrom;
     this->vic     = vic;
     this->c64emu  = c64emu;
+    // The CIAs, $dc00-$ddff, are all dummyRead() acts on.
+    dummyReadMask  = 0xfe00;
+    dummyReadMatch = 0xdc00;
     measuredcycles.store(0, std::memory_order_release);
     adjustcycles.store(0, std::memory_order_release);
     joystickmode         = 0;

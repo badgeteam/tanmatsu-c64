@@ -78,6 +78,11 @@ public:
   bool     irqLine;
   bool     edge;
   uint32_t riseAt;
+  // When a read of ICR last let the line go. The CPU polls the line a cycle
+  // before an instruction's last, so LDA $DC0D can still be interrupted by
+  // the very interrupt its read acknowledges, and the handler reads 0.
+  uint32_t fallAt;
+  bool     fell;  // set with fallAt, cleared by the CPU once past its poll
 
   // The time of day clock, after VICE (src/core/ciacore.c). It counts the
   // mains, 50 Hz, divided down to tenths of a second; the time itself is in

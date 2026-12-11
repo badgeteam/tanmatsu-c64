@@ -430,6 +430,8 @@ void CIA::init(bool isCIA1) {
     irqLine         = false;
     edge            = false;
     riseAt          = 0;
+    fallAt          = 0;
+    fell            = false;
     clk             = 0;
     quietUntil      = 0;
     // The CPU's clock is wherever it is; take it up from there.
@@ -490,6 +492,10 @@ uint8_t CIA::getCommonCIAReg(uint8_t ciaIdx) {
         icr &= 0x80;
         clearIrDelay |= 1;
         irqDelay &= ~2;
+        if (irqLine) {
+            fallAt = clk;
+            fell   = true;
+        }
         irqLine    = false;
         quietUntil = clk;
         return val;

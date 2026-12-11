@@ -490,6 +490,80 @@ static void testBranchHoldsInterrupt()
     }
 }
 
+// The CPU polls in the second to last cycle of LDA $DC0D and reads in the
+// last: an interrupt up by the poll is taken even though the read lets the
+// line go, and the handler finds ICR empty. VICE's cia-timer-oldcias.
+static void testReadAcknowledgeAfterPoll()
+{
+    printf("LDA $DC0D is interrupted by the interrupt it acknowledges\n");
+    // CLI / NOP / LDA $DC0D / NOP / JAM. The LDA polls in cycle 6, reads in 7.
+    const uint8_t prog[] = {0x58, 0xea, 0xad, 0x0d, 0xdc, 0xea, 0x02};
+    for (int at = 5; at <= 7; at++) {
+        cpu.cia1.init(true);
+        uint32_t base = startInterruptProg(prog, sizeof(prog));
+        cpu.cia1.runTo(base);
+        cpu.cia1.icr     = 0x81;
+        cpu.cia1.intMask = 0x01;
+        raiseIrq(cpu.cia1, base + at);
+        cpu.executeUntilCycle(40);
+        bool taken = ram[0x10] != 0;
+        CHECK(cpu.getA() == 0x81, "LDA $DC0D read $%02x, want $81", cpu.getA());
+        if (at <= 6) {
+            CHECK(taken && (pushedPC(ram[0x10]) == PROG + 5),
+                  "an IRQ up by the poll in cycle %d was not taken after the LDA", at);
+        } else {
+            CHECK(!taken, "an IRQ up only in the cycle of the read was taken");
+        }
+        dropIrq(cpu.cia1);
+    }
+    cpu.cia1.init(true);
+}
+
+// An indexed store reads its address before it writes, and a read with a
+// page crossing reads the address before the carry: Bounty Bob acknowledges
+// CIA 1 with STA $DC0D,X holding 0, so only the read does it.
+static void testDummyReadAcknowledges()
+{
+    printf("the dummy read of an indexed access acknowledges ICR\n");
+    // SEI / LDX #0 / LDA #0 / STA $DC0D,X / JAM
+    const uint8_t sta[] = {0x78, 0xa2, 0x00, 0xa9, 0x00, 0x9d, 0x0d, 0xdc, 0x02};
+    // SEI / LDX #$10 / LDA $DCFD,X (reads $dc0d, then $dd0d) / JAM
+    const uint8_t lda[] = {0x78, 0xa2, 0x10, 0xbd, 0xfd, 0xdc, 0x02};
+    struct {
+        const uint8_t* prog;
+        size_t         len;
+        const char*    what;
+    } cases[] = {
+        {sta, sizeof(sta), "STA $DC0D,X"},
+        {lda, sizeof(lda), "LDA $DCFD,X crossing into $dd0d"},
+    };
+    for (const auto& c : cases) {
+        cpu.cia1.init(true);
+        cpu.cia2.init(false);
+        uint32_t base = startInterruptProg(c.prog, c.len);
+        cpu.cia1.runTo(base);
+        cpu.cia2.runTo(base);
+        cpu.cia1.icr     = 0x01;
+        cpu.cia1.intMask = 0x00;
+        cpu.executeUntilCycle(30);
+        CHECK(!(cpu.cia1.icr & 0x01), "%s left CIA 1's flags", c.what);
+        CHECK(cpu.cia1.intMask == 0, "%s changed CIA 1's mask to $%02x", c.what, cpu.cia1.intMask);
+    }
+
+    // INC $DC0D writes back what it read before the result: $81, with bit 7
+    // set, turns on mask bit 0, and then $82 bit 1.
+    const uint8_t inc[] = {0x78, 0xee, 0x0d, 0xdc, 0x02};  // SEI / INC $DC0D / JAM
+    cpu.cia1.init(true);
+    uint32_t base = startInterruptProg(inc, sizeof(inc));
+    cpu.cia1.runTo(base);
+    cpu.cia1.icr     = 0x81;
+    cpu.cia1.intMask = 0x00;
+    cpu.executeUntilCycle(30);
+    CHECK(cpu.cia1.intMask == 0x03, "INC $DC0D reading $81 left the mask at $%02x, want $03", cpu.cia1.intMask);
+    cpu.cia1.init(true);
+    cpu.cia2.init(false);
+}
+
 static void testSeiAfterPoll()
 {
     printf("CLI and SEI change I after the poll\n");
@@ -663,6 +737,8 @@ int main()
     testIndexedReadCrossingPage();
     testBranchHoldsInterrupt();
     testSeiAfterPoll();
+    testReadAcknowledgeAfterPoll();
+    testDummyReadAcknowledges();
     testNmiTakesOverBrk();
     testInterruptWaitsForNextBadLine();
     testJsrPushesThroughBa();
