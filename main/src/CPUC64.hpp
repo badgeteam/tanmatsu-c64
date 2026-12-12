@@ -47,16 +47,42 @@ private:
   // and so stops the CPU on its next read: bad line and sprite fetches for
   // this line, followed by the start of the next one so a stall can run on
   // over the line boundary. See buildBaMask().
+  // Bit p & 31 of baWord[p >> 5] is position p. Bits past BA_POSITIONS are
+  // always clear.
   static const uint8_t BA_POSITIONS = 80;
-  bool    baLow[BA_POSITIONS] = {};
-  // False when nothing in baLow[] is set, which is most lines: then no
+  uint32_t baWord[3] = {};
+  inline bool baLowBit(uint8_t p) const __attribute__((always_inline)) {
+      return (baWord[p >> 5] >> (p & 31)) & 1;
+  }
+  // BA is known high at every position from baClearLo up to, not including,
+  // baClearHi, which is the first low one from baClearLo on (or
+  // BA_POSITIONS). Most instructions fall inside that stretch, and are
+  // answered from it with two compares. Anything that sets a bit in
+  // baWord[] empties it.
+  mutable uint8_t baClearLo = 0;
+  mutable uint8_t baClearHi = 0;
+  // True when BA is high at every position from `from` up to, not including,
+  // `to`; false, which only sends the caller the slow way, when it is not or
+  // when the window reaches past BA_POSITIONS.
+  inline bool baClear(unsigned from, unsigned to) const __attribute__((always_inline)) {
+      if ((from >= baClearLo) && (to <= baClearHi)) {
+          return true;
+      }
+      return baClearFrom(from, to);
+  }
+  bool    baClearFrom(unsigned from, unsigned to) const;
+  // The first position from p on where BA is low, or where it is high, below
+  // BA_POSITIONS; BA_POSITIONS if there is none. p is below BA_POSITIONS.
+  uint8_t baNextLow(uint8_t p) const;
+  uint8_t baNextHigh(uint8_t p) const;
+  // False when nothing in baWord[] is set, which is most lines: then no
   // instruction can stall and stalledEnd() need not look.
   bool    baAny = false;
   void    buildBaMask();
   // Marks where the sprites fetched at the end of the line hold BA, from the
   // VIC's state as it is now.
   void    markSpriteTail();
-  // The next line is a bad line, so BA stays low past the end of baLow[].
+  // The next line is a bad line, so BA stays low past the end of baWord[].
   bool    tailBad = false;
   // With tailBad, where the sprites the next line fetches at its end hold BA
   // on from the bad line's: bit k is that line's position 54 + k. Worked out
@@ -66,13 +92,20 @@ private:
   void             predictNextTail() const;
   void    setBadLineBa(uint8_t from, bool on);
   void    markBa(int first, int last);
+  inline void markBaBits(const uint32_t bits[3]) __attribute__((always_inline)) {
+      baAny     = true;
+      baClearHi = 0;
+      baWord[0] |= bits[0];
+      baWord[1] |= bits[1];
+      baWord[2] |= bits[2];
+  }
   // Whether BA is low at position p, which may be past the end of the line.
-  // Past baLow[] it is low only if the next line is a bad line: to that
+  // Past baWord[] it is low only if the next line is a bad line: to that
   // line's cycle 54, and then wherever its sprites hold it, as they can on
   // into the line after (irqdma's tests, sprites 0, 2 and 5).
   inline bool baLowAt(uint8_t p) const __attribute__((always_inline)) {
       if (p < BA_POSITIONS) {
-          return baLow[p];
+          return baLowBit(p);
       }
       if (!tailBad) {
           return false;
@@ -165,7 +198,36 @@ private:
   uint32_t ioCycle(uint16_t addr, bool write) const;
   // Takes an NMI or IRQ that was raised two cycles before now, as the 6510
   // does. True if one was taken.
-  bool takeInterrupt();
+  bool takeInterruptSlow();
+  // takeInterrupt() does nothing more than clear branchHold and iHeld, and
+  // follow the VIC's line in vicIrqWas, when nothing can be pending, which is
+  // nearly every instruction: no sequence just ended, no NMI edge and CIA 2
+  // quiet, the VIC's line not just risen or let go and not up unmasked, and
+  // the IRQ masked or CIA 1 quiet with its line down. Its catchUp() calls are
+  // no-ops then, since neither CIA can change before its quietUntil.
+  inline bool takeInterrupt() __attribute__((always_inline)) {
+      if (entered | vicFell) {
+          return takeInterruptSlow();
+      }
+      bool     masked = iHeld ? iPolled : iflag;
+      uint32_t poll   = lineStart + numofcycles - 1;
+      if (!deactivateCIA2 &&
+          (cia2.edge || (static_cast<int32_t>(poll - cia2.quietUntil) > 0))) {
+          return takeInterruptSlow();
+      }
+      bool vicLine = vicIrqLine();
+      if (vicLine && (!vicIrqWas || !masked)) {
+          return takeInterruptSlow();
+      }
+      if (!masked &&
+          (cia1.irqLine || cia1.fell || (static_cast<int32_t>(poll - cia1.quietUntil) > 0))) {
+          return takeInterruptSlow();
+      }
+      vicIrqWas  = vicLine;
+      branchHold = false;
+      iHeld      = false;
+      return false;
+  }
   bool cia1LineAtPoll(uint32_t now, uint32_t lag);
   void interruptSequence(bool nmi);
   // The last instruction was a taken branch inside its page, which delays an
