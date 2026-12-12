@@ -16,6 +16,8 @@ idf_component_register(
 		"src/images/CbmImage.cpp"
 		"src/images/T64Image.cpp"
 		"src/images/D64Image.cpp"
+		"src/images/TapImage.cpp"
+		"src/Datasette.cpp"
 		"src/images/CrtImage.cpp"
 		"src/drive/CbmDos.cpp"
 		"src/drive/D64Disk.cpp"

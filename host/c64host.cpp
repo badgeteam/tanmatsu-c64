@@ -15,6 +15,7 @@
 #include "HostC64Emu.hpp"
 #include "sid/sid.hpp"
 #include "drive/D64Disk.hpp"
+#include "images/TapImage.hpp"
 #include "Cartridge.hpp"
 #include "images/CrtImage.hpp"
 
@@ -137,6 +138,7 @@ static C64Emu   emu;
 
 static std::atomic<bool> running{true};
 static D64Disk           disk;
+static TapImage          tape;
 static uint8_t           driveRom[Drive1541::ROM_SIZE];
 // --crt: in the expansion port from power on, as VICE's -cartcrt.
 static Cartridge         cartridge;
@@ -245,6 +247,7 @@ int main(int argc, char** argv)
     const char* diskPath  = nullptr;
     const char* prgPath   = nullptr;
     const char* romPath   = nullptr;
+    const char* tapPath   = nullptr;
     const char* crtPath   = nullptr;
     bool        trueDrive = false;
     uint16_t    sysAddr   = 0;
@@ -273,6 +276,7 @@ int main(int argc, char** argv)
             swapFrame[numSwapFrames++] = atol(argv[++i]);
         }
         else if (a == "--prg" && i + 1 < argc) prgPath = argv[++i];
+        else if (a == "--tap" && i + 1 < argc) tapPath = argv[++i];
         else if (a == "--crt" && i + 1 < argc) crtPath = argv[++i];
         else if (a == "--drive-rom" && i + 1 < argc) romPath = argv[++i];
         else if (a == "--truedrive") trueDrive = true;
@@ -295,6 +299,7 @@ int main(int argc, char** argv)
                     "          [--disk d.d64] [--truedrive] [--drive-rom 1541.rom]\n"
                     "          [--disk2 next.d64 --swap-at N] ...\n"
                     "          [--prg p.prg] [--type \"LOAD*,8,1\\rRUN\\r\"]\n"
+                    "          [--tap t.tap]   (in the datasette with PLAY down; --type LOAD\\r)\n"
                     "          [--crt cart.crt]   (a cartridge in the port from power on)\n"
                     "          [--sys addr] [--autostart] [--dumpmem out.bin]\n"
                     "          [--debugcart]   (a write to $d7ff exits with that value, as in VICE)\n"
@@ -376,6 +381,15 @@ int main(int argc, char** argv)
         } else {
             fprintf(stderr, "%s attached (kernal traps)\n", diskPath);
         }
+    }
+
+    // A tape goes in with PLAY down, so the kernal's LOAD finds it at once.
+    // The emulation takes the request at its first rasterline.
+    if (tapPath != nullptr) {
+        if (!tape.open(tapPath)) { fprintf(stderr, "%s is not a C64 .tap\n", tapPath); return 2; }
+        cpu.tapeRequest(CPUC64::TAPE_INSERT_PLAY, &tape);
+        fprintf(stderr, "%s in the datasette (version %u, %zu bytes), PLAY down\n", tapPath,
+                tape.version(), tape.size());
     }
 
     // The later disks, opened now rather than at the swap, so a bad path fails
