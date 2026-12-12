@@ -97,6 +97,14 @@ static std::string mousePortTitle(int port)
     return "Mouse port: " + std::to_string(port);
 }
 
+// Not a data store key: the row's title follows whether a cartridge is in.
+static const char* const CARTRIDGE_VALUE_NAME = "cartridge";
+
+static std::string cartridgeTitle(bool attached)
+{
+    return attached ? "Remove cartridge and reset" : "Cartridge: none";
+}
+
 MainMenu::MainMenu(std::string title, MenuBaseClass* previousMenu, MenuController* menuController)
     : MenuBaseClass(title, previousMenu, menuController)
 {
@@ -120,6 +128,8 @@ void MainMenu::update()
             item.title = mouseModeTitle(menuDataStore->getInt(MOUSE_MODE_VALUE_NAME, C64Mouse::OFF));
         } else if (item.value_name == MOUSE_PORT_VALUE_NAME) {
             item.title = mousePortTitle(menuDataStore->getInt(MOUSE_PORT_VALUE_NAME, MOUSE_PORT_DEFAULT));
+        } else if (item.value_name == CARTRIDGE_VALUE_NAME) {
+            item.title = cartridgeTitle(c64emu->externalCmds.cartridgeAttached());
         }
     }
 }
@@ -314,6 +324,21 @@ bool MainMenu::init()
     reset_item->type     = MenuItemType::ACTION;
     reset_item->action   = [this](MenuItem* item) { this->resetC64(item); };
     items.push_back(*reset_item);
+
+    // A cartridge stays in through a reset, as on the real machine. This
+    // takes it out, and the C64 starts again without it.
+    MenuItem* cartridge_item   = new MenuItem();
+    cartridge_item->id         = id_count++;
+    cartridge_item->type       = MenuItemType::ACTION;
+    cartridge_item->value_name = CARTRIDGE_VALUE_NAME;
+    cartridge_item->title      = cartridgeTitle(false);
+    cartridge_item->action     = [this](MenuItem* item) {
+        (void)item;
+        if (this->c64emu->externalCmds.cartridgeAttached()) {
+            this->c64emu->externalCmds.detachCartridge();
+        }
+    };
+    items.push_back(*cartridge_item);
 
     MenuItem* launcher_item = new MenuItem();
     launcher_item->id       = id_count++;

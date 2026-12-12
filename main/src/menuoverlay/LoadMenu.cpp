@@ -92,6 +92,9 @@ void LoadMenu::openFile(const std::string& filename)
         case ImageFormat::TAP:
             loadTap(filename);
             break;
+        case ImageFormat::CRT:
+            attachCartridge(filename);
+            break;
         default:
             ESP_LOGE(TAG, "cannot load %s", filename.c_str());
             break;
@@ -123,6 +126,15 @@ void LoadMenu::loadTap(const std::string& filename)
         ESP_LOGE(TAG, "could not put %s in the datasette", filename.c_str());
     }
     menuController->hide();
+}
+
+// A cartridge goes in the port and the C64 starts from it, so there is
+// nothing to wait for and nothing to type.
+void LoadMenu::attachCartridge(const std::string& filename)
+{
+    if (c64emu->externalCmds.attachCartridgeFromPath(SDCard::fullPath(filename.c_str()).c_str())) {
+        menuController->hide();
+    }
 }
 
 void LoadMenu::openImage(const std::string& filename)

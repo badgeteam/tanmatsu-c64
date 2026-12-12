@@ -31,6 +31,7 @@ enum class ImageFormat {
     T64,  // C64S tape container
     D64,  // 1541 disk image
     TAP,  // raw tape signal, for the datasette; see TapImage
+    CRT,  // cartridge image, attached rather than loaded
 };
 
 // Returns the format implied by the file name extension (case insensitive).

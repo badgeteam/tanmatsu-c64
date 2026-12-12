@@ -15,6 +15,7 @@ ImageFormat imageFormatFromName(const std::string& filename)
     if (ext == "t64") return ImageFormat::T64;
     if (ext == "d64") return ImageFormat::D64;
     if (ext == "tap") return ImageFormat::TAP;
+    if (ext == "crt") return ImageFormat::CRT;
     return ImageFormat::UNKNOWN;
 }
 

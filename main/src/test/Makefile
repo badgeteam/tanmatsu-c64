@@ -38,7 +38,7 @@ C64_SRCS    = c64_test.cpp ../CPUC64.cpp ../C64Mouse.cpp ../VIC.cpp ../CIA.cpp .
               ../Joystick.cpp ../drive/Drive1541.cpp ../drive/DiskController.cpp ../drive/Gcr.cpp \
               ../drive/Via6522.cpp ../drive/D64Disk.cpp ../drive/CbmDos.cpp ../drive/IecBus.cpp \
               ../menuoverlay/MenuDataStore.cpp ../sid/sid.cpp ../sid/SidReadback.cpp \
-              ../Datasette.cpp ../images/TapImage.cpp
+              ../Datasette.cpp ../images/TapImage.cpp ../Cartridge.cpp ../images/CrtImage.cpp
 C64_FLAGS   = $(VIC_FLAGS) -I../drive -pthread
 
 TAPE_SRCS   = tape_test.cpp $(filter-out c64_test.cpp,$(C64_SRCS))
@@ -73,7 +73,7 @@ mouse_test: $(MOUSE_SRCS) ../C64Mouse.hpp
 c64: c64_test
 	./c64_test
 
-c64_test: $(C64_SRCS) ../CPUC64.hpp ../VIC.hpp ../CPU6502.hpp
+c64_test: $(C64_SRCS) ../CPUC64.hpp ../VIC.hpp ../CPU6502.hpp ../Cartridge.hpp ../images/CrtImage.hpp
 	$(CXX) $(C64_FLAGS) -o $@ $(C64_SRCS)
 
 sid: sid_test
