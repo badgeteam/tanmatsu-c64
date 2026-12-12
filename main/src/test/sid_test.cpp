@@ -185,9 +185,9 @@ static void testBusValue()
     check("6581 bus value fades sooner", sid.read(0x1e, 0xff, 0xff), 0x00);
 }
 
-// Voice 3 as a triangle at `hz`, full sustain, through the filter or not.
-// Returns the RMS of the output once the envelope has settled.
-static double filteredRms(int model, double hz, bool filtered, uint8_t mode, uint16_t fc)
+// Voice 3 as a triangle at `hz` (or another wave), full sustain, through the
+// filter or not. Returns the RMS of the output once the envelope has settled.
+static double filteredRms(int model, double hz, bool filtered, uint8_t mode, uint16_t fc, uint8_t wave = 0x11)
 {
     static uint8_t regs[0x20];
     for (auto& r : regs) {
@@ -204,7 +204,7 @@ static double filteredRms(int model, double hz, bool filtered, uint8_t mode, uin
     regs[0x16]    = fc >> 3;
     regs[0x17]    = filtered ? 0x04 : 0x00;
     regs[0x18]    = mode | 0x0f;
-    regs[0x12]    = 0x11;
+    regs[0x12]    = wave;
     double sum = 0;
     int    n   = 0;
     for (int i = 0; i < 22050 / 2; i++) {
@@ -245,6 +245,25 @@ static void testFilter(int model)
     // floor of about 200 Hz.
     snprintf(what, sizeof(what), "%d low-pass at FC 64, 3.5 kHz", model);
     checkRatio(what, filteredRms(model, 3500, true, 0x10, 64) / high, 0, 0.2);
+}
+
+// The 6581's cutoff goes on climbing to some 17 kHz at the top of the
+// register (reSID, in VICE), past what 22050 Hz can show. The filter loop
+// gave out at 3.8 kHz there and rang towards half the sample rate, so the
+// high-pass of a 110 Hz sawtooth at FC 2047 was only 8 dB down (reSID: 32),
+// and the low-pass at FC 1024 already cut a 3.5 kHz tone.
+static void testFilter6581Top()
+{
+    printf("SID 6581: the cutoff keeps climbing at the top of the register\n");
+    double saw = filteredRms(SIDMODEL_6581, 110, false, 0x40, 0, 0x21);
+    checkRatio("6581 high-pass at FC 2047, 110 Hz sawtooth",
+               filteredRms(SIDMODEL_6581, 110, true, 0x40, 2047, 0x21) / saw, 0, 0.1);
+    double high = filteredRms(SIDMODEL_6581, 3500, false, 0x10, 0);
+    checkRatio("6581 low-pass at FC 1024, 3.5 kHz",
+               filteredRms(SIDMODEL_6581, 3500, true, 0x10, 1024) / high, 0.85, 1.15);
+    // reSID has this 19 dB down, 13 below its pass band.
+    checkRatio("6581 high-pass at FC 1024, 3.5 kHz",
+               filteredRms(SIDMODEL_6581, 3500, true, 0x40, 1024) / high, 0, 0.3);
 }
 
 // Voice 1 alone: RMS of the output from sample `from` to `to` after the gate
@@ -305,6 +324,7 @@ int main()
 {
     testFilter(SIDMODEL_8580);
     testFilter(SIDMODEL_6581);
+    testFilter6581Top();
     testFastAttack();
     testCombinedWaveLevel();
     testAttackRates();

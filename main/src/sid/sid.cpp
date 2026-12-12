@@ -26,6 +26,89 @@ SID::SID()
 {
 }
 
+// The 6581 cutoff, from the register to the filter's coefficient.
+//
+// The register drives an R-2R ladder DAC whose 2R/R is 2.20 rather than 2 and
+// which lacks its termination resistor, so the bits are not binary weighted:
+// $400 gives a lower voltage than $3FF. The bit weights are worked out as
+// reSID's build_dac_table() does (reSID, Copyright (C) 2010 Dag Lem, GPL v2 or
+// later), in DAC steps where all eleven bits on is 2047.
+//
+// These are filled in by cSID_init(). They are in internal RAM without
+// DRAM_ATTR, which would put 8 KB of zeros into the app image.
+static float dac_bit_6581[11];
+static float dac_zero_6581;
+// The filter coefficient for each DAC step.
+static float filter_g_6581[2048];
+
+// The cutoff in Hz against DAC steps, measured from reSID's 6581 in VICE (the
+// default filter bias, a full level triangle through the filter) as the
+// frequency where the low-pass and high-pass outputs are equally loud. Below
+// about 300 steps the FET barely conducts and the cutoff stays near 250 Hz;
+// above that it climbs some 11 Hz a step, beyond the 11 kHz the badge's
+// sample rate can show.
+static const float CUTOFF_DAC_6581[] = {0,    150,  220,  280,  350,  410,  480,  520,  660,  790,  920,
+                                        1000, 1130, 1260, 1400, 1510, 1640, 1770, 1900, 2047};
+static const float CUTOFF_HZ_6581[]  = {250,   296,   335,   420,   610,   1300,  2090,  2600,  3540,  5100,  7000,
+                                        8130,  9830,  11130, 12860, 13770, 14760, 15550, 16700, 17630};
+
+static void build6581Filter()
+{
+    const int    bits    = 11;
+    const double r2      = 2.20;    // 2R / R
+    const double leakage = 0.0075;  // what a bit that is off still passes
+    double       vbit[bits];
+    for (int set_bit = 0; set_bit < bits; set_bit++) {
+        // The resistance of the ladder below this bit, with no termination.
+        double vn = 1.0, rn = INFINITY;
+        int    bit;
+        for (bit = 0; bit < set_bit; bit++) {
+            rn = (rn == INFINITY) ? 1.0 + r2 : 1.0 + r2 * rn / (r2 + rn);
+        }
+        if (rn == INFINITY) {
+            rn = r2;
+        } else {
+            rn = r2 * rn / (r2 + rn);
+            vn = vn * rn / r2;
+        }
+        // Carried up the ladder to the output.
+        for (++bit; bit < bits; bit++) {
+            rn += 1.0;
+            double i = vn / rn;
+            rn       = r2 * rn / (r2 + rn);
+            vn       = rn * i;
+        }
+        vbit[set_bit] = vn;
+    }
+    // A bit that is off still passes its leakage, so the DAC starts from the
+    // sum of those, and a bit that is on adds the rest of its weight.
+    double zero = 0;
+    for (int j = 0; j < bits; j++) {
+        zero += leakage * vbit[j];
+        dac_bit_6581[j] = (float)(2047.0 * (1.0 - leakage) * vbit[j]);
+    }
+    dac_zero_6581 = (float)(2047.0 * zero);
+
+    // The coefficient of the filter, which is a trapezoidal state variable
+    // filter: g = tan(pi fc / fs) puts the cutoff where it belongs, but only
+    // up to half the sample rate, and most of the 6581's range lies beyond
+    // that. Up there the analogue response, as far as 11 kHz shows of it, is
+    // matched best (to about 2 dB RMS from 50 Hz to 10 kHz) by a coefficient that
+    // keeps growing with the cutoff, w (1.08 + 0.14 w) for w = pi fc / fs.
+    // The two meet near 4.6 kHz.
+    const int points = sizeof(CUTOFF_DAC_6581) / sizeof(CUTOFF_DAC_6581[0]);
+    int       p      = 0;
+    for (int i = 0; i < 2048; i++) {
+        while ((p < points - 2) && (i > CUTOFF_DAC_6581[p + 1])) {
+            p++;
+        }
+        double t  = (i - CUTOFF_DAC_6581[p]) / (CUTOFF_DAC_6581[p + 1] - CUTOFF_DAC_6581[p]);
+        double hz = exp(log(CUTOFF_HZ_6581[p]) + t * (log(CUTOFF_HZ_6581[p + 1]) - log(CUTOFF_HZ_6581[p])));
+        double w  = M_PI * hz / DEFAULT_SAMPLERATE;
+        filter_g_6581[i] = (float)std::min(tan(std::min(w, 1.5)), w * (1.08 + 0.14 * w));
+    }
+}
+
 void SID::cSID_init()
 {
     int i;
@@ -42,19 +125,7 @@ void SID::cSID_init()
     //                     samplerate;  // -2 * 3.14 * ((82000/6.8) / 2048) / samplerate; //approx. 30Hz..12kHz
     //                     according
     //                                  // to datasheet, but only for 6.8nF value, 22nF makes 9Hz...3.7kHz? wrong
-    cap_6581_reciprocal = -1000000 / CAP_6581;  // lighten CPU-load in sample-callback
-    cutoff_steepness_6581 =
-        FILTER_DARKNESS_6581 *
-        (2048.0f - VCR_FET_TRESHOLD);  // pre-scale for 0...2048 cutoff-value range //lighten CPU-load in sample-callback
-
-    // cutoff_bottom_6581 = 1 - exp( -1 / (0.000000000470*1500000) / samplerate ); // 1 - exp( -2 * 3.14 *
-    // (26000/pow(2,9)/0.47) / samplerate ); //around 140..220Hz cutoff is set by VCR-MOSFET limiter/shunt-resistor
-    // (1.5MOhm) cutoff_top_6581 = 20000; //Hz // (26000/0.47);  // 1 - exp( -2 * 3.14 * (26000/0.47) / samplerate);
-
-    // //cutoff range is 9 octaves stated by datasheet, but process variation might eliminate any filter spec.
-    // cutoff_ratio_6581 = -2 * 3.14 * (cutoff_top_6581 / 2048) / samplerate;
-    // //(cutoff_top_6581-cutoff_bottom_6581)/(2048.0-192.0); //datasheet: 30Hz..12kHz with 2.2pF -> 140Hz..56kHz with
-    // 470pF?
+    build6581Filter();
 
     // Not needed as procalc values are included in the provided code
     // createCombinedWF(TriSaw_8580, 0.5, 2.2, 0.9);
@@ -197,7 +268,7 @@ int IRAM_ATTR SID::cycle(unsigned char num,
     uint32_t accuadd, MSB, pw, wfout = 0;
     int32_t  step, lim, nonfilt, filtin, filtout, output;
     int32_t  tmp;
-    float    period, steep, rDS_VCR_FET, cutoff, resonance, ftmp;
+    float    period, steep, cutoff, resonance, ftmp;
 
     filtin = nonfilt = 0;
     sReg             = &memory[baseaddr];
@@ -414,11 +485,7 @@ int IRAM_ATTR SID::cycle(unsigned char num,
     // FILTER: two integrator loop bi-quadratic filter, workings learned from resid code, but I kindof simplified the
     // equations The phases of lowpass and highpass outputs are inverted compared to the input, but bandpass IS in phase
     // with the input signal. The 8580 cutoff frequency control-curve is ideal (binary-weighted resistor-ladder VCRs),
-    // while the 6581 has a treshold, and below that it outputs a constant ~200Hz cutoff frequency. (6581 uses MOSFETs
-    // as VCRs to control cutoff causing nonlinearity and some 'distortion' due to resistance-modulation. There's a
-    // cca. 1.53Mohm resistor in parallel with the MOSFET in 6581 which doesn't let the frequency go below 200..220Hz
-    // Even if the MOSFET doesn't conduct at all. 470pF capacitors are small, so 6581 can't go below this
-    // cutoff-frequency with 1.5MOhm.)
+    // while the 6581's is reSID's, measured: see build6581Filter().
     filtout = 0;
     // With no voice routed in and nothing left ringing there is nothing to compute.
     if ((sReg[0x17] & 0x07) || prevlowpass[num] || prevbandpass[num]) {
@@ -430,35 +497,60 @@ int IRAM_ATTR SID::cycle(unsigned char num,
             }
             cutoff    = cutoff_8580[num];
             resonance = resonance_table[sReg[0x17] >> 4];
+            ftmp = filtin + prevbandpass[num] * resonance + prevlowpass[num];
+            if (sReg[0x18] & HIGHPASS_BITMASK) {
+                filtout -= ftmp;
+            }
+            ftmp              = prevbandpass[num] - ftmp * cutoff;
+            prevbandpass[num] = ftmp;
+            if (sReg[0x18] & BANDPASS_BITMASK) {
+                filtout -= ftmp;
+            }
+            // The second integrator, as in cSID: the low-pass adds up the band-pass.
+            // It was (1 - cutoff) * (bandpass - lowpass), which passed less the
+            // higher the cutoff, so a filtered bass all but vanished (Giana).
+            ftmp             = prevlowpass[num] + ftmp * cutoff;
+            prevlowpass[num] = ftmp;
+            if (sReg[0x18] & LOWPASS_BITMASK) {
+                filtout += ftmp;
+            }
         } else {  // 6581
-            cutoff = cutoffReg + roundf(filtin * FILTER_DISTORTION_6581);  // MOSFET-VCR control-voltage-modulation (resistance-modulation aka
-                                                                           // 6581 filter distortion) emulation
-            rDS_VCR_FET =
-                cutoff <= VCR_FET_TRESHOLD
-                    ? 100000000.0f  // below Vth treshold Vgs control-voltage FET presents an open circuit
-                    : cutoff_steepness_6581 /
-                          (cutoff - VCR_FET_TRESHOLD);  // rDS ~ (-Vth*rDSon) / (Vgs-Vth)  //above Vth FET drain-source resistance is
-                                                        // proportional to reciprocal of cutoff-control voltage
-            cutoff = 1 - fast_exp(cap_6581_reciprocal / (VCR_SHUNT_6581 * rDS_VCR_FET / (VCR_SHUNT_6581 + rDS_VCR_FET)) /
-                                  DEFAULT_SAMPLERATE);  // curve with 1.5MOhm VCR parallel Rshunt emulation
+            if (cutoffReg != fc_reg_6581[num]) {
+                fc_reg_6581[num] = cutoffReg;
+                ftmp             = dac_zero_6581;
+                for (int bit = 0; bit < 11; bit++) {
+                    if (cutoffReg & (1 << bit)) {
+                        ftmp += dac_bit_6581[bit];
+                    }
+                }
+                fc_dac_6581[num] = ftmp;
+            }
+            // The voices move the FET's control voltage, so the cutoff follows
+            // the signal (the 6581's filter distortion).
+            tmp = (int32_t)(fc_dac_6581[num] + filtin * FILTER_DISTORTION_6581);
+            tmp = (tmp < 0) ? 0 : (tmp > 2047) ? 2047 : tmp;
+            cutoff    = filter_g_6581[tmp];
             resonance = (sReg[0x17] > 0x5F) ? 8.0f / (sReg[0x17] >> 4) : 1.41f;
-        }
-        ftmp = filtin + prevbandpass[num] * resonance + prevlowpass[num];
-        if (sReg[0x18] & HIGHPASS_BITMASK) {
-            filtout -= ftmp;
-        }
-        ftmp              = prevbandpass[num] - ftmp * cutoff;
-        prevbandpass[num] = ftmp;
-        if (sReg[0x18] & BANDPASS_BITMASK) {
-            filtout -= ftmp;
-        }
-        // The second integrator, as in cSID: the low-pass adds up the band-pass.
-        // It was (1 - cutoff) * (bandpass - lowpass), which passed less the
-        // higher the cutoff, so a filtered bass all but vanished (Giana).
-        ftmp             = prevlowpass[num] + ftmp * cutoff;
-        prevlowpass[num] = ftmp;
-        if (sReg[0x18] & LOWPASS_BITMASK) {
-            filtout += ftmp;
+            // A trapezoidal state variable filter, which stays stable and keeps
+            // its shape up to half the sample rate. The 8580's loop above rings and
+            // peaks there once the cutoff passes a few kHz, and the 6581's goes
+            // to 17 kHz. prevbandpass and prevlowpass hold the two integrators'
+            // states.
+            ftmp  = resonance + cutoff;
+            float hp = (filtin - ftmp * prevbandpass[num] - prevlowpass[num]) / (1.0f + cutoff * ftmp);
+            float bp = prevbandpass[num] + cutoff * hp;
+            float lp = prevlowpass[num] + cutoff * bp;
+            prevbandpass[num] = bp + cutoff * hp;
+            prevlowpass[num]  = lp + cutoff * bp;
+            if (sReg[0x18] & HIGHPASS_BITMASK) {
+                filtout -= hp;
+            }
+            if (sReg[0x18] & BANDPASS_BITMASK) {
+                filtout += bp;
+            }
+            if (sReg[0x18] & LOWPASS_BITMASK) {
+                filtout -= lp;
+            }
         }
     }
 
