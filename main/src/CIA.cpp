@@ -378,6 +378,22 @@ static bool advanceFree(CIA::Timer& t, uint32_t cycles) {
     return true;
 }
 
+// Whether a timer is held where it stands: one tick leaves it as it was,
+// but for the PB6/PB7 toggle, which `flips` says whether that tick turned
+// over. A latch of 0 does this, reloading on every cycle.
+bool CIA::held(const Timer& t, uint8_t cr, bool input, bool& flips) {
+    Timer   n  = t;
+    uint8_t nc = cr;
+    n.countDelay   = (n.countDelay << 1) & 7;
+    n.loadDelay    = (n.loadDelay << 1) & 7;
+    n.oneshotDelay = (n.oneshotDelay << 1) & 7;
+    emulateTimer(n, nc, input);
+    flips = n.pbToggle != t.pbToggle;
+    return (nc == cr) && (n.counter == t.counter) && (n.output == t.output) &&
+           (n.countDelay == t.countDelay) && (n.loadDelay == t.loadDelay) &&
+           (n.oneshotDelay == t.oneshotDelay) && ((n.countDelay | n.loadDelay) != 0);
+}
+
 void CIA::setQuietUntil() {
     uint32_t cycles = 0x40000000;
     bool     quiet  = !triggerTbBug && (clearIrDelay == 0) && sdrQuiet();
@@ -397,7 +413,9 @@ void CIA::setQuietUntil() {
     taFree = quiet && !ta.idle && (icr & 0x01) && !(crb & 0x40) &&
              !((cra & 0x40) && (srBits || sdrValid)) && freeRunning(ta, cra, (cra & 0x20) == 0);
     tbFree = quiet && !tb.idle && (icr & 0x02) && freeRunning(tb, crb, (crb & 0x60) == 0);
-    quiet = quiet && (taFree || steady(ta, cra, (cra & 0x20) == 0, cycles));
+    taHeld = quiet && !taFree && !ta.idle && (icr & 0x01) && !(crb & 0x40) &&
+             !((cra & 0x40) && (srBits || sdrValid)) && held(ta, cra, (cra & 0x20) == 0, taFlips);
+    quiet = quiet && (taFree || taHeld || steady(ta, cra, (cra & 0x20) == 0, cycles));
     // Timer B counting timer A is woken by it, so it is quiet when idle.
     quiet = quiet && (tbFree || steady(tb, crb, (crb & 0x60) == 0, cycles));
     quietUntil = quiet ? clk + cycles : clk;
@@ -417,6 +435,10 @@ void CIA::skip(uint32_t cycles) {
     if (!ta.idle) {
         if (taFree) {
             settled = advanceFree(ta, cycles);
+        } else if (taHeld) {
+            if (taFlips && (cycles & 1)) {
+                ta.pbToggle = !ta.pbToggle;
+            }
         } else {
             ta.counter -= cycles;
         }
@@ -532,6 +554,8 @@ void CIA::init(bool isCIA1) {
     quietUntil      = 0;
     taFree          = false;
     tbFree          = false;
+    taHeld          = false;
+    taFlips         = false;
     // Whatever drives FLAG arms it again once the clock is taken up.
     flagArmed       = false;
     // The CPU's clock is wherever it is; take it up from there.
