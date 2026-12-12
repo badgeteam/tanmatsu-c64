@@ -111,6 +111,9 @@ class VIC {
     void        drawBlackLine(uint8_t line);
     void drawSpriteLine(uint8_t bitnr, int16_t xpos, uint16_t* row, const uint8_t* data, bool multicolour, bool wide,
                         bool behind, uint8_t color, uint8_t color01, uint8_t color11, int16_t at, int16_t halt);
+    template <bool ROW, bool BEHIND>
+    void drawSpriteRuns(uint8_t bitnr, int16_t xpos, uint16_t* row, uint32_t bits, bool multicolour, bool wide,
+                        const uint16_t* colors, int16_t at, int16_t halt);
 
     // row is the line's display window origin, so the border is at -40.
     void    drawSprites(uint16_t* row);
@@ -146,6 +149,17 @@ class VIC {
     uint8_t     dmaCheckEnable55 = 0;
     bool        dmaCheckKept55   = false;
     uint8_t     dmaStartMask(uint8_t y, uint8_t& lateOnly) const;
+    // dmaStartMask() for this line, and spriteFetchTail(), worked out once
+    // and kept until something they depend on changes: the next line, a
+    // write to a Y register or $d015 (noteSpriteDmaWrite()), and for the
+    // second the sequencer moving on (advanceSprites()). Several callers ask
+    // for them in every line.
+    uint8_t         dmaStarts(uint8_t& lateOnly) const;
+    mutable uint8_t dmaStart       = 0;
+    mutable uint8_t dmaLate        = 0;
+    mutable bool    dmaStartValid  = false;
+    mutable uint8_t fetchTail      = 0;
+    mutable bool    fetchTailValid = false;
     uint8_t     lateStart = 0;  // sprites whose DMA only cycle 56 started
 
     // Writes made this line to the registers that place, size and colour a
@@ -399,7 +413,7 @@ class VIC {
     bool    spriteZeroLateStart() const
     {
         uint8_t late;
-        dmaStartMask(rasterline & 0xff, late);
+        dmaStarts(late);
         return !(spDma & 1) && (late & 1);
     }
     uint8_t spriteFetchTail() const;
@@ -413,6 +427,9 @@ class VIC {
     // values each comparison saw are kept.
     void    noteSpriteDmaWrite(uint8_t cycle)
     {
+        // The register is about to change.
+        dmaStartValid  = false;
+        fetchTailValid = false;
         if ((cycle > 55) && !dmaCheckKept55) {
             for (uint8_t i = 0; i < 8; i++) {
                 dmaCheckY55[i] = vicreg[0x01 + i * 2];
