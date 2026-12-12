@@ -703,6 +703,61 @@ static void testMidLineColourSplit()
     CHECK(m.px(3, 20 * 8) == before, "the line after the split did not take the colour written back");
 }
 
+// A background colour written before cycle 18 or after cycle 57 gives the
+// window one colour all the way across, so the line is drawn whole, not
+// cycle by cycle: raster bars that set the next line's colour at the end of
+// each line (both Giana Sisters crack intros) were spending a third of a
+// drawn frame on that, enough to drop the badge below 50 frames a second.
+// The picture has to be what the cycle path draws.
+static bool lineWentCycleWay;
+
+static void testColourOutsideTheWindowKeepsTheFastPath(uint8_t cycle, bool expectCycles)
+{
+    printf("VIC: a background colour written in cycle %u %s\n", cycle,
+           expectCycles ? "splits the window, drawn cycle by cycle" : "leaves the window one colour, drawn whole");
+    Machine m;
+    for (int i = 0; i < 1000; i++) {
+        ram[0x0400 + i]   = 0x20;  // spaces: every pixel is background
+        m.vic.colormap[i] = 0x0e;
+    }
+    static uint8_t at;
+    at               = cycle;
+    lineWentCycleWay = false;
+    m.drawFrame([](VIC& v, int raster) {
+        if (raster == FIRST_LINE + 2) {
+            v.vicreg[0x21] = 0x02;
+            v.recordWrite(at, 0x21, 0x02, 0);
+            lineWentCycleWay = v.windowEvent;
+        } else if (raster == FIRST_LINE + 3) {
+            v.vicreg[0x21] = 0x06;
+            v.recordWrite(5, 0x21, 0x06, 0);
+        }
+    });
+    uint16_t before = m.px(1, 0);
+    uint16_t after  = m.px(2, 39 * 8 + 7);
+    CHECK(lineWentCycleWay == expectCycles, "the line went the %s way", lineWentCycleWay ? "cycle" : "fast");
+    CHECK(m.px(3, 0) == before && m.px(3, 319) == before, "the line after did not take back the old colour");
+    if (cycle >= 58) {
+        // Only past the window's right edge, under the border.
+        int changed = 0;
+        for (int x = 0; x < 320; x++) changed += (m.px(2, x) != before);
+        CHECK(changed == 0, "%d pixels of the window took a colour written after it", changed);
+        CHECK(m.px(4, 0) == before, "the colour written back was lost");
+    } else if (cycle <= 17) {
+        int changed = 0;
+        for (int x = 0; x < 320; x++) changed += (m.px(2, x) != m.px(2, 0));
+        CHECK(m.px(2, 0) != before, "the colour written before the window did not reach its first pixel");
+        CHECK(changed == 0, "%d pixels of the window were not the colour written before it", changed);
+    } else {
+        int g = cycle - 18;
+        if (g > 0) {
+            CHECK(m.px(2, g * 8 - 1) == before, "the colour reached column %d before its cycle", g - 1);
+        }
+        CHECK(m.px(2, g * 8) != after, "the first pixel of column %d took the colour, a cycle early", g);
+        CHECK(m.px(2, g * 8 + 1) == after && after != before, "column %d did not take the colour", g);
+    }
+}
+
 // Multicolour bitmap with XSCROLL 3: the last column starts at 315 and the
 // window ends at 319, half way through its third pair. That pixel was left
 // as it was, showing whatever the frame held before (VICE's colorsplit).
@@ -1737,6 +1792,12 @@ int main()
     testMulticolourSpriteColours();
     testSpriteYExpansion();
     testMidLineColourSplit();
+    testColourOutsideTheWindowKeepsTheFastPath(59, false);
+    testColourOutsideTheWindowKeepsTheFastPath(58, false);
+    testColourOutsideTheWindowKeepsTheFastPath(57, true);
+    testColourOutsideTheWindowKeepsTheFastPath(18, true);
+    testColourOutsideTheWindowKeepsTheFastPath(17, false);
+    testColourOutsideTheWindowKeepsTheFastPath(12, false);
     testMidLineBadLineReadsFF();
     testLowerBorderClosesOnLineF7();
     testLowerBorderLateRselWaitsALine();

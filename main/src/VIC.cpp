@@ -1161,6 +1161,7 @@ void VIC::initVarsAndRegs()
 
     numEvents      = 0;
     lateEvent      = false;
+    windowEvent    = false;
     borderEvent    = false;
     lpLow          = false;
     lpDone         = false;
@@ -1252,12 +1253,19 @@ uint8_t VIC::nextRasterline()
     uint8_t carried = carryLateEvents();
     numEvents   = carried;
     lateEvent   = false;
+    windowEvent = false;
     borderEvent = false;
     for (uint8_t i = 0; i < carried; i++) {
         if (events[i].reg == 0x20) {
             borderEvent = true;
         } else {
-            lateEvent = true;
+            // The fast path draws from the registers as they ended, so only a
+            // background colour, which it can take from before the write,
+            // may be carried into a line it draws.
+            uint8_t reg = events[i].reg;
+            bool    bg  = (reg >= 0x21) && (reg <= 0x24);
+            lateEvent   = true;
+            windowEvent = windowEvent || !bg || changesWindow(events[i].cycle, reg);
         }
     }
     startd011   = vicreg[0x11];
@@ -1527,7 +1535,58 @@ void VIC::recordWrite(uint8_t cycle, uint8_t reg, uint8_t val, uint8_t bus)
         // The border alone needs no cycle path: borderFromEvents().
         borderEvent = true;
     } else if (cycle >= 12) {
-        lateEvent = true;
+        lateEvent   = true;
+        windowEvent = windowEvent || changesWindow(cycle, reg);
+    }
+}
+
+// Whether a write in this cycle changes the window part way across, so that
+// the line has to be drawn cycle by cycle. The window's eight pixel groups
+// take the background colours of cycles 18 to 57, the first pixel of each
+// those of the cycle before (drawLineByCycles()), so a colour written up to
+// cycle 17 holds across all of it and one written from cycle 58 on reaches
+// only what XSCROLL pushes past the right edge -- which the border covers
+// whenever the line is not drawn cycle by cycle, as CSEL then stays put and
+// the right border closes. Either way the window has one colour throughout,
+// and the fast path draws it. Raster bars that set a colour at the very end
+// of each line, for the next, are made of these: the first intro of Giana
+// Sisters writes $d023 in cycle 59 of every line.
+bool VIC::changesWindow(uint8_t cycle, uint8_t reg)
+{
+    if ((reg >= 0x21) && (reg <= 0x24)) {
+        return (cycle >= 18) && (cycle <= 57);
+    }
+    return cycle >= 12;
+}
+
+// Whether the fast path draws this line's window as the cycle path would.
+// It draws the invalid modes plain black, leaving no foreground for sprite
+// priority and collisions, and reads a bitmap straight from RAM, where in
+// banks 0 and 2 the VIC sees the character ROM at $1000 to $1fff. A line in
+// one of those that was sent the cycle way by a late colour write stays on
+// it.
+bool VIC::windowFastPathOk() const
+{
+    bool bmm = vicreg[0x11] & 0x20;
+    bool ecm = vicreg[0x11] & 0x40;
+    bool mcm = vicreg[0x16] & 0x10;
+    if (ecm && (bmm || mcm)) {
+        return false;
+    }
+    return !(bmm && ((bitmapstart & 0x7fff) == 0));
+}
+
+// The background colours the window shows when only changesWindow()'s
+// exceptions were written late: those of cycles 18 to 57, before anything
+// written from cycle 58 on. vicreg holds those later values already.
+void VIC::windowColours(uint8_t* bg) const
+{
+    memcpy(bg, startbg, sizeof(startbg));
+    for (uint8_t i = 0; i < numEvents; i++) {
+        uint8_t reg = events[i].reg;
+        if ((reg >= 0x21) && (reg <= 0x24) && (events[i].cycle <= 57)) {
+            bg[reg - 0x21] = events[i].val;
+        }
     }
 }
 
@@ -1784,7 +1843,12 @@ void IRAM_ATTR VIC::drawRasterline()
     // The cycle path also draws a line outside the window when the upper
     // or lower border is open, so a colour split there shows.
     bool      onScreen  = (line >= FIRST_LINE) && (line < FIRST_LINE + FRAME_H);
-    bool      cyclePath = lateEvent && !skip;
+    bool      cyclePath = windowEvent && !skip;
+    // A late colour write that leaves the window one colour is drawn the fast
+    // way only in a mode the fast path draws faithfully: windowFastPathOk().
+    if (lateEvent && !skip && !windowFastPathOk()) {
+        cyclePath = true;
+    }
     // Outside the window with the border open, the fast path knows only the
     // idle picture: a line the VIC shows graphics on goes the cycle way.
     if (!inFrame && onScreen && !skip && !verticalBorder && (displaystate || badLineCondition())) {
@@ -1797,6 +1861,14 @@ void IRAM_ATTR VIC::drawRasterline()
     }
     overflow   = 0;
     vbufBefore = vbufNow;
+    // Late colour writes that leave the window one colour: draw it in that
+    // colour, and put back the registers as they ended for the next line.
+    uint8_t endbg[4];
+    bool    windowBg = !cyclePath && lateEvent;
+    if (windowBg) {
+        memcpy(endbg, &vicreg[0x21], sizeof(endbg));
+        windowColours(&vicreg[0x21]);
+    }
     if (cyclePath) {
         drawLineByCycles(onScreen && !verticalBorder, winRow);
     } else {
@@ -1915,6 +1987,9 @@ void IRAM_ATTR VIC::drawRasterline()
             }
             edges38(row);
         }
+    }
+    if (windowBg) {
+        memcpy(&vicreg[0x21], endbg, sizeof(endbg));
     }
     advanceSprites();
     drawLateSprites();

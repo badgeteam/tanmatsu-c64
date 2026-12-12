@@ -266,6 +266,13 @@ class VIC {
     LineEvent            events[MAXEVENTS];
     uint8_t              numEvents;
     bool                 lateEvent;  // a write at cycle 12 or later
+    // A late write that changes the window part way across: anything but a
+    // background colour written outside cycles 18 to 57. Only such a line
+    // needs drawing cycle by cycle.
+    bool                 windowEvent;
+    static bool          changesWindow(uint8_t cycle, uint8_t reg);
+    void                 windowColours(uint8_t* bg) const;
+    bool                 windowFastPathOk() const;
     // For writes carried over from the line before: each one's register value
     // before it.
     uint8_t              carriedFrom[MAXEVENTS];
