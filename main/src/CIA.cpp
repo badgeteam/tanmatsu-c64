@@ -334,6 +334,50 @@ static bool steady(const CIA::Timer& t, uint8_t cr, bool input, uint32_t& cycles
     return true;
 }
 
+// Whether a timer counts on and reloads itself with nothing else to show for
+// it: continuous, on Phi2, with a latch of 2 or more. Its underflows then
+// come every latch + 1 cycles, and skip() counts across them.
+static bool freeRunning(const CIA::Timer& t, uint8_t cr, bool input) {
+    return input && ((cr & 9) == 1) && (t.countDelay == 7) && (t.loadDelay == 0) &&
+           (t.oneshotDelay == 0) && (t.counter >= 1) && (t.latch >= 2);
+}
+
+// A free running timer `cycles` on, as that many ticks would leave it.
+// Returns false if it lands on an underflow or the cycle after, where its
+// delay lines are not those of a timer counting down.
+static bool advanceFree(CIA::Timer& t, uint32_t cycles) {
+    if (cycles < t.counter) {
+        t.counter -= cycles;
+        return true;
+    }
+    // Underflows at 0, latch + 1, 2 * (latch + 1) ... cycles past the first.
+    cycles -= t.counter;
+    uint32_t period = t.latch + 1;
+    uint32_t after  = cycles % period;
+    if (((cycles / period) & 1) == 0) {
+        t.pbToggle = !t.pbToggle;
+    }
+    t.counter      = t.latch;
+    t.oneshotDelay = 0;
+    if (after == 0) {
+        // The underflow itself: the reload is under way.
+        t.output     = true;
+        t.countDelay = 5;
+        t.loadDelay  = 4;
+        return false;
+    }
+    t.output    = false;
+    t.loadDelay = 0;
+    if (after == 1) {
+        // The reload takes the count input for a cycle.
+        t.countDelay = 3;
+        return false;
+    }
+    t.countDelay = 7;
+    t.counter    = t.latch + 1 - after;
+    return true;
+}
+
 void CIA::setQuietUntil() {
     uint32_t cycles = 0x40000000;
     bool     quiet  = !triggerTbBug && (clearIrDelay == 0) && sdrQuiet();
@@ -344,9 +388,18 @@ void CIA::setQuietUntil() {
     } else {
         quiet = quiet && (setIrDelay == 0) && (irqDelay == 0);
     }
-    quiet = quiet && steady(ta, ciaReg[0x0e], (ciaReg[0x0e] & 0x20) == 0, cycles);
+    // A timer's underflow changes nothing else when its ICR bit is already
+    // set, so the line stays as the delay lines above have it. Timer A's
+    // also feeds timer B if B counts it, and the serial port if it is
+    // shifting out.
+    uint8_t cra = ciaReg[0x0e];
+    uint8_t crb = ciaReg[0x0f];
+    taFree = quiet && !ta.idle && (icr & 0x01) && !(crb & 0x40) &&
+             !((cra & 0x40) && (srBits || sdrValid)) && freeRunning(ta, cra, (cra & 0x20) == 0);
+    tbFree = quiet && !tb.idle && (icr & 0x02) && freeRunning(tb, crb, (crb & 0x60) == 0);
+    quiet = quiet && (taFree || steady(ta, cra, (cra & 0x20) == 0, cycles));
     // Timer B counting timer A is woken by it, so it is quiet when idle.
-    quiet = quiet && steady(tb, ciaReg[0x0f], (ciaReg[0x0f] & 0x60) == 0, cycles);
+    quiet = quiet && (tbFree || steady(tb, crb, (crb & 0x60) == 0, cycles));
     quietUntil = quiet ? clk + cycles : clk;
     // Stop at the next mains tick, which may set the alarm.
     if (static_cast<int32_t>(quietUntil - todNext) > 0) {
@@ -354,37 +407,70 @@ void CIA::setQuietUntil() {
     }
 }
 
+// Count `cycles` on in which only the timers move.
+void CIA::skip(uint32_t cycles) {
+    bool settled = true;
+    if (!ta.idle) {
+        if (taFree) {
+            settled = advanceFree(ta, cycles);
+        } else {
+            ta.counter -= cycles;
+        }
+    }
+    if (!tb.idle) {
+        if (tbFree) {
+            settled = advanceFree(tb, cycles) && settled;
+        } else {
+            tb.counter -= cycles;
+        }
+    }
+    clk += cycles;
+    if (!settled) {
+        // Mid reload: tick through it.
+        quietUntil = clk;
+    }
+}
+
+// quietUntil is a cycle, not a count: a skip moves clk and the counters
+// together, so it stays right until something changes the state. tick(), a
+// mains tick and every register access that matters leave it at or behind
+// clk, and only then is it worked out again.
 void CIA::runTo(uint32_t now) {
     if (resync) {
         resync         = false;
         clk            = now;
+        quietUntil     = now;
         todSecondStart = now;
         todPowerCount  = 0;
         todNext        = now + CYCLES_PER_SECOND / MAINS_HZ;
+    } else if (static_cast<int32_t>(now - quietUntil) <= 0) {
+        // Quiet all the way: the skip the loop below would make.
+        if (static_cast<int32_t>(now - clk) > 0) {
+            skip(now - clk);
+        }
+        return;
     }
     while (static_cast<int32_t>(now - clk) > 0) {
         if (clk == todNext) {
             todPowerTick();
         }
-        setQuietUntil();
-        uint32_t skip = quietUntil - clk;
-        if (skip > 0) {
-            if (skip > now - clk) {
-                skip = now - clk;
+        if (static_cast<int32_t>(quietUntil - clk) <= 0) {
+            setQuietUntil();
+        }
+        uint32_t cycles = quietUntil - clk;
+        if (cycles > 0) {
+            if (cycles > now - clk) {
+                cycles = now - clk;
             }
-            // Only counting down: the delay lines stay full, nothing fires.
-            if (!ta.idle) {
-                ta.counter -= skip;
-            }
-            if (!tb.idle) {
-                tb.counter -= skip;
-            }
-            clk += skip;
+            // Only the timers move: nothing else fires.
+            skip(cycles);
         } else {
             tick();
         }
     }
-    setQuietUntil();
+    if (static_cast<int32_t>(quietUntil - clk) <= 0) {
+        setQuietUntil();
+    }
 }
 
 uint8_t CIA::timerOnPB(uint8_t val) const {
@@ -434,6 +520,8 @@ void CIA::init(bool isCIA1) {
     fell            = false;
     clk             = 0;
     quietUntil      = 0;
+    taFree          = false;
+    tbFree          = false;
     // The CPU's clock is wherever it is; take it up from there.
     resync          = true;
 
