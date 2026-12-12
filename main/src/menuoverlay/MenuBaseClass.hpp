@@ -36,6 +36,13 @@ class MenuBaseClass {
 
     virtual void update();
 
+    // True when what is on screen no longer matches what update() would show,
+    // for a menu whose contents change without any key being pressed.
+    virtual bool isStale()
+    {
+        return false;
+    }
+
     std::string getTitle() const;
 
     // Menu structure

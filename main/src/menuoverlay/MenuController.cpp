@@ -238,6 +238,13 @@ void MenuController::setCurrentMenu(MenuBaseClass* menu)
     menu->navigateBegin();
 }
 
+void MenuController::poll()
+{
+    if (visible && currentMenu->isStale()) {
+        render();
+    }
+}
+
 void MenuController::show()
 {
     visible = true;

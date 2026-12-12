@@ -39,6 +39,15 @@ class MenuController {
     void render();
     void drawChrome(int currentJoystick);
     void drawScrollbar(size_t first, size_t rows, size_t total, size_t visible);
+    // Draw the whole screen on the next render rather than only the rows
+    // whose selection changed, for when the items themselves were replaced.
+    void redrawAll()
+    {
+        previousMenu = nullptr;
+    }
+    // Called regularly while the overlay is up; renders only when the menu on
+    // screen says it has gone stale.
+    void poll();
 
     void show();
     void hide();

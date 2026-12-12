@@ -22,6 +22,11 @@ class UsbLoadMenu : public MenuBaseClass {
     std::vector<std::string> entries;
     void                     refreshEntries();
     bool     needsRefresh = true;
+    // Whether a drive was mounted, and which mount it was, when entries was
+    // read. A drive pulled and put back is a new mount with the same answer
+    // to the first question, so the second is what tells the listing is old.
+    bool     mounted         = false;
+    uint32_t seenGeneration  = 0;
 
    public:
     UsbLoadMenu(std::string title, MenuBaseClass* previousMenu, MenuController* menuController);
@@ -30,5 +35,6 @@ class UsbLoadMenu : public MenuBaseClass {
     bool init() override;
     void update() override;
     void navigateBegin() override;
+    bool isStale() override;
     void displayMenu();
 };
