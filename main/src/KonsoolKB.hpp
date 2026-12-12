@@ -58,6 +58,7 @@ class KonsoolKB {
     void    init(C64Emu* c64emu);
     void    handleKeyPress();
     void    handleGamepadMenuInput();
+    void    handlePowerButton();
     uint8_t getdc01(uint8_t dc00, bool xchgports);
     uint8_t getKBJoyValue();
     uint8_t getGamepadJoyValue();

@@ -20,6 +20,8 @@ texts and the mouse follow [VICE](https://vice-emu.sourceforge.io/).
 ### Accessing the menu 
 
 Press the 'purple diamond' button on the device at any time to open or close the menu.
+The power button opens the menu too. Pressed while the menu is open, or twice
+within 1.5 seconds, it goes back to the launcher.
 
 ### Navigation
 
@@ -28,6 +30,7 @@ The following keys are used:
 | Key            | Description                 |
 | -------------- | --------------------------- |
 | Purple diamond | Show or hide menu           |
+| Power button   | Show menu; in the menu, or twice, back to the launcher |
 | Up/Down        | Move up and down the menus. |
 | Enter          | Activate a menu item        |
 | ESC            | Go back one menu up         |
