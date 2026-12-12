@@ -1,6 +1,7 @@
 idf_component_register(
 	SRCS
 		"main.cpp"
+		"autorun.cpp"
 		"src/C64Emu.cpp"
 		"src/C64Mouse.cpp"
 		"src/CIA.cpp"

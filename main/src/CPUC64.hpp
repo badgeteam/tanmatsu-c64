@@ -320,6 +320,10 @@ public:
   const char* volatile typeAhead = nullptr;
   void typeText(const char* text) { typeAhead = text; }
   void feedKeyboard();
+
+  // Joystick lines held by a script rather than a hand, active low like
+  // the rest: autorun's joy2. Read on port 2 alongside the gamepad.
+  volatile uint8_t scriptJoy2 = 0xff;
 };
 
 #endif // CPUC64_H

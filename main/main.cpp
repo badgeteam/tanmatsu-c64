@@ -62,6 +62,7 @@ extern "C" {
 #include "freertos/queue.h"
 #include "freertos/task.h"
 #include "src/C64Emu.hpp"
+#include "autorun.hpp"
 // #include "src/konsoolled.hpp"
 // #include "src/Config.hpp"
 
@@ -402,6 +403,11 @@ extern "C" void app_main(void)
     ESP_ERROR_CHECK(esp_timer_start_periodic(frame_timer, PAL_FRAME_US));
     uint32_t drawnFrame = 0;
 
+#ifndef C64_RELEASE
+    // A test run with nobody at the badge, when the card asks for one
+    autorunBegin(c64Emu);
+#endif
+
     // Main loop outputs C64 screen contents to the display
     while (true) {
         // Wait for the C64 to finish a frame
@@ -416,5 +422,8 @@ extern "C" void app_main(void)
             drawnFrame = frameTicks;
             c64Emu.loop();
         }
+#ifndef C64_RELEASE
+        autorunPoll(c64Emu);
+#endif
     }
 }

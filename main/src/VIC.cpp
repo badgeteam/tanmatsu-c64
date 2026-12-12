@@ -1218,6 +1218,7 @@ void VIC::refresh(bool refreshframecolor)
     configDisplay.displayDriver->drawBitmap(frames[shownFrame]);
     configDisplay.displayDriver->drawFrame(bordercolors);
     cntRefreshs++;
+    refreshes++;
 }
 
 // The emulation side: the frame being drawn is finished. Hand it over in

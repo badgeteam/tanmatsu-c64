@@ -325,6 +325,13 @@ class VIC {
 
     // profiling info
     uint8_t cntRefreshs;
+    // The same, never reset: the display side's own count.
+    uint32_t refreshes = 0;
+    // Frames the emulation has drawn and left undrawn, from its side.
+    std::atomic<uint32_t> framesDrawn{0};
+    std::atomic<uint32_t> framesSkipped{0};
+    // The finished frame on show. Display side only: refresh() swaps it.
+    const uint16_t* shownPicture() const { return frames[shownFrame]; }
     // Set for a frame the emulation has no time to draw: the VIC still
     // fetches and counts as ever, but no pixel is written.
     bool    skipDraw = false;

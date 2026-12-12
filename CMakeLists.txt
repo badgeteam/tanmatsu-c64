@@ -21,6 +21,10 @@ else()
 endif()
 
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+# make build RELEASE=1: leave out the debugging aids (see the Makefile)
+if(C64_RELEASE)
+	idf_build_set_property(COMPILE_DEFINITIONS "C64_RELEASE" APPEND)
+endif()
 project(application)
 
 # The vendored zlib (pulled in by robotman2412/pax-codecs) uses pre-C99

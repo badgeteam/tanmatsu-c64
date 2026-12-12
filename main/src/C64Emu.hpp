@@ -100,6 +100,9 @@ class C64Emu {
         cpu.sidReadback.setModel(model == SIDMODEL_6581);
     }
     void           setSidDigiBoost(bool enabled) { sid.setDigiBoost(enabled); }
+    // For autorun's measurements, from the display side
+    const VIC&     getVic() const { return vic; }
+    uint32_t       sidSamplesMade() const { return I2S::samplesMade(); }
     uint32_t       batteryVoltage = 0;
 
     void powerOff();

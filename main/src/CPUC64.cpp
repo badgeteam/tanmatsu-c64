@@ -1544,6 +1544,7 @@ void IRAM_ATTR CPUC64::run() {
                 vic->skipDraw = (vic->skipRun++ % (hostSkip + 1)) != 0;
             }
 #endif
+            (vic->skipDraw ? vic->framesSkipped : vic->framesDrawn).fetch_add(1, std::memory_order_relaxed);
             xSemaphoreTake(frameRateMutex, 1000);
             // the menu can change the ports at any time, so pick the change up here
             // instead of hitting the data store on every single CIA 1 read
@@ -1654,6 +1655,10 @@ uint8_t CPUC64::getVirtJoyValue(bool port2) {
     }
     // A mouse's buttons are joystick lines too
     val &= mouse.joyBits(port);
+    // And whatever a script holds down (autorun's joy2), on port 2 only
+    if (port2) {
+        val &= scriptJoy2;
+    }
     return val;
 }
 
