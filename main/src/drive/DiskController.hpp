@@ -47,6 +47,12 @@ class DiskController {
     // are. The DOS and every loader that cares watch for exactly that.
     unsigned int changeCycles = 0;
 
+    // How long a byte takes to pass under the head on this track, starting on
+    // the directory track with the head. It only changes when the head moves,
+    // and every move reloads the track, so loadTrack() keeps it up to date;
+    // the byte clock reads it after every drive instruction.
+    unsigned int perByte = gcrZoneCyclesPerByte(gcrSpeedZone(18));
+
     uint8_t gcrTrack[GCR_TRACK_SIZE];
     bool    trackDirty = false;
 
@@ -123,7 +129,11 @@ class DiskController {
     void swapDisk(DiskImage* image);
 
     // Runs the swap sequence. Fed from the same byte clock that turns the disk.
-    void countChange(unsigned int cycles);
+    void countChange(unsigned int cycles)
+    {
+        if (changeCycles == 0) return;
+        changeCycles = (changeCycles > cycles) ? changeCycles - cycles : 0;
+    }
 
     bool diskChanging() const
     {
@@ -132,6 +142,12 @@ class DiskController {
 
     // Speed zone for the current track, as the drive would select it.
     uint8_t speedZone() const;
+
+    // Drive cycles per byte at the speed zone of the current track.
+    unsigned int cyclesPerByte() const
+    {
+        return perByte;
+    }
 
     void reset();
 };

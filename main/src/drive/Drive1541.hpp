@@ -60,6 +60,10 @@ class Drive1541 : public CPU6502 {
     // the head on by itself, so the byte clock only turns the disk when the
     // byte went unread.
     bool         headReadThisByte = false;
+    // Whether VIA 2 has the spindle motor running: port B bit 2, as an
+    // output. Kept here rather than worked out from the port after every
+    // instruction; writeVia2() and reset() are the only places it changes.
+    bool         motorOn          = false;
     // The byte last taken off the head. It stays on port A until the next
     // BYTE READY, so reading twice inside one byte time reads it twice.
     uint8_t      headByte         = 0;
@@ -69,7 +73,32 @@ class Drive1541 : public CPU6502 {
     void updateIecOutputs();
     void updateStepper(uint8_t portB);
     // Runs the head's byte clock and pulses BYTE READY when a byte is due.
-    void countByteReady(unsigned int cycles);
+    // It runs after every drive instruction and a byte is due only every
+    // 26 to 32 cycles, so the common case is kept inline here.
+    void countByteReady(unsigned int cycles)
+    {
+        // The swap runs on wall clock, not on the head, so it keeps going
+        // whether or not there is a disk to turn.
+        controller.countChange(cycles);
+
+        // Nothing turns under the head unless there is a disk and the motor
+        // is on.
+        if (!motorOn || !controller.hasDisk()) return;
+
+        byteReadyCycles += cycles;
+        if (byteReadyCycles >= controller.cyclesPerByte()) byteReady();
+    }
+    // The bytes that came round in countByteReady().
+    void byteReady();
+
+    // The opcode at `addr`. The drive runs from ROM or RAM nearly all the
+    // time, so those two are read here directly, without the virtual call.
+    uint8_t fetchOpcode(uint16_t addr)
+    {
+        if (addr >= 0xc000) return rom[addr - 0xc000];  // romLoaded, so rom is set
+        if (addr < 0x1800) return ram[addr & (RAM_SIZE - 1)];
+        return Drive1541::getMem(addr);
+    }
 
     uint8_t readVia1(uint8_t reg);
     uint8_t readVia2(uint8_t reg);
@@ -144,7 +173,7 @@ class Drive1541 : public CPU6502 {
     {
         if (!romLoaded) return 1;
         if (!iflag && (via1.irqAsserted() || via2.irqAsserted())) return 7 + 2;
-        return baseCycles(getMem(pc));
+        return baseCycles(fetchOpcode(pc));
     }
 
     // Recomputes what the drive is pulling low. Needed when ATN moves, since

@@ -58,6 +58,7 @@ void DiskController::loadTrack()
     // a fraction of a revolution rather than as a byte count. VICE does the
     // same in drive_set_half_track().
     unsigned int newLen = gcrTrackBytes(track);
+    perByte             = gcrZoneCyclesPerByte(gcrSpeedZone(track));
     headPos             = trackLen != 0 ? static_cast<unsigned int>(
                               (static_cast<uint64_t>(headPos) * newLen) / trackLen)
                                         : 0;
@@ -207,12 +208,6 @@ void DiskController::swapDisk(DiskImage* image)
     loadTrack();
 
     changeCycles = CHANGE_TOTAL;
-}
-
-void DiskController::countChange(unsigned int cycles)
-{
-    if (changeCycles == 0) return;
-    changeCycles = (changeCycles > cycles) ? changeCycles - cycles : 0;
 }
 
 uint8_t DiskController::writeProtectBit() const

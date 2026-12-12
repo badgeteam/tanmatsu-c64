@@ -47,6 +47,7 @@ void Drive1541::reset()
     byteReadyCycles  = 0;
     headReadThisByte = false;
     headByte         = 0;
+    motorOn          = false;  // via2.reset() cleared port B
     cpuhalted        = false;
 
     if (lines != nullptr) {
@@ -137,7 +138,9 @@ uint8_t Drive1541::readVia1(uint8_t reg)
         if (lines->atnLow()) input |= VIA1_ATN_IN;
     }
     // Port B bits 5 and 6 are the device address jumpers; both low is
-    // device 8.
+    // device 8. Port B is also the serial bus, which the drive polls far
+    // more than anything else, so it skips the register switch.
+    if ((reg & 0x0f) == Via6522::REG_PRB) return via1.readPrb(input);
     return via1.read(reg, 0xff, input);
 }
 
@@ -199,7 +202,7 @@ void Drive1541::writeVia2(uint8_t reg, uint8_t value)
         // The motor stopping is the drive saying it has finished with this
         // track, so anything written gets pushed out rather than waiting for
         // the head to step.
-        bool motorOn = (via2.prb & via2.ddrb & VIA2_MOTOR) != 0;
+        motorOn = (via2.prb & via2.ddrb & VIA2_MOTOR) != 0;
         if (!motorOn) {
             controller.flush();
         }
@@ -263,10 +266,10 @@ unsigned int Drive1541::stepInstruction()
 
     // An interrupt from either VIA wakes the drive.
     if (!iflag && (via1.irqAsserted() || via2.irqAsserted())) {
-        setPCToIntVec(static_cast<uint16_t>(getMem(0xfffe) | (getMem(0xffff) << 8)), false);
+        setPCToIntVec(static_cast<uint16_t>(fetchOpcode(0xfffe) | (fetchOpcode(0xffff) << 8)), false);
     }
 
-    execute(getMem(pc++));
+    execute(fetchOpcode(pc++));
     uint8_t used = static_cast<uint8_t>(numofcycles - before);
     if (used == 0) used = 1;
 
@@ -281,22 +284,12 @@ unsigned int Drive1541::stepInstruction()
 // with CLV and then reads the head. Without it the drive sits in that branch
 // forever the first time it touches the disk, which is exactly what a LOAD
 // does once the command has been sent.
-void Drive1541::countByteReady(unsigned int cycles)
+void Drive1541::byteReady()
 {
-    // The swap runs on wall clock, not on the head, so it keeps going whether
-    // or not there is a disk to turn.
-    controller.countChange(cycles);
-
-    // Nothing turns under the head unless there is a disk and the motor is on.
-    if (!controller.hasDisk()) return;
-    if ((via2.prb & via2.ddrb & VIA2_MOTOR) == 0) return;
-
-
     // One byte is eight bit cells, and the bit rate is what the speed zone
     // selects: the outer tracks hold more, so their bytes come round sooner.
-    unsigned int perByte = gcrZoneCyclesPerByte(controller.speedZone());
+    unsigned int perByte = controller.cyclesPerByte();
 
-    byteReadyCycles += cycles;
     while (byteReadyCycles >= perByte) {
         byteReadyCycles -= perByte;
         // A byte the DOS never collected still passes under the head.

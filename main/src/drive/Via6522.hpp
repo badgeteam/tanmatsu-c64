@@ -103,6 +103,24 @@ class Via6522 {
     uint8_t read(uint8_t reg, uint8_t portAInput, uint8_t portBInput);
     void    write(uint8_t reg, uint8_t value);
 
+    // Reading port B, the same as read(REG_PRB, ...). The drive polls VIA 1
+    // port B for the serial bus far more than anything else, so this one
+    // skips the switch.
+    uint8_t readPrb(uint8_t portBInput)
+    {
+        // Output bits read back what was written, input bits read the pins.
+        ifr = static_cast<uint8_t>(ifr & ~IRQ_CB1);
+        updateIrqFlag();
+        return static_cast<uint8_t>((prb & ddrb) | (portBInput & ~ddrb));
+    }
+
    private:
-    void updateIrqFlag();
+    void updateIrqFlag()
+    {
+        if ((ifr & ier & 0x7f) != 0) {
+            ifr |= IRQ_ANY;
+        } else {
+            ifr = static_cast<uint8_t>(ifr & 0x7f);
+        }
+    }
 };
