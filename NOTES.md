@@ -99,3 +99,43 @@ into the Tanmatsu skills.
   raster line where some code runs, patch a RAM stub that stores `$d012`.
   Source: `CLAUDE.md` VICE section (c330925, PR #18). Badge: not needed.
   Belongs: port-game `diagnostics.md` (reference emulators).
+- An unattended badge run needs its own log, because the console is not
+  reliable. This app reads `/sd/apps/nl.ranzbak.c64/autorun.txt` (program,
+  seconds, timed `type`/`joy2`/`sid`/`shot`/`volume` steps), logs per second
+  the drawn fps, the emulated fps and the SID sample rate it made, and writes
+  the log and screenshots to SD before it returns to the launcher. Source:
+  `main/autorun.cpp` (6bae9b3, PR #21). Badge: yes, six runs on 2026-12-12.
+  Belongs: tanmatsu `unattended.md`.
+- For an emulator, the sample rate the sound chip actually produced is the
+  best speed meter on the badge. The Lab made 18176 Hz of 22050 before the
+  speed work and 22015 after. Gritty sound was emulation speed, not the SID.
+  Badge: yes. Belongs: port-game `diagnostics.md`.
+- A screenshot written to SD during a run drops the drawn fps for about one
+  second. A speed run takes one shot, at the end, or the dip reads as a
+  slowdown. Badge: yes. Belongs: tanmatsu `unattended.md`.
+- `console_read` with `send=BADGELINK` sometimes does not switch the first
+  time. Wait 5 s after "OK switching" and try again before deciding the badge
+  is stuck. Badge: yes. Belongs: tanmatsu `unattended.md`.
+- Unattended runs keep the amplifier on at a low volume (15 of 100), not
+  muted: people sleep nearby, but a run with no sound at all cannot catch an
+  audio fault. Badge: yes. Belongs: tanmatsu `unattended.md`.
+
+## Where we are (2026-12-12)
+
+- Branch `sid-sound`, PR #21, open, all pushed: SID filter and sound fixes,
+  no sprite flicker or tearing, auto-RUN after a menu load, the USB list,
+  autorun mode, and three rounds of byte-identical speed-ups (The Lab host
+  instructions 19.48G to 12.13G, kloten 12.57G to 7.57G).
+- Checked on HEAD 9066e2e: host tests pass, gates and long gates match
+  `~/Projects/c64-konsool-harness/gates/expected.txt`, VICE testprogs
+  unchanged against `testprogs/baseline-9066e2e.tsv`, firmware 24% free.
+  On the badge The Lab runs at 50 emulated fps on average.
+- The round 3 build is installed on the badge.
+
+Next:
+1. The human listens to The Lab and Edge of Disgrace on the badge.
+2. If good: merge PR #21, build v0.0.12 with `make build RELEASE=1` (leaves
+   autorun out), release, and update the app repository (PR #290 for v0.0.11
+   is still open).
+3. The Lab still shows one second at 39 fps while the loader starts, on the
+   badge only. Not investigated.
