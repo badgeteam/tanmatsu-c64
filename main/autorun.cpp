@@ -223,7 +223,8 @@ void execute(C64Emu& emu, const Step& step)
 }
 
 // The same sequences the menu uses: reset, wait for READY, then load the
-// program, or mount the disk and type the LOAD that Fn+F1 types.
+// program, or mount the disk and type the LOAD that Fn+F1 types, or play the
+// tape.
 void load(C64Emu& emu, const std::string& what)
 {
     if (what == "-") {
@@ -255,6 +256,13 @@ void load(C64Emu& emu, const std::string& what)
             // the time a hand on the keyboard would.
             vTaskDelay(pdMS_TO_TICKS(2000));
             emu.cpu.typeText("LOAD\"*\",8,1\rRUN\r");
+            break;
+        case ImageFormat::TAP:
+            ext->reset();
+            ext->waitForReady(8000);
+            if (!ext->insertTapeFromPath(path.c_str())) {
+                ESP_LOGE(TAG, "AUTORUN: could not put %s in the datasette", path.c_str());
+            }
             break;
         default:
             ESP_LOGE(TAG, "AUTORUN: cannot load %s", path.c_str());

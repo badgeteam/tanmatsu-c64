@@ -14,6 +14,7 @@ ImageFormat imageFormatFromName(const std::string& filename)
     if (ext == "prg") return ImageFormat::PRG;
     if (ext == "t64") return ImageFormat::T64;
     if (ext == "d64") return ImageFormat::D64;
+    if (ext == "tap") return ImageFormat::TAP;
     return ImageFormat::UNKNOWN;
 }
 

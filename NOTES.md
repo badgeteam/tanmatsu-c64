@@ -119,6 +119,15 @@ into the Tanmatsu skills.
 - Unattended runs keep the amplifier on at a low volume (15 of 100), not
   muted: people sleep nearby, but a run with no sound at all cannot catch an
   audio fault. Badge: yes. Belongs: tanmatsu `unattended.md`.
+- A peripheral whose signal times are known ahead, like datasette pulses on
+  CIA 1's FLAG, can ride the CIA's own quiet skip instead of a check in the
+  CPU loop: cap `quietUntil` at the next edge, and take the edge inside
+  `runTo()` before that cycle's tick. The edge lands in ICR on its exact
+  cycle whenever the CIA is next brought up to date, and with no tape nothing
+  is armed, so the gates stayed byte identical and The Lab's host time did
+  not move. Source: `main/src/CIA.cpp`, `main/src/Datasette.cpp`
+  (tap-datasette). Badge: no, host build. Belongs: port-game `performance.md`
+  (emulators).
 
 ## Where we are (2026-12-12, end of day)
 

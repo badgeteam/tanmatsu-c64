@@ -16,6 +16,7 @@ class UsbLoadMenu : public MenuBaseClass {
 
     void     openFile(const std::string& filename);
     void     loadPrg(const std::string& filename);
+    void     loadTap(const std::string& filename);
     void     openImage(const std::string& filename);
     // Read once when the menu is opened rather than per page, so the pages
     // stay consistent while walking through them.

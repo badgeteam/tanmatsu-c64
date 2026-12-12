@@ -19,6 +19,16 @@
 
 #include <cstdint>
 
+// Something on the FLAG input that pulls it low at times it knows ahead: the
+// datasette's read line, on CIA 1. The CIA calls flagTime() when its clock
+// reaches the time it was armed for, and the source calls CIA::flagEdge()
+// from there for a falling edge. It returns whether to be called again, with
+// `at` moved on to the next time.
+class CiaFlagSource {
+public:
+  virtual bool flagTime(uint32_t& at) = 0;
+};
+
 // The timers and the interrupt logic are cycle exact, after Frodo's single
 // cycle 6526 (src/CIA_SC.cpp, Frodo Copyright (C) Christian Bauer, GPL v2 or
 // later). Frodo calls its EmulateCycle() for every cycle; here the CIA is
@@ -101,6 +111,27 @@ public:
   uint32_t todNext;          // the cycle of the next mains tick
   uint32_t todSecondStart;
   uint8_t  todPowerCount;    // mains ticks so far this second
+
+  // The FLAG input. While flagArmed, quietUntil never passes flagAt, so
+  // runTo() stops on that very cycle and asks flagSource what happens there.
+  // Nothing is armed without a tape, and then none of this costs a thing.
+  CiaFlagSource* flagSource = nullptr;
+  bool           flagArmed  = false;
+  uint32_t       flagAt     = 0;
+  // Wakes flagSource at `at`, which is not before clk.
+  void armFlag(uint32_t at) {
+    flagArmed = true;
+    flagAt    = at;
+    if (static_cast<int32_t>(quietUntil - at) > 0) {
+      quietUntil = at;
+    }
+  }
+  // A falling edge on FLAG, on cycle clk: ICR bit 4, and an interrupt if it
+  // is enabled, as a timer underflow on that cycle would raise one.
+  void flagEdge() {
+    icr |= 0x10;
+    quietUntil = clk;
+  }
 
   CIA(bool isCIA1);
   void init(bool isCIA1);
