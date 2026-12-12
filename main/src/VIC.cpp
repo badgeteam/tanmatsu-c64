@@ -2397,13 +2397,23 @@ void VIC::pixelSequencer(uint8_t* src, uint16_t end, const uint8_t* gfx, const u
         return;
     }
 #endif
-    // Most lines that come here change only colours: the mode and XSCROLL
-    // stay as they are for the whole line. Then every column is latched at
-    // the same pixel and decoded the same way, and the loop above comes down
-    // to the one below, which gives the same pixels for a fraction of the
-    // work. A raster bar on every line is what makes it matter (kloten).
-    // modeFixed says the caller saw neither change, and then there is no
-    // need to look.
+    // Most lines that come here change only colours: the mode stays as it is
+    // for the whole line. Then every column is decoded the same way, and the
+    // loop above comes down to the one below, which gives the same pixels for
+    // a fraction of the work. A raster bar on every line is what makes it
+    // matter (kloten). modeFixed says the caller saw neither a mode nor an
+    // XSCROLL change, and then there is no need to look.
+    //
+    // XSCROLL may still differ from column to column (a $d016 write in every
+    // line, as in Edge of Disgrace). Column g is latched at pixel
+    // 8g + xs[g] and shifted out from there until the next latch, so the
+    // columns are drawn in order, each from its own latch: one latched
+    // earlier than its predecessor's eight pixels end simply overwrites
+    // them. One latched later leaves a gap, in which the previous column
+    // has shifted out to zeroes; in multicolour the flip-flop, restarted at
+    // the latch, comes round after eight pixels and takes those zeroes too.
+    // So a gap is pixel value 0 in the previous column's colours, just as
+    // the pixels before the first latch are value 0 in no column's.
     uint8_t modeFrom = 44;  // the first entry of modeAt[] after 1 that differs
     bool    xsSteady = true;
     if (!modeFixed) {
@@ -2413,11 +2423,14 @@ void VIC::pixelSequencer(uint8_t* src, uint16_t end, const uint8_t* gfx, const u
                 break;
             }
         }
-        for (uint8_t g = 1; g < 40; g++) {
-            xsSteady = xsSteady && (xs[g] == xs[0]);
+        // Only worth knowing when some columns are drawn the steady way:
+        // otherwise the line goes to the pixel at a time loop whatever
+        // XSCROLL does.
+        for (uint8_t g = 1; (modeFrom >= 5) && xsSteady && (g < 40); g++) {
+            xsSteady = (xs[g] == xs[0]);
         }
     }
-    bool steady = xsSteady && (modeFrom == 44);
+    bool steady = (modeFrom == 44);
     // A mode that changes only late in the line, which is how a side border
     // is opened with an MCM write in cycle 57 (Edge of Disgrace does it on
     // every line of a part), leaves columns 0 to modeFrom - 4 in the steady
@@ -2425,8 +2438,9 @@ void VIC::pixelSequencer(uint8_t* src, uint16_t end, const uint8_t* gfx, const u
     // slow loop starts at column modeFrom - 4. Its latch there reloads
     // everything the pixels depend on, so from then on its pixels are right,
     // and the steady loop draws the columns before it, over the pixels of
-    // that column it got wrong.
-    if (xsSteady && (modeFrom < 44) && (modeFrom >= 5)) {
+    // that column it got wrong. That column is latched at 8(modeFrom - 4)
+    // plus its own XSCROLL, so before 8(modeFrom - 3) whatever XSCROLL does.
+    if ((modeFrom < 44) && (modeFrom >= 5)) {
         perPixelFrom(modeFrom - 4);
         latchColours(0, 0);
         end    = std::min<uint16_t>(end, 8 * (modeFrom - 3));
@@ -2447,7 +2461,22 @@ void VIC::pixelSequencer(uint8_t* src, uint16_t end, const uint8_t* gfx, const u
         }
         const uint8_t* sel  = colours + base;
         uint8_t        cbuf = 0;
-        for (uint8_t g = 0; (g <= 40) && (x < last); g++) {
+        // With XSCROLL varying, a column that ended at `last` may still be cut
+        // short by the next one, so it is the next latch that ends the line.
+        for (uint8_t g = 0; (g <= 40) && ((x < last) || !xsSteady); g++) {
+            if (!xsSteady && (g > 0)) {
+                // opt still holds the previous column's colours.
+                uint16_t at = std::min<uint16_t>(g * 8 + xs[(g < 40) ? g : 39], last);
+                uint8_t  z  = opt[sel[0]];
+                for (; x < at; x++) {
+                    src[x]            = z;
+                    spritedatacoll[x] = 0;
+                }
+                x = at;
+                if (x >= last) {
+                    break;
+                }
+            }
             uint8_t gb = 0;
             if (g < 40) {
                 gb   = gfx[g];

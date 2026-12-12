@@ -1133,7 +1133,8 @@ static void testSequencerShortCutsMatchThePixelLoop()
                         xs[g]  = fine;
                     }
                     // Mostly the XSCROLL of the whole line; sometimes one
-                    // column differs, which no short cut may take.
+                    // column differs, which the short cuts have to place
+                    // column by column.
                     if (trial == 23) {
                         xs[rnd() % 40] = rnd() & 7;
                     }
@@ -1167,6 +1168,83 @@ static void testSequencerShortCutsMatchThePixelLoop()
     m.vic.sequencerPerPixel = false;
     m.vic.newVic            = true;
     CHECK(wrong == 0, "%d of %d lines differ from the pixel loop", wrong, runs);
+}
+
+// pixelSequencer() decodes a line whose mode does not change a column at a
+// time, also when XSCROLL differs from column to column (a $d016 write in
+// every line, as in Edge of Disgrace): a column latched early cuts the one
+// before short, and one latched late leaves a gap of shifted out zeroes. A
+// mode that changes only late in the line leaves the columns before it to
+// that same path, and Edge of Disgrace has both at once: an MCM write in
+// cycle 57 and an XSCROLL that changes at column 2. All of it has to give
+// exactly what the pixel at a time loop gives, for every mode, both VIC
+// models, and wherever the line ends.
+static void testSequencerWithVaryingXscrollMatchesThePixelLoop()
+{
+    printf("VIC: the sequencer's short cuts draw what the pixel loop draws, whatever XSCROLL does\n");
+    Machine  m;
+    uint32_t seed = 12345;
+    auto     rnd  = [&seed]() {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        return seed;
+    };
+    uint8_t gfx[40], chr[40], col[40], xs[40], modeAt[44];
+    uint8_t srcFast[41 * 8], srcSlow[41 * 8];
+    bool    fgFast[41 * 8], fgSlow[41 * 8];
+    int     wrong = 0;
+    const int trials = 60000;
+    for (int trial = 0; trial < trials; trial++) {
+        for (int g = 0; g < 40; g++) {
+            gfx[g] = rnd();
+            chr[g] = rnd();
+            col[g] = rnd() & 15;
+        }
+        // Random per column, one change at column 2 (Edge of Disgrace), or
+        // the same throughout.
+        uint8_t shape = trial % 3;
+        uint8_t x0 = rnd() & 7, x1 = rnd() & 7;
+        for (int g = 0; g < 40; g++) {
+            xs[g] = (shape == 0) ? (rnd() & 7) : (shape == 1) ? ((g < 2) ? x0 : x1) : x0;
+        }
+        // The mode holds for the whole line, or changes first in cycle 57 (an
+        // MCM write opening the side border), in cycle 58, or anywhere.
+        // Mode, VIC model and kind are separate bits of trial, so that every
+        // combination of them comes up, each with every XSCROLL shape.
+        uint8_t mode  = trial & 7;
+        uint8_t kind  = (trial >> 4) & 3;
+        uint8_t from  = (kind == 0) ? 44 : (kind == 1) ? 42 : (kind == 2) ? 43 : 2 + rnd() % 42;
+        for (int i = 0; i < 44; i++) {
+            modeAt[i] = (i < from) ? mode : (rnd() & 7);
+        }
+        if (from < 44) {
+            modeAt[from] = (kind == 1) ? (mode ^ 1) : ((mode + 1 + rnd() % 7) & 7);  // it does differ there
+        }
+        modeAt[0] = rnd() & 7;  // cycle 15, which the sequencer never takes
+        m.vic.newVic = (trial >> 3) & 1;
+        uint16_t end = (trial % 5 == 4) ? (rnd() % 329) : (320 + xs[39]);
+
+        memset(srcFast, 0x55, sizeof(srcFast));
+        memset(srcSlow, 0x55, sizeof(srcSlow));
+        m.vic.sequencerPerPixel = false;
+        m.vic.runPixelSequencer(srcFast, fgFast, end, gfx, chr, col, xs, modeAt, false);
+        m.vic.sequencerPerPixel = true;
+        m.vic.runPixelSequencer(srcSlow, fgSlow, end, gfx, chr, col, xs, modeAt, false);
+        for (int x = 0; x < 41 * 8; x++) {
+            if ((srcFast[x] != srcSlow[x]) || (fgFast[x] != fgSlow[x])) {
+                if (wrong++ < 5) {
+                    printf("    trial %d, mode %d from %d, %s, end %d: pixel %d is %02x/%d, per pixel %02x/%d\n",
+                           trial, mode, from, m.vic.newVic ? "8565" : "6569", end, x, srcFast[x], fgFast[x],
+                           srcSlow[x], fgSlow[x]);
+                }
+                break;
+            }
+        }
+    }
+    m.vic.sequencerPerPixel = false;
+    m.vic.newVic            = true;
+    CHECK(wrong == 0, "%d of %d lines differ from the pixel loop", wrong, trials);
 }
 
 // In a hires bitmap an opened side border takes its colour from the last
@@ -1887,6 +1965,7 @@ int main()
     testThirtyEightColumnEdges();
     testMulticolourSwitchedOnMidCycle();
     testSequencerShortCutsMatchThePixelLoop();
+    testSequencerWithVaryingXscrollMatchesThePixelLoop();
     testOpenBorderInBitmapKeepsCharacter();
     testLowestSpriteDecidesPriority();
     testCollisionReadMidLine(200, 0x03);  // the overlap is still to come
