@@ -46,6 +46,23 @@ extern "C" {
 
 static const char* TAG = "GfxP4";
 
+// Counts the panel's refreshes, so drawBitmap() can tell when the DMA has
+// moved off the buffer it last switched away from.
+static volatile uint32_t  panelRefreshes = 0;
+static SemaphoreHandle_t  refreshSemaphore = NULL;
+
+IRAM_ATTR static bool onPanelRefreshDone(esp_lcd_panel_handle_t panel, esp_lcd_dpi_panel_event_data_t* edata,
+                                         void* user_ctx)
+{
+    (void)panel;
+    (void)edata;
+    (void)user_ctx;
+    panelRefreshes = panelRefreshes + 1;
+    BaseType_t woken = pdFALSE;
+    xSemaphoreGiveFromISR(refreshSemaphore, &woken);
+    return woken == pdTRUE;
+}
+
 void GfxP4::blit(void)
 {
     esp_lcd_panel_draw_bitmap(this->display_lcd_panel, 0, 0, this->display_h_res, this->display_v_res,
@@ -76,20 +93,41 @@ void GfxP4::init()
     border_width  = (display_v_res - vic_h_width) / 2;
     border_height = (display_h_res - vic_v_height) / 2;
 
-    // Draw straight into the panel's own framebuffers when there are two,
-    // which saves copying 768K into one of them every frame: that copy is
-    // what held the display to every other 60 Hz refresh. Not
+    // Draw straight into the panel's own framebuffers when there are two or
+    // three, which saves copying 768K into one of them every frame: that copy
+    // is what held the display to every other 60 Hz refresh. Not
     // bsp_display_get_framebuffer_n(), which passes its index as the number
     // of buffers (badge-bsp 2.0.3).
     void* fb0 = NULL;
     void* fb1 = NULL;
-    if ((esp_lcd_dpi_panel_get_frame_buffer(display_lcd_panel, 2, &fb0, &fb1) == ESP_OK) && (fb1 != NULL) &&
-        (fb1 != fb0)) {
+    void* fb2 = NULL;
+    if ((esp_lcd_dpi_panel_get_frame_buffer(display_lcd_panel, 3, &fb0, &fb1, &fb2) == ESP_OK) && (fb2 != NULL) &&
+        (fb2 != fb1) && (fb1 != fb0)) {
+        num_panel_fbs = 3;
+    } else {
+        fb2 = NULL;
+        if ((esp_lcd_dpi_panel_get_frame_buffer(display_lcd_panel, 2, &fb0, &fb1) == ESP_OK) && (fb1 != NULL) &&
+            (fb1 != fb0)) {
+            num_panel_fbs = 2;
+        }
+    }
+    if (num_panel_fbs > 0) {
         panel_fbs[0] = (uint16_t*)fb0;
         panel_fbs[1] = (uint16_t*)fb1;
+        panel_fbs[2] = (uint16_t*)fb2;
         back_fb      = 1;
         raw_fb       = panel_fbs[back_fb];
-        ESP_LOGI(TAG, "Drawing into the panel's two framebuffers");
+        // This replaces the BSP's callback, which only bsp_display_blit()
+        // waits for, with a timeout; the emulator draws with draw_bitmap().
+        refreshSemaphore = xSemaphoreCreateBinary();
+        esp_lcd_dpi_panel_event_callbacks_t callbacks = {};
+        callbacks.on_refresh_done = onPanelRefreshDone;
+        if ((refreshSemaphore == NULL) ||
+            (esp_lcd_dpi_panel_register_event_callbacks(display_lcd_panel, &callbacks, NULL) != ESP_OK)) {
+            ESP_LOGW(TAG, "No refresh callback, so a frame may tear");
+            refreshSemaphore = NULL;
+        }
+        ESP_LOGI(TAG, "Drawing into the panel's %u framebuffers", num_panel_fbs);
     } else {
         raw_fb = (uint16_t*)heap_caps_calloc(display_h_res * display_v_res, sizeof(uint16_t),
                                              MALLOC_CAP_DMA | MALLOC_CAP_SPIRAM);
@@ -226,8 +264,26 @@ void GfxP4::drawMenuOverlay()
     ESP_ERROR_CHECK(ppa_do_scale_rotate_mirror(ppa_srm_handle, &active_config));
 }
 
+// Waits until the DMA is off the buffer about to be drawn into. That one
+// stopped being named when the buffer after it was switched to, and the DMA
+// leaves it at the end of the refresh in progress then. The refresh-done
+// event can come just after the DMA has already restarted on the old buffer,
+// so two refreshes are waited for, not one. Usually they have gone by
+// already: the switch was a C64 frame ago, 20 ms, and a refresh is 16.7.
+void GfxP4::waitForSwitch()
+{
+    if ((refreshSemaphore == NULL) || (num_panel_fbs == 0)) {
+        return;
+    }
+    uint32_t next = shown_at[(back_fb + 1) % num_panel_fbs];
+    for (int tries = 0; (tries < 4) && ((uint32_t)(panelRefreshes - next) < 2); tries++) {
+        xSemaphoreTake(refreshSemaphore, pdMS_TO_TICKS(20));
+    }
+}
+
 void GfxP4::drawBitmap(uint16_t* bitmap)
 {
+    waitForSwitch();
     // Overlay the menu if enabled
     if (menu_overlay_enabled) {
         // Draw menu
@@ -261,8 +317,9 @@ void GfxP4::drawBitmap(uint16_t* bitmap)
 
     // Send the frame to the display over MIPI DSI.
     ESP_ERROR_CHECK(esp_lcd_panel_draw_bitmap(display_lcd_panel, 0, 0, display_h_res, display_v_res, raw_fb));
-    if (panel_fbs[0] != nullptr) {
-        back_fb                = back_fb ^ 1;
+    if (num_panel_fbs > 0) {
+        shown_at[back_fb]      = panelRefreshes;
+        back_fb                = (back_fb + 1) % num_panel_fbs;
         raw_fb                 = panel_fbs[back_fb];
         fill_config.out.buffer = raw_fb;
     }

@@ -233,7 +233,7 @@ extern "C" void app_main(void)
         .display =
             {
                 .requested_color_format = BSP_DISPLAY_COLOR_FORMAT_16_565RGB,
-                .num_fbs                = 2,  // the PPA draws into one while the other is on screen
+                .num_fbs                = 3,  // the PPA draws into one while another is on screen
             },
     };
     esp_err_t bsp_init_result = bsp_device_initialize(&bsp_configuration);
