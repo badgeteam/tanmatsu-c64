@@ -16,6 +16,7 @@
 #include "../CbmImage.hpp"
 #include "../D64Image.hpp"
 #include "../T64Image.hpp"
+#include "../TapImage.hpp"
 
 static int failures = 0;
 static int checks   = 0;
@@ -493,6 +494,127 @@ static void testD64CircularChain()
     CHECK(true, "returned from a circular chain");
 }
 
+/* ------------------------------------------------------------------ TAP -- */
+
+// A .tap header for `data`, with `stated` as the length it claims.
+static std::vector<uint8_t> buildTap(uint8_t version, const std::vector<uint8_t>& data, uint32_t stated)
+{
+    std::vector<uint8_t> v(TapImage::HEADER_SIZE, 0);
+    memcpy(v.data(), "C64-TAPE-RAW", 12);
+    v[12] = version;
+    putLe32(v, 16, stated);
+    v.insert(v.end(), data.begin(), data.end());
+    return v;
+}
+
+// Every pulse from the start, as the datasette reads them.
+static std::vector<uint32_t> allPulses(const TapImage& tap)
+{
+    std::vector<uint32_t> out;
+    size_t                pos = 0;
+    for (;;) {
+        size_t   next;
+        uint32_t c = tap.pulseAt(pos, &next);
+        if (c == 0) {
+            CHECK(next >= pos, "the end moved the position back");
+            break;
+        }
+        CHECK(next > pos, "a pulse did not move the position on");
+        out.push_back(c);
+        pos = next;
+    }
+    return out;
+}
+
+static void testTapPulses()
+{
+    printf("tap: pulses are 8 cycles a unit\n");
+    std::vector<uint8_t> data = {0x30, 0x42, 0x56, 0x01, 0xff};
+    std::vector<uint8_t> img  = buildTap(1, data, data.size());
+    TapImage             tap;
+    CHECK(tap.load(img.data(), img.size()), "version 1 tap refused");
+    CHECK(tap.version() == 1, "version %u", tap.version());
+    CHECK(tap.size() == data.size(), "size %zu", tap.size());
+    std::vector<uint32_t> p = allPulses(tap);
+    std::vector<uint32_t> want = {0x30 * 8, 0x42 * 8, 0x56 * 8, 8, 0xff * 8};
+    CHECK(p == want, "pulses differ (%zu of them)", p.size());
+
+    // The same from a file.
+    std::string path = tmpPath("pulses.tap");
+    writeFile(path, img);
+    TapImage fromFile;
+    CHECK(fromFile.open(path.c_str()), "open() refused the file");
+    CHECK(allPulses(fromFile) == want, "pulses from the file differ");
+    fromFile.close();
+    CHECK(!fromFile.isOpen() && (fromFile.size() == 0), "close() left data behind");
+}
+
+static void testTapZeroV0()
+{
+    printf("tap: a version 0 zero is a 2500 cycle gap\n");
+    std::vector<uint8_t> data = {0x30, 0x00, 0x10, 0x20, 0x30, 0x00};
+    std::vector<uint8_t> img  = buildTap(0, data, data.size());
+    TapImage             tap;
+    CHECK(tap.load(img.data(), img.size()), "version 0 tap refused");
+    // The three bytes after a zero are pulses of their own in version 0.
+    std::vector<uint32_t> want = {0x30 * 8, 2500, 0x10 * 8, 0x20 * 8, 0x30 * 8, 2500};
+    CHECK(allPulses(tap) == want, "version 0 zero gaps read wrong");
+}
+
+static void testTapZeroV1()
+{
+    printf("tap: a version 1 zero carries 24 bits of cycles\n");
+    std::vector<uint8_t> data = {0x30, 0x00, 0x56, 0x34, 0x12, 0x42, 0x00, 0x00, 0x00, 0x00, 0x30};
+    std::vector<uint8_t> img  = buildTap(1, data, data.size());
+    TapImage             tap;
+    CHECK(tap.load(img.data(), img.size()), "version 1 tap refused");
+    // A length of zero is taken as 2500, as VICE does.
+    std::vector<uint32_t> want = {0x30 * 8, 0x123456, 0x42 * 8, 2500, 0x30 * 8};
+    CHECK(allPulses(tap) == want, "version 1 long gaps read wrong");
+
+    // A zero with fewer than three bytes after it is the end of the tape.
+    std::vector<uint8_t> cut = {0x30, 0x00, 0x56, 0x34};
+    img                      = buildTap(1, cut, cut.size());
+    CHECK(tap.load(img.data(), img.size()), "truncated tap refused");
+    want = {0x30 * 8};
+    CHECK(allPulses(tap) == want, "a cut short long gap was read");
+}
+
+static void testTapLengthAndRejects()
+{
+    printf("tap: header length and rejects\n");
+    std::vector<uint8_t> data = {0x30, 0x31, 0x32, 0x33};
+    TapImage             tap;
+
+    // A header that claims less than the file holds is believed.
+    std::vector<uint8_t> img = buildTap(1, data, 2);
+    CHECK(tap.load(img.data(), img.size()) && (tap.size() == 2), "short stated length not taken");
+    // One that claims more, or 0, gets what the file holds.
+    img = buildTap(1, data, 1000);
+    CHECK(tap.load(img.data(), img.size()) && (tap.size() == 4), "long stated length not cut");
+    img = buildTap(1, data, 0);
+    CHECK(tap.load(img.data(), img.size()) && (tap.size() == 4), "stated length 0 not replaced");
+
+    img = buildTap(2, data, 4);
+    CHECK(!tap.load(img.data(), img.size()), "version 2 (half waves) accepted");
+    CHECK(!tap.isOpen(), "a refused tap left the image open");
+    img     = buildTap(1, data, 4);
+    img[13] = 2;  // the C16
+    CHECK(!tap.load(img.data(), img.size()), "a C16 tap accepted");
+    img = buildTap(1, data, 4);
+    memcpy(img.data(), "C16-TAPE-RAW", 12);
+    CHECK(!tap.load(img.data(), img.size()), "C16 magic accepted");
+    img.resize(10);
+    CHECK(!tap.load(img.data(), img.size()), "a file shorter than the header accepted");
+    CHECK(!tap.open(tmpPath("does-not-exist.tap").c_str()), "a missing file opened");
+
+    // An empty tape is a tape: it just ends at once.
+    img = buildTap(1, {}, 0);
+    CHECK(tap.load(img.data(), img.size()) && tap.isOpen(), "empty tap refused");
+    size_t next;
+    CHECK(tap.pulseAt(0, &next) == 0, "an empty tape has a pulse");
+}
+
 /* ---------------------------------------------------------------- misc -- */
 
 static void testFormatDetection()
@@ -502,6 +624,8 @@ static void testFormatDetection()
     CHECK(imageFormatFromName("GAME.PRG") == ImageFormat::PRG, "PRG uppercase");
     CHECK(imageFormatFromName("tape.t64") == ImageFormat::T64, "t64");
     CHECK(imageFormatFromName("disk.D64") == ImageFormat::D64, "D64 uppercase");
+    CHECK(imageFormatFromName("game.tap") == ImageFormat::TAP, "tap");
+    CHECK(imageFormatFromName("GAME.TAP") == ImageFormat::TAP, "TAP uppercase");
     CHECK(imageFormatFromName("readme.txt") == ImageFormat::UNKNOWN, "txt");
     CHECK(imageFormatFromName("noextension") == ImageFormat::UNKNOWN, "no extension");
 }
@@ -624,6 +748,10 @@ int main()
     testD64SplatAndRejects();
     testD64Overflow();
     testD64CircularChain();
+    testTapPulses();
+    testTapZeroV0();
+    testTapZeroV1();
+    testTapLengthAndRejects();
 
     printf("\n%d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;

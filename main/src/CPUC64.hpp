@@ -21,11 +21,13 @@
 #include "C64Mouse.hpp"
 #include "CIA.hpp"
 #include "CPU6502.hpp"
+#include "Datasette.hpp"
 #include "drive/Drive1541.hpp"
 #include "drive/IecBus.hpp"
 #include "drive/IecLines.hpp"
 #include "Joystick.hpp"
 #include "VIC.hpp"
+#include <atomic>
 #include <cstdint>
 #include <mutex>
 #include "freertos/idf_additions.h"
@@ -208,6 +210,16 @@ private:
   void     chargePortBit(uint8_t bit, uint8_t level);
   void     updatePort();
   uint8_t  readPort();
+  // The datasette's motor follows bit 5 of the port; see tapeMotor().
+  void     tapeMotor();
+  // What tapeRequest() asked for, taken by run() between rasterlines.
+  std::atomic<uint8_t> tapeCmd{0};
+  const TapImage*      tapeCmdImage = nullptr;
+  void     takeTapeRequest();
+  // After typeThenRun(): 1 while the command typed has not yet left READY,
+  // 2 while it runs, 0 once RUN has been typed.
+  volatile uint8_t runWhenReady = 0;
+  void     watchForReady();
 
   std::mutex pcMutex;
 
@@ -417,6 +429,27 @@ public:
   const char* volatile typeAhead = nullptr;
   void typeText(const char* text) { typeAhead = text; }
   void feedKeyboard();
+  // The same, and RUN once the command has run and BASIC is back at READY:
+  // LOAD from tape, which may take minutes. A loader that never returns to
+  // READY never gets the RUN, and does not need it.
+  void typeThenRun(const char* text) {
+      runWhenReady = 0;
+      typeAhead    = text;
+      runWhenReady = 1;
+  }
+
+  // The datasette, on CIA 1's FLAG input and the port's bits 4 and 5. The
+  // emulation's own task may use it directly; any other asks through
+  // tapeRequest(), which run() takes up between rasterlines, and waits for
+  // tapeRequestTaken() before asking again. An image given with
+  // TAPE_INSERT_PLAY has to stay alive until a TAPE_EJECT has been taken.
+  Datasette datasette;
+  enum TapeCmd : uint8_t { TAPE_NONE = 0, TAPE_INSERT_PLAY, TAPE_PLAY, TAPE_STOP, TAPE_EJECT };
+  void tapeRequest(TapeCmd cmd, const TapImage* image = nullptr) {
+      tapeCmdImage = image;
+      tapeCmd.store(cmd, std::memory_order_release);
+  }
+  bool tapeRequestTaken() const { return tapeCmd.load(std::memory_order_acquire) == TAPE_NONE; }
 
   // Joystick lines held by a script rather than a hand, active low like
   // the rest: autorun's joy2. Read on port 2 alongside the gamepad.

@@ -11,9 +11,11 @@
 # what a USB mouse looks like to the C64 as a 1351 or a KoalaPad. c64_test
 # checks what lies between the CPU and the VIC: what a register read returns,
 # and when a write raises the raster interrupt. sid_test checks what a program
-# reads back from the SID, and the filter.
+# reads back from the SID, and the filter. tape_test checks the datasette:
+# its edges on CIA 1's FLAG to the cycle, the motor and PLAY, and with a VICE
+# install's ROMs a whole kernal LOAD from tape.
 # Run just one with `make klaus`, `make cycles`, `make vic`, `make mouse`,
-# `make c64` or `make sid`.
+# `make c64`, `make sid` or `make tape`.
 
 CXX      ?= g++
 CXXFLAGS ?= -std=gnu++26 -Wall -Wextra -O2 -g
@@ -35,11 +37,14 @@ SID_SRCS    = sid_test.cpp ../sid/SidReadback.cpp ../sid/sid.cpp
 C64_SRCS    = c64_test.cpp ../CPUC64.cpp ../C64Mouse.cpp ../VIC.cpp ../CIA.cpp ../CPU6502.cpp \
               ../Joystick.cpp ../drive/Drive1541.cpp ../drive/DiskController.cpp ../drive/Gcr.cpp \
               ../drive/Via6522.cpp ../drive/D64Disk.cpp ../drive/CbmDos.cpp ../drive/IecBus.cpp \
-              ../menuoverlay/MenuDataStore.cpp ../sid/sid.cpp ../sid/SidReadback.cpp
+              ../menuoverlay/MenuDataStore.cpp ../sid/sid.cpp ../sid/SidReadback.cpp \
+              ../Datasette.cpp ../images/TapImage.cpp
 C64_FLAGS   = $(VIC_FLAGS) -I../drive -pthread
 
-.PHONY: run klaus cycles vic mouse c64 sid clean
-run: klaus cycles vic mouse c64 sid
+TAPE_SRCS   = tape_test.cpp $(filter-out c64_test.cpp,$(C64_SRCS))
+
+.PHONY: run klaus cycles vic mouse c64 sid tape clean
+run: klaus cycles vic mouse c64 sid tape
 
 klaus: cpu_test
 	./cpu_test 6502_functional_test.bin
@@ -77,5 +82,11 @@ sid: sid_test
 sid_test: $(SID_SRCS) ../sid/SidReadback.hpp ../sid/sid.hpp
 	$(CXX) $(VIC_FLAGS) -Wall -Wextra -o $@ $(SID_SRCS)
 
+tape: tape_test
+	./tape_test
+
+tape_test: $(TAPE_SRCS) ../CPUC64.hpp ../CIA.hpp ../Datasette.hpp ../images/TapImage.hpp
+	$(CXX) $(C64_FLAGS) -o $@ $(TAPE_SRCS)
+
 clean:
-	rm -f cpu_test cycle_test vic_test mouse_test c64_test sid_test
+	rm -f cpu_test cycle_test vic_test mouse_test c64_test sid_test tape_test

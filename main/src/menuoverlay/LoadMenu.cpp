@@ -89,6 +89,9 @@ void LoadMenu::openFile(const std::string& filename)
         case ImageFormat::D64:
             openImage(filename);
             break;
+        case ImageFormat::TAP:
+            loadTap(filename);
+            break;
         default:
             ESP_LOGE(TAG, "cannot load %s", filename.c_str());
             break;
@@ -105,6 +108,20 @@ void LoadMenu::loadPrg(const std::string& filename)
     ext->waitForReady(8000);
     ext->loadFile(filename.c_str());
     vTaskDelay(1000 / portTICK_PERIOD_MS);
+    menuController->hide();
+}
+
+// A tape is played rather than picked apart: it goes in the datasette with
+// PLAY down and the kernal LOADs whatever is on it, turbo loaders included.
+void LoadMenu::loadTap(const std::string& filename)
+{
+    ExternalCmds* ext = &c64emu->externalCmds;
+
+    ext->reset();
+    ext->waitForReady(8000);
+    if (!ext->insertTapeFromPath(SDCard::fullPath(filename.c_str()).c_str())) {
+        ESP_LOGE(TAG, "could not put %s in the datasette", filename.c_str());
+    }
     menuController->hide();
 }
 
