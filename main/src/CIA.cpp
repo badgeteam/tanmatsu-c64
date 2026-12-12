@@ -405,6 +405,10 @@ void CIA::setQuietUntil() {
     if (static_cast<int32_t>(quietUntil - todNext) > 0) {
         quietUntil = todNext;
     }
+    // And at the next thing on FLAG.
+    if (flagArmed && (static_cast<int32_t>(quietUntil - flagAt) > 0)) {
+        quietUntil = flagAt;
+    }
 }
 
 // Count `cycles` on in which only the timers move.
@@ -453,6 +457,12 @@ void CIA::runTo(uint32_t now) {
     while (static_cast<int32_t>(now - clk) > 0) {
         if (clk == todNext) {
             todPowerTick();
+        }
+        if (flagArmed && (clk == flagAt)) {
+            // Before this cycle's tick, which then sees the flag as it
+            // would a timer's underflow.
+            flagArmed  = flagSource->flagTime(flagAt);
+            quietUntil = clk;
         }
         if (static_cast<int32_t>(quietUntil - clk) <= 0) {
             setQuietUntil();
@@ -522,6 +532,8 @@ void CIA::init(bool isCIA1) {
     quietUntil      = 0;
     taFree          = false;
     tbFree          = false;
+    // Whatever drives FLAG arms it again once the clock is taken up.
+    flagArmed       = false;
     // The CPU's clock is wherever it is; take it up from there.
     resync          = true;
 

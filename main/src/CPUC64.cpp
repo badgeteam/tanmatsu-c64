@@ -251,12 +251,27 @@ void CPUC64::chargePortBit(uint8_t bit, uint8_t level) {
 void CPUC64::updatePort() {
     portOut = (portOut & ~portDir) | (portData & portDir);
     decodeRegister1((portData | ~portDir) & 7);
+    if (datasette.playing()) {
+        tapeMotor();
+    }
+}
+
+// Bit 5 drives the motor through a transistor: it runs unless the bit is an
+// output driving high (VICE's c64pla_config_changed()). The edges before the
+// write go by the motor as it was, so CIA 1 is brought up to the write first.
+void CPUC64::tapeMotor() {
+    cia1.runTo(ioCycle(1, true));
+    datasette.setMotor(!(portDir & portData & 0x20));
 }
 
 uint8_t CPUC64::readPort() {
     uint8_t r = (portData | ~portDir) & (portOut | PORT_PULLUP);
     if (!(portDir & 0x20)) {
         r &= ~0x20;
+    }
+    // The cassette sense switch, closed while PLAY is down.
+    if (datasette.senseDown() && !(portDir & 0x10)) {
+        r &= ~0x10;
     }
     uint32_t now = lineStart + numofcycles;
     for (uint8_t i = 0; i < 2; i++) {
@@ -1633,6 +1648,10 @@ void IRAM_ATTR CPUC64::run() {
             continue;
         }
 
+        if (tapeCmd.load(std::memory_order_relaxed) != TAPE_NONE) {
+            takeTapeRequest();
+        }
+
         vic->nextRasterline();
         collisionIrqMoved();
         buildBaMask();
@@ -1726,6 +1745,9 @@ void IRAM_ATTR CPUC64::run() {
             // instead of hitting the data store on every single CIA 1 read
             updateJoystickPorts();
             feedKeyboard();
+            if (runWhenReady != 0) {
+                watchForReady();
+            }
         }
     }
 }
@@ -1755,8 +1777,56 @@ void CPUC64::feedKeyboard() {
     typeAhead   = text + n;
 }
 
+// A tapeRequest() from another task, on the emulation's own between two
+// rasterlines, with CIA 1 brought up to now first: PLAY pressed here starts
+// the tape from this cycle.
+void CPUC64::takeTapeRequest() {
+    uint8_t cmd = tapeCmd.load(std::memory_order_acquire);
+    cia1.runTo(clock());
+    switch (cmd) {
+        case TAPE_INSERT_PLAY:
+            datasette.insert(tapeCmdImage);
+            datasette.followMotor(!(portDir & portData & 0x20));
+            datasette.play();
+            break;
+        case TAPE_PLAY:
+            if (!datasette.playing()) {
+                datasette.followMotor(!(portDir & portData & 0x20));
+            }
+            datasette.play();
+            break;
+        case TAPE_STOP:
+            datasette.stop();
+            break;
+        case TAPE_EJECT:
+            datasette.eject();
+            break;
+        default:
+            break;
+    }
+    tapeCmd.store(TAPE_NONE, std::memory_order_release);
+}
+
+// Once a frame after typeThenRun(): BASIC waits for a key in $E5CD-$E5D5, so
+// the command has started once the PC is seen outside that loop with the
+// text all taken, and has finished once it is back.
+void CPUC64::watchForReady() {
+    bool atReady = (pc >= 0xe5cd) && (pc <= 0xe5d5);
+    if (runWhenReady == 1) {
+        if ((typeAhead == nullptr) && (ram[0x00c6] == 0) && !atReady) {
+            runWhenReady = 2;
+        }
+    } else if (atReady && (ram[0x00c6] == 0)) {
+        runWhenReady = 0;
+        typeText("RUN\r");
+    }
+}
+
 void CPUC64::initMemAndRegs() {
     ESP_LOGI(TAG, "CPUC64::initMemAndRegs");
+    // A reset lets PLAY up, as VICE's DatasetteResetWithCPU does.
+    datasette.stop();
+    runWhenReady  = 0;
     jammed        = false;
     portDir       = 0;
     portData      = 0;
@@ -1813,6 +1883,10 @@ void CPUC64::init(uint8_t* ram, uint8_t* charrom, VIC* vic, C64Emu* c64emu) {
         uint8_t v = (((a + 2) >> 2) & 1) ? 0xff : 0x00;
         ram[a]    = v ^ (((a >> 14) & 1) ? 0xff : 0x00);
     }
+
+    // The datasette's read line is CIA 1's FLAG input.
+    datasette.attach(&cia1);
+    cia1.flagSource = &datasette;
 
     // Setup Memory for first boot
     initMemAndRegs();
