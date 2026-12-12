@@ -188,6 +188,36 @@ static void testMotorAndPlay()
     CHECK(!d.flaggedBy(again + 400000), "an edge after STOP");
 }
 
+// REWIND puts STOP up and goes back to the start: PLAY then gives the first
+// pulse again, a motor delay later, as a multi-load tape needs.
+static void testRewind()
+{
+    printf("rewind goes back to the start with STOP up\n");
+    std::vector<uint8_t> data(2000, 0x20);  // 256 cycles a pulse
+    TapImage             tap = makeTap(data);
+    Deck                 d(0);
+    d.ds.insert(&tap);
+    d.ds.setMotor(true);
+    d.ds.play();
+    d.cia.runTo(Datasette::MOTOR_DELAY + 100 * 256);
+    CHECK(d.ds.position() > 50, "the tape did not move before the rewind");
+    CHECK(d.ds.length() == 2000, "the length reads %u, want 2000", static_cast<unsigned>(d.ds.length()));
+
+    d.ds.rewind();
+    uint32_t at = d.cia.clk;
+    CHECK(!d.ds.playing() && (d.ds.position() == 0), "rewind left PLAY down or the tape where it was");
+    d.flaggedBy(at + 1);  // whatever was in ICR from before
+    CHECK(!d.flaggedBy(at + 400000), "an edge after the rewind with STOP up");
+
+    // PLAY again, the motor still on: the tape starts over.
+    at = d.cia.clk;
+    d.ds.play();
+    CHECK(!d.flaggedBy(at + Datasette::MOTOR_DELAY), "an edge before the motor delay after PLAY");
+    CHECK(d.flaggedBy(at + Datasette::MOTOR_DELAY + 1), "no edge after PLAY following a rewind");
+    CHECK(d.ds.position() == 1, "the first edge after the rewind came from position %u, want 0",
+          static_cast<unsigned>(d.ds.position()) - 1);
+}
+
 // A version 1 gap longer than MAX_GAP is waited out in pieces, with no edge
 // between them.
 static void testLongGap()
@@ -409,6 +439,7 @@ int main()
     testFlagInterrupt();
     testMotorAndPlay();
     testLongGap();
+    testRewind();
     testTimersUndisturbed();
 
     const std::string dir      = "/usr/share/vice/C64";

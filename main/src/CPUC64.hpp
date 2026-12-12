@@ -463,7 +463,7 @@ public:
   // tapeRequestTaken() before asking again. An image given with
   // TAPE_INSERT_PLAY has to stay alive until a TAPE_EJECT has been taken.
   Datasette datasette;
-  enum TapeCmd : uint8_t { TAPE_NONE = 0, TAPE_INSERT_PLAY, TAPE_PLAY, TAPE_STOP, TAPE_EJECT };
+  enum TapeCmd : uint8_t { TAPE_NONE = 0, TAPE_INSERT_PLAY, TAPE_PLAY, TAPE_STOP, TAPE_EJECT, TAPE_REWIND };
   void tapeRequest(TapeCmd cmd, const TapImage* image = nullptr) {
       tapeCmdImage = image;
       tapeCmd.store(cmd, std::memory_order_release);
