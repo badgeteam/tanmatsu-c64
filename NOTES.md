@@ -120,22 +120,28 @@ into the Tanmatsu skills.
   muted: people sleep nearby, but a run with no sound at all cannot catch an
   audio fault. Badge: yes. Belongs: tanmatsu `unattended.md`.
 
-## Where we are (2026-12-12)
+## Where we are (2026-12-12, end of day)
 
-- Branch `sid-sound`, PR #21, open, all pushed: SID filter and sound fixes,
-  no sprite flicker or tearing, auto-RUN after a menu load, the USB list,
-  autorun mode, and three rounds of byte-identical speed-ups (The Lab host
-  instructions 19.48G to 12.13G, kloten 12.57G to 7.57G).
-- Checked on HEAD 9066e2e: host tests pass, gates and long gates match
-  `~/Projects/c64-konsool-harness/gates/expected.txt`, VICE testprogs
-  unchanged against `testprogs/baseline-9066e2e.tsv`, firmware 24% free.
-  On the badge The Lab runs at 50 emulated fps on average.
-- The round 3 build is installed on the badge.
+- Released v0.0.12 (PR #21: SID sound, no tearing or flicker, auto-RUN, Fn+F1,
+  USB list, autorun test mode, 30-40% faster core) and v0.0.13 (PR #22: the
+  1541 stepper follows the pin levels, so We Are the Anomaly plays).
+- App repository PR #290 (Nicolai-Electronics/app-repository, branch
+  update-c64-0.0.11 on the fork) carries 0.0.13, revision 13, and waits for
+  the maintainers.
+- Badge-checked today: Giana Sisters, The Lab, Edge of Disgrace, Rodents in
+  the Attic, The Hobbit, Mojo, We Are the Anomaly, the SID test pack.
+- Gates: `~/Projects/c64-konsool-harness/gates/expected.txt` has kloten
+  `aad693a5439e` and lab `bc09c43f` since PR #22; the old values are in
+  `expected.txt.bak-pre-f1`.
+- The launcher copies `/sd/apps/nl.ranzbak.c64/application.bin` over AppFS
+  when the two differ. After every appfs_install, upload the same binary
+  there, with an AppFS version at least the SD metadata revision (13 now).
 
 Next:
-1. The human listens to The Lab and Edge of Disgrace on the badge.
-2. If good: merge PR #21, build v0.0.12 with `make build RELEASE=1` (leaves
-   autorun out), release, and update the app repository (PR #290 for v0.0.11
-   is still open).
-3. The Lab still shows one second at 39 fps while the loader starts, on the
+1. Mojo runs slower than real time (about twice The Lab's host cost per
+   frame), so its music is gritty. More speed work.
+2. The Lab still shows one second at 39 fps while the loader starts, on the
    badge only. Not investigated.
+3. `~/Projects/c64-konsool-harness/lab_probe` no longer builds (libstdc++ 16
+   and `-Dprivate=public`). Rebuild a probe as env-var hooks in a harness copy
+   of `host/c64host.cpp`.
