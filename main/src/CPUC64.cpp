@@ -213,8 +213,19 @@ uint8_t CPUC64::getMemSlow(uint16_t addr) {
         // ** I/O 1 and 2 **
         // Nothing answers there without a cartridge, so the read gets what
         // the VIC fetched in the first half of the cycle (VICE's
-        // vicii_read_phi1(); phi1timing and openio's gauntlet).
+        // vicii_read_phi1(); phi1timing and openio's gauntlet). Most
+        // cartridges leave it that way too, but a read can switch a bank.
         else {
+            if (cart != nullptr) {
+                uint8_t value;
+                bool    driven = cart->ioRead(addr, &value);
+                if (cart->changed) {
+                    cartridgeChanged();
+                }
+                if (driven) {
+                    return value;
+                }
+            }
             uint8_t pos = ioCycle(addr, false) - lineStart;
             return vic->phi1Byte((pos % 63) + 1);
         }
@@ -225,6 +236,11 @@ uint8_t CPUC64::getMemSlow(uint16_t addr) {
         return readPort();
     } else if (addr == 0x0000) {
         return portDir;
+    } else if (ultimax) {
+        // What Ultimax leaves unconnected, $1000-$7fff and $a000-$cfff:
+        // the bus keeps what the VIC fetched (VICE's ultimax_1000_7fff_read).
+        uint8_t pos = ioCycle(addr, false) - lineStart;
+        return vic->phi1Byte((pos % 63) + 1);
     }
     // ram
     return ram[addr];
@@ -273,100 +289,172 @@ uint8_t CPUC64::readPort() {
 }
 
 void CPUC64::decodeRegister1(uint8_t val) {
-    switch (val) {
-        case 0:
-        case 4:
-            bankARAM = true;
-            bankDRAM = true;
-            bankERAM = true;
-            bankDIO  = false;
-            break;
-        case 1:
-            bankARAM = true;
-            bankDRAM = false;
-            bankERAM = true;
-            bankDIO  = false;
-            break;
-        case 2:
-            bankARAM = true;
-            bankDRAM = false;
-            bankERAM = false;
-            bankDIO  = false;
-            break;
-        case 3:
-            bankARAM = false;
-            bankDRAM = false;
-            bankERAM = false;
-            bankDIO  = false;
-            break;
-        case 5:
-            bankARAM = true;
-            bankDRAM = true;
-            bankERAM = true;
-            bankDIO  = true;
-            break;
-        case 6:
-            bankARAM = true;
-            bankDRAM = true;
-            bankERAM = false;
-            bankDIO  = true;
-            break;
-        case 7:
-            bankARAM = false;
-            bankDRAM = true;
-            bankERAM = false;
-            bankDIO  = true;
-            break;
-    }
-    if (val != mapConfig) {
+    uint8_t config = (val & 7) | cartLines;
+    if (config != mapConfig) {
         bool full = (mapConfig == 0xff);
-        mapConfig = val;
+        mapConfig = config;
         remapMemory(full);
     }
 }
 
-// Only $a000-$bfff, $d000-$dfff and $e000-$ffff ever change with the port, so
-// after the first build only the regions whose banking changed are rewritten.
-// A decruncher can flip $01 hundreds of times a frame.
+// What a region of readPage can hold.
+enum : uint8_t {
+    MAP_RAM = 0,
+    MAP_BASIC,
+    MAP_KERNAL,
+    MAP_CHAR,
+    MAP_IO,
+    MAP_ROML,
+    MAP_ROMH,
+    MAP_OPEN,  // nothing answers: Ultimax leaves it unconnected
+};
+
+// Only $8000-$bfff, $d000-$dfff and $e000-$ffff ever change with the port, and
+// $1000-$7fff and $c000-$cfff with a cartridge, so after the first build only
+// the regions whose banking changed are rewritten. A decruncher can flip $01
+// hundreds of times a frame.
+//
+// Which region shows what follows the PLA, as VICE tabulates it in
+// src/c64/c64meminit.c (Copyright VICE team, GPL v2 or later). With no
+// cartridge it is the familiar table of the port's LORAM, HIRAM and CHAREN.
+// EXROM alone puts ROML at $8000 where BASIC is banked in. EXROM and GAME put
+// ROMH at $a000 wherever the KERNAL is, and ROML at $8000 where BASIC was;
+// with HIRAM off they also hide the character ROM. GAME alone is Ultimax,
+// whatever the port says: ROML at $8000, ROMH at $e000, the I/O at $d000, RAM
+// only below $1000, and nothing at all elsewhere.
 void CPUC64::remapMemory(bool full) {
     if (full) {
         for (unsigned page = 0; page < 0x100; page++) {
             readPage[page]     = ram + (page << 8);
             writeRamPage[page] = true;
         }
-        mapA = mapD = mapE = 0xff;
+        mapL = mapA = mapD = mapE = mapU = 0xff;
     }
-    uint8_t a = bankARAM ? 0 : 1;
+    bool loram  = mapConfig & 1;
+    bool hiram  = mapConfig & 2;
+    bool charen = mapConfig & 4;
+    bool exrom  = mapConfig & 0x08;
+    bool game   = mapConfig & 0x10;
+    uint8_t l, a, d, e, u;
+    if (game && !exrom) {
+        l = MAP_ROML;
+        a = MAP_OPEN;
+        d = MAP_IO;
+        e = MAP_ROMH;
+        u = MAP_OPEN;
+    } else {
+        l = (exrom && loram && hiram) ? MAP_ROML : MAP_RAM;
+        if (exrom && game) {
+            a = hiram ? MAP_ROMH : MAP_RAM;
+        } else {
+            a = (loram && hiram) ? MAP_BASIC : MAP_RAM;
+        }
+        if (!loram && !hiram) {
+            d = MAP_RAM;
+        } else if (charen) {
+            d = MAP_IO;
+        } else {
+            d = (exrom && game && !hiram) ? MAP_RAM : MAP_CHAR;
+        }
+        e = hiram ? MAP_KERNAL : MAP_RAM;
+        u = MAP_RAM;
+    }
+    ultimax  = (u == MAP_OPEN);
+    bankARAM = (a != MAP_BASIC);
+    bankDRAM = (d != MAP_CHAR);
+    bankERAM = (e != MAP_KERNAL);
+    bankDIO  = (d == MAP_IO);
+
+    if (u != mapU) {
+        mapU = u;
+        for (unsigned page = 0x10; page < 0xd0; page++) {
+            if ((page >= 0x80) && (page < 0xc0)) {
+                continue;
+            }
+            readPage[page]     = (u == MAP_OPEN) ? nullptr : ram + (page << 8);
+            writeRamPage[page] = (u != MAP_OPEN);
+        }
+    }
+    if (l != mapL) {
+        mapL = l;
+        // Under ROML a write still goes to RAM, except in Ultimax mode, where
+        // it goes to the cartridge.
+        const uint8_t* base = (l == MAP_ROML) ? cart->roml() : ram + 0x8000;
+        for (unsigned i = 0; i < 0x20; i++) {
+            readPage[0x80 + i]     = base + (i << 8);
+            writeRamPage[0x80 + i] = !ultimax;
+        }
+    }
     if (a != mapA) {
         mapA                = a;
-        const uint8_t* base = a ? basic_rom : ram + 0xa000;
+        const uint8_t* base = ram + 0xa000;
+        if (a == MAP_BASIC) {
+            base = basic_rom;
+        } else if (a == MAP_ROMH) {
+            base = cart->romh();
+        } else if (a == MAP_OPEN) {
+            base = nullptr;
+        }
         for (unsigned i = 0; i < 0x20; i++) {
-            readPage[0xa0 + i] = base + (i << 8);
+            readPage[0xa0 + i]     = (base != nullptr) ? base + (i << 8) : nullptr;
+            writeRamPage[0xa0 + i] = (a != MAP_OPEN);
         }
     }
-    uint8_t e = bankERAM ? 0 : 1;
     if (e != mapE) {
         mapE                = e;
-        const uint8_t* base = e ? kernal_rom : ram + 0xe000;
+        const uint8_t* base = ram + 0xe000;
+        if (e == MAP_KERNAL) {
+            base = kernal_rom;
+        } else if (e == MAP_ROMH) {
+            base = cart->romh();
+        }
         for (unsigned i = 0; i < 0x20; i++) {
-            readPage[0xe0 + i] = base + (i << 8);
+            readPage[0xe0 + i]     = base + (i << 8);
+            writeRamPage[0xe0 + i] = (e != MAP_ROMH);
         }
     }
-    // 0 RAM, 1 character ROM, 2 I/O
-    uint8_t d = bankDIO ? 2 : (bankDRAM ? 0 : 1);
     if (d != mapD) {
         mapD = d;
         for (unsigned i = 0; i < 0x10; i++) {
             const uint8_t* p = nullptr;
-            if (d == 0) {
+            if (d == MAP_RAM) {
                 p = ram + 0xd000 + (i << 8);
-            } else if (d == 1) {
+            } else if (d == MAP_CHAR) {
                 p = charrom + (i << 8);
             }
             readPage[0xd0 + i]     = p;
-            writeRamPage[0xd0 + i] = (d != 2);
+            writeRamPage[0xd0 + i] = (d != MAP_IO);
         }
     }
+}
+
+void CPUC64::cartridgeChanged() {
+    bool wasUltimax = ultimax;
+    cartLines       = 0;
+    if (cart != nullptr) {
+        cart->changed = false;
+        cartLines     = (cart->exrom() ? 0x08 : 0) | (cart->game() ? 0x10 : 0);
+    }
+    // A bank can move under an unchanged configuration, so the regions that
+    // show cartridge ROM are always rebuilt.
+    mapL = mapA = mapE = 0xff;
+    uint8_t config = ((portData | ~portDir) & 7) | cartLines;
+    bool    full   = (mapConfig == 0xff);
+    mapConfig      = config;
+    remapMemory(full);
+    // Ultimax changes what the VIC sees, and its ROMH bank may have moved.
+    vic->ultimaxRom = ultimax ? cart->romh() + 0x1000 : nullptr;
+    if (ultimax || wasUltimax) {
+        adaptVICBaseAddrs(true);
+    }
+}
+
+void CPUC64::attachCartridge(Cartridge* cartridge) {
+    cart = cartridge;
+    if (cart != nullptr) {
+        cart->reset();
+    }
+    cartridgeChanged();
 }
 
 void CPUC64::adaptVICBaseAddrs(bool fromcia) {
@@ -388,7 +476,15 @@ void CPUC64::adaptVICBaseAddrs(bool fromcia) {
         // charactermem
         val1         = (val & 0x0e) << 10;
         charmemstart = vicmem + val1;
-        if ((charmemstart == 0x1800) || (charmemstart == 0x9800)) {
+        if (vic->ultimaxRom != nullptr) {
+            // The VIC sees no character ROM in Ultimax mode, and ROMH's upper
+            // half at $3000-$3fff of its bank (VICE, vicii.c).
+            if ((charmemstart & 0x3fff) >= 0x3000) {
+                vic->charset = vic->ultimaxRom + (charmemstart & 0x0fff);
+            } else {
+                vic->charset = ram + charmemstart;
+            }
+        } else if ((charmemstart == 0x1800) || (charmemstart == 0x9800)) {
             vic->charset = vic->chrom + 0x0800;
         } else if ((charmemstart == 0x1000) || (charmemstart == 0x9000)) {
             vic->charset = vic->chrom;
@@ -810,6 +906,13 @@ void CPUC64::setMem(uint16_t addr, uint8_t val) {
                 cia2.setCommonCIAReg(ciaidx, val);
             }
         }
+        // ** I/O 1 and 2: a cartridge's registers **
+        else if (cart != nullptr) {
+            cart->ioWrite(addr, val);
+            if (cart->changed) {
+                cartridgeChanged();
+            }
+        }
     }
     // ** the 6510's own port: $00 the direction, $01 the data **
     else if (addr == 0x0000) {
@@ -832,7 +935,9 @@ void CPUC64::setMem(uint16_t addr, uint8_t val) {
         updatePort();
     }
     // ** ram **
-    else {
+    // In Ultimax mode only what has no RAM behind it gets here: the
+    // cartridge's ROM and the unconnected areas, where a write goes nowhere.
+    else if (!ultimax) {
         ram[addr] = val;
     }
 }
@@ -1764,6 +1869,11 @@ void CPUC64::initMemAndRegs() {
     portHeld      = 0;
     portFading[0] = false;
     portFading[1] = false;
+    // A cartridge comes out of reset with the C64, in its first bank.
+    if (cart != nullptr) {
+        cart->reset();
+        cartridgeChanged();
+    }
     setMem(0, 0x2f);
     setMem(1, 0x37);
     setMem(0x8004, 0);
@@ -1772,8 +1882,9 @@ void CPUC64::initMemAndRegs() {
     dflag         = false;
     bflag         = false;
     restorenmi    = false;
-    uint16_t addr = 0xfffc - 0xe000;
-    pc            = kernal_rom[addr] + (kernal_rom[addr + 1] << 8);
+    // Through the memory map rather than from the KERNAL, since an Ultimax
+    // cartridge supplies its own vector.
+    pc            = getMem(0xfffc) + (getMem(0xfffd) << 8);
 }
 
 void CPUC64::init(uint8_t* ram, uint8_t* charrom, VIC* vic, C64Emu* c64emu) {

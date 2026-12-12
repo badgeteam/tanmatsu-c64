@@ -366,6 +366,10 @@ class VIC {
     uint8_t* colormap;
     uint8_t* charset;
     uint8_t* chrom;
+    // With an Ultimax cartridge, the 4K the VIC sees at $3000-$3fff of every
+    // bank: the upper half of ROMH. It then sees no character ROM either.
+    // nullptr otherwise. Set by CPUC64.
+    uint8_t* ultimaxRom = nullptr;
 
     uint8_t   vicreg[0x40];
     // The 8565 of a C64C rather than the 6569: a colour register written

@@ -29,8 +29,12 @@
 #include <initializer_list>
 #include <cstdio>
 #include <cstring>
+#include <string>
+#include <vector>
 
 #include "CPUC64.hpp"
+#include "Cartridge.hpp"
+#include "images/CrtImage.hpp"
 #include "HostC64Emu.hpp"
 #include "VIC.hpp"
 #include "sid/sid.hpp"
@@ -933,6 +937,249 @@ static void testCollisionsWatched()
     cpu.setMem(0xd01a, 0x00);
 }
 
+// ---------------------------------------------------------------- cartridges
+
+// A .crt with one chip per entry, written where CrtImage can read it. Each
+// chip is filled with `fill`, its first byte is its bank, and an Ultimax
+// ROMH ends in a reset vector of $e123.
+struct TestChip {
+    uint16_t bank;
+    uint16_t load;
+    uint16_t size;
+    uint8_t  fill;
+};
+
+static std::string writeCrt(const char* name, uint16_t type, bool exrom, bool game,
+                            std::initializer_list<TestChip> chips)
+{
+    std::vector<uint8_t> v(0x40, 0);
+    memcpy(v.data(), "C64 CARTRIDGE   ", 16);
+    v[0x13] = 0x40;
+    v[0x14] = 0x01;
+    v[0x16] = static_cast<uint8_t>(type >> 8);
+    v[0x17] = static_cast<uint8_t>(type);
+    v[0x18] = exrom ? 0 : 1;
+    v[0x19] = game ? 0 : 1;
+    for (const TestChip& c : chips) {
+        size_t at = v.size();
+        v.resize(at + 0x10 + c.size, c.fill);
+        memcpy(v.data() + at, "CHIP", 4);
+        uint32_t len = 0x10 + c.size;
+        v[at + 4]    = static_cast<uint8_t>(len >> 24);
+        v[at + 5]    = static_cast<uint8_t>(len >> 16);
+        v[at + 6]    = static_cast<uint8_t>(len >> 8);
+        v[at + 7]    = static_cast<uint8_t>(len);
+        v[at + 10]   = static_cast<uint8_t>(c.bank >> 8);
+        v[at + 11]   = static_cast<uint8_t>(c.bank);
+        v[at + 12]   = static_cast<uint8_t>(c.load >> 8);
+        v[at + 13]   = static_cast<uint8_t>(c.load);
+        v[at + 14]   = static_cast<uint8_t>(c.size >> 8);
+        v[at + 15]   = static_cast<uint8_t>(c.size);
+        v[at + 0x10] = static_cast<uint8_t>(c.bank);
+        if (c.load + c.size == 0x10000) {
+            v[at + 0x10 + c.size - 4] = 0x23;
+            v[at + 0x10 + c.size - 3] = 0xe1;
+        }
+    }
+    std::string path = std::string("/tmp/konsool-c64test-") + name + ".crt";
+    FILE*       f    = fopen(path.c_str(), "wb");
+    if (f != nullptr) {
+        fwrite(v.data(), 1, v.size(), f);
+        fclose(f);
+    }
+    return path;
+}
+
+static bool attach(Cartridge& cart, const std::string& path)
+{
+    CrtImage image;
+    if (!image.open(path.c_str()) || !cart.load(image)) {
+        return false;
+    }
+    cpu.attachCartridge(&cart);
+    return true;
+}
+
+// What the PLA puts at $8000, $a000, $d000 and $e000 for each of its 32
+// configurations, from the table in VICE's src/c64/c64meminit.c: the port's
+// three bits, then EXROM low as 8 and GAME low as 16. R RAM, B BASIC, C
+// character ROM, I I/O, K KERNAL, L ROML, H ROMH, - nothing.
+static const char* const PLA[32] = {
+    "RRRR", "RRCR", "RRCK", "RBCK", "RRRR", "RRIR", "RRIK", "RBIK",  // no cartridge
+    "RRRR", "RRCR", "RRCK", "LBCK", "RRRR", "RRIR", "RRIK", "LBIK",  // 8K
+    "L-IH", "L-IH", "L-IH", "L-IH", "L-IH", "L-IH", "L-IH", "L-IH",  // Ultimax
+    "RRRR", "RRRR", "RHCK", "LHCK", "RRRR", "RRIR", "RHIK", "LHIK",  // 16K
+};
+
+static void checkRegion(uint8_t config, int region, uint16_t addr)
+{
+    char    want = PLA[config][region];
+    uint8_t got  = cpu.getMem(addr);
+    switch (want) {
+        case 'R':
+            CHECK(got == 0x5a, "config %u: $%04x reads $%02x, want RAM", config, addr, got);
+            break;
+        case 'B':
+            CHECK(got == 0xba, "config %u: $%04x reads $%02x, want BASIC", config, addr, got);
+            break;
+        case 'K':
+            CHECK(got == 0xea, "config %u: $%04x reads $%02x, want KERNAL", config, addr, got);
+            break;
+        case 'C':
+            CHECK(got == 0xca, "config %u: $%04x reads $%02x, want the character ROM", config, addr, got);
+            break;
+        case 'L':
+            CHECK(got == 0x11, "config %u: $%04x reads $%02x, want ROML", config, addr, got);
+            break;
+        case 'H':
+            CHECK(got == 0x22, "config %u: $%04x reads $%02x, want ROMH", config, addr, got);
+            break;
+        case 'I':
+            CHECK(cpu.ioVisible(), "config %u: no I/O at $d000", config);
+            break;
+        case '-': {
+            // Nothing there: a write must not reach the RAM underneath.
+            cpu.setMem(addr, 0x77);
+            CHECK(ram[addr] == 0x5a, "config %u: a write to $%04x reached RAM", config, addr);
+            break;
+        }
+    }
+    if (want != 'I') {
+        CHECK(!cpu.ioVisible() || (region != 2), "config %u: I/O visible at $d000", config);
+    }
+}
+
+static void testPla()
+{
+    printf("the PLA: the port and a cartridge's EXROM and GAME\n");
+    // Telling marks in the ROMs and in RAM
+    memset(basic, 0xba, sizeof(basic));
+    memset(kernal, 0xea, sizeof(kernal));
+    memset(charset, 0xca, sizeof(charset));
+    for (uint16_t a : {0x1000, 0x8000, 0xa000, 0xc000, 0xd000, 0xe000}) {
+        ram[a]     = 0x5a;
+        ram[a + 1] = 0x5a;
+    }
+    // Banks numbered 0, so the first byte of each chip is 0: look one in.
+    std::string normal8  = writeCrt("8k", CrtImage::TYPE_NORMAL, true, false, {{0, 0x8000, 0x2000, 0x11}});
+    std::string normal16 = writeCrt("16k", CrtImage::TYPE_NORMAL, true, true, {{0, 0x8000, 0x4000, 0x11}});
+    std::string ultimax  = writeCrt("max", CrtImage::TYPE_NORMAL, false, true,
+                                    {{0, 0x8000, 0x2000, 0x11}, {0, 0xe000, 0x2000, 0x22}});
+    Cartridge cart;
+    for (int mode = 0; mode < 4; mode++) {
+        uint8_t lines = 0;
+        if (mode == 1) {
+            CHECK(attach(cart, normal8), "8K cartridge not attached");
+            lines = 0x08;
+        } else if (mode == 2) {
+            CHECK(attach(cart, ultimax), "Ultimax cartridge not attached");
+            lines = 0x10;
+        } else if (mode == 3) {
+            CHECK(attach(cart, normal16), "16K cartridge not attached");
+            lines = 0x18;
+            // A 16K chip fills ROMH from its second half.
+            cart.romh()[1] = 0x22;
+        } else {
+            cpu.attachCartridge(nullptr);
+        }
+        for (uint8_t port = 0; port < 8; port++) {
+            cpu.setMem(0x0000, 0x2f);
+            cpu.setMem(0x0001, port | 0x30);
+            uint8_t config = port | lines;
+            checkRegion(config, 0, 0x8001);
+            checkRegion(config, 1, 0xa001);
+            checkRegion(config, 2, 0xd000);
+            checkRegion(config, 3, 0xe001);
+        }
+    }
+
+    // In 8K mode a write under ROML goes to RAM; in Ultimax it does not, and
+    // nothing at all answers at $1000-$7fff and $c000-$cfff.
+    CHECK(attach(cart, normal8), "8K cartridge not attached");
+    cpu.setMem(0x0001, 0x37);
+    cpu.setMem(0x8001, 0x99);
+    CHECK(ram[0x8001] == 0x99, "a write under ROML did not reach RAM");
+    CHECK(cpu.getMem(0x8001) == 0x11, "ROML did not stay in front of RAM");
+    ram[0x8001] = 0x5a;
+    CHECK(attach(cart, ultimax), "Ultimax cartridge not attached");
+    cpu.setMem(0x8001, 0x99);
+    CHECK(ram[0x8001] == 0x5a, "an Ultimax write to ROML reached RAM");
+    cpu.setMem(0x1000, 0x99);
+    cpu.setMem(0xc000, 0x99);
+    CHECK((ram[0x1000] == 0x5a) && (ram[0xc000] == 0x5a), "an Ultimax write to an unconnected area reached RAM");
+    cpu.setMem(0x0800, 0x99);
+    CHECK(ram[0x0800] == 0x99, "an Ultimax write below $1000 did not reach RAM");
+
+    // The reset vector comes from ROMH, and the VIC sees ROMH's upper half
+    // at $3000-$3fff of its bank and no character ROM.
+    cpu.initMemAndRegs();
+    CHECK(cpu.getPC() == 0xe123, "Ultimax reset went to $%04x, want $e123", cpu.getPC());
+    CHECK(vic.ultimaxRom == cart.romh() + 0x1000, "the VIC does not see ROMH");
+    CHECK(vic.phi1Byte(57) == cart.romh()[0x1fff], "the VIC's idle fetch did not come from ROMH");
+
+    // Taken out, the machine is as it was.
+    cpu.attachCartridge(nullptr);
+    cpu.initMemAndRegs();
+    CHECK(vic.ultimaxRom == nullptr, "the VIC still sees a cartridge");
+    CHECK(cpu.getMem(0x8000) == ram[0x8000], "ROML still mapped after the cartridge came out");
+    CHECK(cpu.getMem(0xe000) == 0xea, "the KERNAL is not back");
+
+    memset(basic, 0, sizeof(basic));
+    memset(kernal, 0, sizeof(kernal));
+    memset(charset, 0, sizeof(charset));
+    cpu.setMem(0x0000, 0x2f);
+    cpu.setMem(0x0001, 0x37);
+}
+
+static void testBankSwitching()
+{
+    printf("cartridge banks switched through I/O 1\n");
+    Cartridge   cart;
+    std::string md = writeCrt("md", CrtImage::TYPE_MAGIC_DESK, true, false,
+                              {{0, 0x8000, 0x2000, 0}, {1, 0x8000, 0x2000, 0}, {2, 0x8000, 0x2000, 0},
+                               {3, 0x8000, 0x2000, 0}});
+    CHECK(attach(cart, md), "Magic Desk not attached");
+    cpu.setMem(0x0000, 0x2f);
+    cpu.setMem(0x0001, 0x37);
+    for (uint8_t b = 0; b < 4; b++) {
+        cpu.setMem(0xde00, b);
+        CHECK(cpu.getMem(0x8000) == b, "Magic Desk bank %u reads $%02x", b, cpu.getMem(0x8000));
+    }
+    ram[0x8000] = 0x5a;
+    cpu.setMem(0xde00, 0x80);
+    CHECK(cpu.getMem(0x8000) == 0x5a, "Magic Desk bit 7 did not take the cartridge off the bus");
+    // With the I/O banked out a write to $de00 is RAM, and switches nothing.
+    cpu.setMem(0x0001, 0x34);
+    cpu.setMem(0xde00, 0x02);
+    cpu.setMem(0x0001, 0x37);
+    CHECK(cpu.getMem(0x8000) == 0x5a, "a write to RAM at $de00 switched the bank");
+    // A reset puts it back in bank 0.
+    cpu.setMem(0xde00, 0x03);
+    cpu.initMemAndRegs();
+    CHECK(cpu.getMem(0x8000) == 0, "reset left Magic Desk in bank %u", cpu.getMem(0x8000));
+
+    std::string din = writeCrt("din", CrtImage::TYPE_DINAMIC, true, false,
+                               {{0, 0x8000, 0x2000, 0}, {1, 0x8000, 0x2000, 0}, {2, 0x8000, 0x2000, 0},
+                                {3, 0x8000, 0x2000, 0}});
+    CHECK(attach(cart, din), "Dinamic not attached");
+    cpu.getMem(0xde03);
+    CHECK(cpu.getMem(0x8000) == 3, "a read of $de03 did not select Dinamic bank 3");
+
+    std::string ef = writeCrt("ef", CrtImage::TYPE_EASYFLASH, false, true,
+                              {{0, 0x8000, 0x2000, 0}, {0, 0xa000, 0x2000, 0x40}, {1, 0x8000, 0x2000, 0},
+                               {1, 0xa000, 0x2000, 0x41}});
+    CHECK(attach(cart, ef), "EasyFlash not attached");
+    CHECK(cpu.getMem(0xe001) == 0x40, "EasyFlash did not start in Ultimax with ROMH bank 0");
+    cpu.setMem(0xde00, 1);
+    cpu.setMem(0xde02, 7);
+    CHECK((cpu.getMem(0x8000) == 1) && (cpu.getMem(0xa001) == 0x41), "EasyFlash 16K bank 1 not mapped");
+    cpu.setMem(0xdf42, 0x99);
+    CHECK(cpu.getMem(0xdf42) == 0x99, "EasyFlash RAM at $df00 did not keep its byte");
+
+    cpu.attachCartridge(nullptr);
+    cpu.initMemAndRegs();
+}
+
 int main()
 {
     printf("the C64's view of the VIC registers\n\n");
@@ -968,6 +1215,8 @@ int main()
     testStallCountsOnce();
     testStalledCliLetsIrqIn();
     testStalledSeiDelaysOnlyIrq();
+    testPla();
+    testBankSwitching();
 
     printf("\n%d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;

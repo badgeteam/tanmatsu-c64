@@ -15,6 +15,8 @@
 #include "HostC64Emu.hpp"
 #include "sid/sid.hpp"
 #include "drive/D64Disk.hpp"
+#include "Cartridge.hpp"
+#include "images/CrtImage.hpp"
 
 uint32_t hostRandomState = 0x12345678u;
 
@@ -136,6 +138,8 @@ static C64Emu   emu;
 static std::atomic<bool> running{true};
 static D64Disk           disk;
 static uint8_t           driveRom[Drive1541::ROM_SIZE];
+// --crt: in the expansion port from power on, as VICE's -cartcrt.
+static Cartridge         cartridge;
 
 // Disks to be swapped in later, for the multi load demos that stop and wait for
 // the next one. Each is its own D64Disk with its own fd, held for the whole run
@@ -241,6 +245,7 @@ int main(int argc, char** argv)
     const char* diskPath  = nullptr;
     const char* prgPath   = nullptr;
     const char* romPath   = nullptr;
+    const char* crtPath   = nullptr;
     bool        trueDrive = false;
     uint16_t    sysAddr   = 0;
     bool        autostart = false;
@@ -268,6 +273,7 @@ int main(int argc, char** argv)
             swapFrame[numSwapFrames++] = atol(argv[++i]);
         }
         else if (a == "--prg" && i + 1 < argc) prgPath = argv[++i];
+        else if (a == "--crt" && i + 1 < argc) crtPath = argv[++i];
         else if (a == "--drive-rom" && i + 1 < argc) romPath = argv[++i];
         else if (a == "--truedrive") trueDrive = true;
         else if (a == "--type" && i + 1 < argc) pendingKeys = argv[++i];
@@ -289,6 +295,7 @@ int main(int argc, char** argv)
                     "          [--disk d.d64] [--truedrive] [--drive-rom 1541.rom]\n"
                     "          [--disk2 next.d64 --swap-at N] ...\n"
                     "          [--prg p.prg] [--type \"LOAD*,8,1\\rRUN\\r\"]\n"
+                    "          [--crt cart.crt]   (a cartridge in the port from power on)\n"
                     "          [--sys addr] [--autostart] [--dumpmem out.bin]\n"
                     "          [--debugcart]   (a write to $d7ff exits with that value, as in VICE)\n"
                     "          [--skip N]   (leave N frames in every N+1 undrawn, as the badge does\n"
@@ -329,6 +336,25 @@ int main(int argc, char** argv)
         }
     }, sidModel);
     cpu.sidReadback.setModel(sidModel == SIDMODEL_6581);
+
+    // A cartridge is plugged in before power on, so the C64 starts from it.
+    if (crtPath != nullptr) {
+        CrtImage image;
+        if (!image.open(crtPath)) {
+            fprintf(stderr, "%s is not a C64 cartridge image\n", crtPath);
+            return 2;
+        }
+        if (!cartridge.load(image)) {
+            fprintf(stderr, "%s: hardware type %u (%s) is not supported, or its chips do not fit it\n", crtPath,
+                    (unsigned)image.hardwareType(), Cartridge::typeName(image.hardwareType()));
+            return 2;
+        }
+        cpu.attachCartridge(&cartridge);
+        cpu.initMemAndRegs();
+        fprintf(stderr, "%s attached: \"%s\", type %u (%s), %zu chip(s), EXROM %s GAME %s\n", crtPath,
+                cartridge.name().c_str(), (unsigned)cartridge.type(), Cartridge::typeName(cartridge.type()),
+                image.chips().size(), cartridge.exrom() ? "low" : "high", cartridge.game() ? "low" : "high");
+    }
 
     // Put a disk in the drive before anything starts running.
     if (diskPath != nullptr) {
@@ -461,10 +487,12 @@ int main(int argc, char** argv)
                 "     vicmem=$%04x screenmem=$%04x bitmap=$%04x charset=%s(+$%04x)\n",
                 d011, d016, d018, bmm ? "bitmap " : "text ", ecm ? "ecm " : "", mcm ? "multicolour" : "",
                 vic.vicmem, vic.screenmemstart, vic.bitmapstart,
-                (vic.charset >= charset_rom && vic.charset < charset_rom + 4096) ? "CHARROM" : "ram",
-                (unsigned)(vic.charset >= charset_rom && vic.charset < charset_rom + 4096
-                               ? vic.charset - charset_rom
-                               : vic.charset - ram));
+                (vic.charset >= charset_rom && vic.charset < charset_rom + 4096) ? "CHARROM"
+                : (vic.charset >= ram && vic.charset < ram + sizeof(ram))       ? "ram"
+                                                                                  : "cart ROMH",
+                (unsigned)(vic.charset >= charset_rom && vic.charset < charset_rom + 4096 ? vic.charset - charset_rom
+                           : (vic.charset >= ram && vic.charset < ram + sizeof(ram))   ? vic.charset - ram
+                                                                                       : 0));
     }
 
     // The text screen says more than the pixels do: if the machine booted, the

@@ -19,6 +19,7 @@
 
 #include <stdint.h>
 #include "C64Mouse.hpp"
+#include "Cartridge.hpp"
 #include "CIA.hpp"
 #include "CPU6502.hpp"
 #include "drive/Drive1541.hpp"
@@ -189,15 +190,27 @@ private:
   // Whether a write to the page goes straight to RAM: every page but visible
   // I/O, bytes 0 and 1 again excepted.
   bool writeRamPage[256] = {};
-  // The banking readPage and writeRamPage were built for, 0xff for none yet.
+  // The banking readPage and writeRamPage were built for, 0xff for none yet:
+  // the port's three banking bits, and a cartridge's lines as cartLines has
+  // them. VICE numbers the PLA's 32 configurations the same way.
   uint8_t mapConfig = 0xff;
-  // What each port-dependent region of readPage holds: for $a000 and $e000
-  // 0 RAM and 1 ROM, for $d000 0 RAM, 1 character ROM and 2 I/O.
+  // What each banked region of readPage holds, one of the MAP_ values below:
+  // $8000 (mapL), $a000, $d000, $e000, and the parts an Ultimax cartridge
+  // leaves unconnected, $1000-$7fff and $c000-$cfff (mapU).
+  uint8_t mapL = 0xff;
   uint8_t mapA = 0xff;
   uint8_t mapD = 0xff;
   uint8_t mapE = 0xff;
+  uint8_t mapU = 0xff;
   void remapMemory(bool full);
   uint8_t getMemSlow(uint16_t addr);
+  // The cartridge in the expansion port, or nullptr. cartLines is its EXROM
+  // line pulled low as bit 3 and GAME as bit 4, and ultimax is GAME alone.
+  Cartridge* cart      = nullptr;
+  uint8_t    cartLines = 0;
+  bool       ultimax   = false;
+  // Takes the cartridge's lines and banks into the page table.
+  void cartridgeChanged();
   // The 6510's port; see readPort().
   uint8_t  portDir       = 0;
   uint8_t  portData      = 0;
@@ -312,6 +325,12 @@ public:
   uint32_t clock() const { return lineStart + numofcycles; }
   // Whether $d000-$dfff shows the I/O chips, for the host build's debug cartridge.
   bool ioVisible() const { return bankDIO; }
+
+  // Puts a cartridge in the expansion port, or takes it out with nullptr.
+  // Only while the CPU is halted; the caller resets the C64 afterwards, as
+  // plugging one in needs. The cartridge must outlive its time in the port.
+  void attachCartridge(Cartridge* cartridge);
+  Cartridge* cartridge() const { return cart; }
 
   uint32_t numofcyclespersecond;
   std::atomic<uint16_t> adjustcycles;
