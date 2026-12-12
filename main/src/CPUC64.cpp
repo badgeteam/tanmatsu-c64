@@ -1110,6 +1110,7 @@ bool CPUC64::enableTrueDrive(uint8_t* romImage, DiskImage* image) {
     drive.reset();
     driveCycleDebt   = 0;
     driveUndue       = 0;
+    driveClockRest   = 0;
     trueDriveEnabled = true;
     ESP_LOGI(TAG, "true drive emulation on");
     return true;
@@ -1136,10 +1137,12 @@ void CPUC64::onAtnChanged() {
 // turn along the way.
 //
 // The 1541 runs at very nearly the same speed as the C64, so it earns a cycle
-// for every cycle the C64 spends. Following Frodo, the two are alternated an
-// instruction at a time rather than a cycle at a time: whichever has fallen
-// behind runs next. That is close enough for loaders that hand bytes back and
-// forth over the bus, and far cheaper than stepping both cycle by cycle.
+// for every cycle the C64 spends, and the 1.5% its clock is faster by at the
+// end of each line (emulateDriveCycles()). Following Frodo, the two are
+// alternated an instruction at a time rather than a cycle at a time:
+// whichever has fallen behind runs next. That is close enough for loaders
+// that hand bytes back and forth over the bus, and far cheaper than stepping
+// both cycle by cycle.
 void CPUC64::executeUntilCycle(uint8_t untilCycles) {
     bool withDrive = trueDriveEnabled && drive.ready();
 
@@ -1522,14 +1525,25 @@ uint8_t CPUC64::baNextHigh(uint8_t p) const {
 void CPUC64::emulateDriveCycles(unsigned int c64Cycles) {
     if (!trueDriveEnabled || !drive.ready()) return;
 
+    // The drive's clock is 1 MHz and a PAL C64's 985248 Hz, so the drive is
+    // owed 1.5% more cycles than the C64 spent: very nearly one more a line,
+    // 294 a frame. With one per C64 cycle, every revolution of the disk took
+    // 3 ms too long, and a fast loader's block came round 1% later than in
+    // VICE, which runs the drive on its own clock. (Frodo, which this follows
+    // otherwise, gives it one cycle per C64 cycle.)
+    driveClockRest += c64Cycles * (DRIVE_CLOCK_HZ - C64_CLOCK_HZ);
+    unsigned int extra = driveClockRest / C64_CLOCK_HZ;
+    driveClockRest -= extra * C64_CLOCK_HZ;
+    driveCycleDebt += static_cast<int>(extra);
+
     // What a spin left owing, short of the instruction that ended the line,
     // which the drive is not due until the next one, as it would not be
-    // without the spin either.
+    // without the spin either. The extra cycles are due now.
     payDriveDue();
 
     // Timers keep running even while the drive is parked, so an interrupt it
     // is waiting on still arrives.
-    drive.countTimers(c64Cycles);
+    drive.countTimers(c64Cycles + extra);
 }
 
 void CPUC64::cmd6502halt() {

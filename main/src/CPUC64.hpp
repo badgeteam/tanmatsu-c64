@@ -49,6 +49,12 @@ private:
   // only because the drive was left in a spin (Drive1541::spinning()), and is
   // paid wherever the drive is looked at.
   int  driveUndue = 0;
+  // The drive runs on its own 1 MHz clock, a little faster than a PAL C64's.
+  // What is left over, in C64 clock units, of the drive cycles owed beyond
+  // one per C64 cycle (see emulateDriveCycles()).
+  static constexpr uint32_t DRIVE_CLOCK_HZ = 1000000;
+  static constexpr uint32_t C64_CLOCK_HZ   = 985248;
+  uint32_t driveClockRest = 0;
   // Runs the drive until it has caught up with everything it is due.
   void payDriveDue() { driveCycleDebt = drive.catchUp(driveCycleDebt - driveUndue) + driveUndue; }
   // Set while an instruction runs whose wait for the VIC is already in

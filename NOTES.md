@@ -142,6 +142,23 @@ into the Tanmatsu skills.
   pages and I/O stay null and go the slow way. Source:
   `main/src/CPUC64.cpp` `remapMemory()`. Badge: no. Belongs: port-game
   `performance.md`.
+- A 1541 runs on a 1 MHz clock and a PAL C64 on 985248 Hz, so the drive
+  gets 1.5% more cycles than the C64: 19950 a frame, not 19656. Given one
+  per C64 cycle, a fast loader's blocks came 1% further apart than in VICE,
+  and a long load finished frames late. VICE models the ratio; Frodo does
+  not. Source: `main/src/CPUC64.cpp` `emulateDriveCycles()`,
+  `main/src/test/c64_test.cpp` `testDriveClock()` (branch colors-jam).
+  Badge: no, host build. Belongs: port-game `symptoms.md` (emulators).
+- Before hunting an emulator bug behind a jam that depends on load timing,
+  vary the reference emulator's drive speed. Colors by Lethargy (side 1)
+  jams because of a race in the demo: its frame interrupt saves A, X and Y
+  to fixed addresses before its re-entry check, and runs with I clear. When
+  the music and the effect overrun a frame, the second entry overwrites the
+  main program's saved registers. Whether that hits the main program in a
+  sensitive place depends on the frame in which a load ends. VICE at 300
+  rpm plays it. VICE at 299 rpm failed the same way in one run of two.
+  Source: `CLAUDE.md`, "Colors by Lethargy". Badge: yes, the same jam.
+  Belongs: port-game `diagnostics.md` (reference emulators).
 
 ## Where we are (2026-12-12, end of day)
 

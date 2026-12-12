@@ -1162,6 +1162,57 @@ static void testPla()
     cpu.setMem(0x0001, 0x37);
 }
 
+// The drive's clock is 1 MHz and a PAL C64's 985248 Hz, so in one PAL frame,
+// 312 lines of 63 cycles, the drive runs 19950 cycles, not 19656. It was given
+// one cycle for each of the C64's, so every revolution of the disk took 3 ms
+// too long: a fast loader's blocks came 1% further apart than in VICE, and a
+// load of a few seconds finished frames late. Both the drive's CPU and its
+// timers have to get the cycles.
+static void testDriveClock()
+{
+    printf("the drive runs on its own 1 MHz clock\n");
+    // C000  a9 ff     lda #$ff
+    // C002  8d 04 18  sta $1804   ; VIA 1 timer 1 latch
+    // C005  8d 05 18  sta $1805   ; and the counter, from $ffff
+    // C008  e6 00     inc $00     ; 5   a 16 bit count of the loop
+    // C00A  d0 fc     bne $c008   ; 3   8 cycles a pass, 15 when it carries
+    // C00C  e6 01     inc $01
+    // C00E  4c 08 c0  jmp $c008
+    static uint8_t rom[16384];
+    memset(rom, 0xea, sizeof(rom));
+    const uint8_t code[] = {0xa9, 0xff, 0x8d, 0x04, 0x18, 0x8d, 0x05, 0x18, 0xe6, 0x00,
+                            0xd0, 0xfc, 0xe6, 0x01, 0x4c, 0x08, 0xc0};
+    memcpy(rom, code, sizeof(code));
+    rom[0x3ffc] = 0x00;  // reset vector $c000
+    rom[0x3ffd] = 0xc0;
+    CHECK(cpu.enableTrueDrive(rom, nullptr), "the drive would not start");
+
+    // The C64 goes round JMP PROG while the drive counts, a frame's lines.
+    ram[PROG]     = 0x4c;
+    ram[PROG + 1] = PROG & 0xff;
+    ram[PROG + 2] = PROG >> 8;
+    setLine(0x10, 0x100);
+    cpu.setPC(PROG);
+    cpu.numofcycles = 0;
+    for (int line = 0; line < 312; line++) {
+        cpu.executeUntilCycle(63);
+        cpu.emulateDriveCycles(63);
+        cpu.numofcycles = (cpu.numofcycles > 63) ? cpu.numofcycles - 63 : 0;
+    }
+
+    // The loop's count back to cycles: 8 a pass, 7 more each time it carries.
+    unsigned passes = cpu.drive.getMem(0x00) | (cpu.drive.getMem(0x01) << 8);
+    unsigned ran    = 8 + passes * 8 + (passes / 256) * 7;
+    CHECK((ran > 19950 - 24) && (ran < 19950 + 16), "the drive ran %u cycles in a frame, not 19950", ran);
+    // Timer 1 started from $ffff. The timers are brought up to date at the
+    // end of each line, so it counted the whole of the first one.
+    unsigned left    = cpu.drive.getMem(0x1804) | (cpu.drive.getMem(0x1805) << 8);
+    unsigned counted = 0xffff - left;
+    CHECK((counted > 19950 - 8) && (counted < 19950 + 8), "the drive's timer counted %u cycles in a frame, not 19950",
+          counted);
+    cpu.disableTrueDrive();
+}
+
 static void testBankSwitching()
 {
     printf("cartridge banks switched through I/O 1\n");
@@ -1249,6 +1300,7 @@ int main()
     testStalledSeiDelaysOnlyIrq();
     testPla();
     testBankSwitching();
+    testDriveClock();
 
     printf("\n%d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
