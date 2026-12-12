@@ -553,6 +553,44 @@ static void testSpeedZones()
     }
 }
 
+static void testStepperPhaseIsAbsolute()
+{
+    printf("Drive: each stepper phase holds the head on fixed half tracks, as on hardware\n");
+    MemDisk   disk;
+    Drive1541 drive;
+    IecLines  lines;
+    drive.setLines(&lines);
+    drive.setDisk(&disk);
+    drive.reset();
+    CHECK(drive.disk().currentHalfTrack() == 36, "head did not start on track 18");
+
+    // The DOS writes port B before it sets the DDR. The pins it leaves as
+    // inputs float high, so the motor line and both phase lines are up, and
+    // the head is pulled from 18 to 18.5. VICE does the same.
+    drive.setMem(0x1c00, 0x00);
+    CHECK(drive.disk().currentHalfTrack() == 37, "floating phase lines did not pull the head to 18.5");
+    // With the DDR set the motor is off, and the stepper with it.
+    drive.setMem(0x1c02, 0x6f);
+    CHECK(drive.disk().currentHalfTrack() == 37, "the head moved with the motor off");
+    // The motor on with phase 0 pulls the head to the next phase 0 position.
+    drive.setMem(0x1c00, 0x04);
+    CHECK(drive.disk().currentHalfTrack() == 38, "phase 0 did not hold the head on track 19");
+
+    // Stepping out from there, the DOS reaches track 18 on phase 2.
+    drive.setMem(0x1c00, 0x07);
+    drive.setMem(0x1c00, 0x06);
+    CHECK(drive.disk().currentHalfTrack() == 36, "two steps out did not reach track 18");
+
+    // A loader that writes the phase it works out from the track, as
+    // Bitfire does, must find the head where it thinks it is: phase 2 on
+    // track 18 moves nothing, and two steps out from it reach track 17.
+    drive.setMem(0x1c00, 0x06);
+    CHECK(drive.disk().currentHalfTrack() == 36, "rewriting the phase the head is on moved it");
+    drive.setMem(0x1c00, 0x05);
+    drive.setMem(0x1c00, 0x04);
+    CHECK(drive.disk().currentHalfTrack() == 34, "stepping out from phase 2 did not reach track 17");
+}
+
 static void testDriveMemoryMap()
 {
     printf("Drive: RAM mirrors, and the VIAs sit where the ROM expects\n");
@@ -1124,6 +1162,7 @@ int main()
     testGarbledTrackIsNotWrittenBack();
     testSpeedZones();
     testDriveMemoryMap();
+    testStepperPhaseIsAbsolute();
     testDriveCpuRuns();
     testDriveCpuWritesTheHead();
     testDriveCpuCycleAccounting();
