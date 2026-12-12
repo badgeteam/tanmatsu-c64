@@ -380,7 +380,7 @@ void VIC::drawIdleMode(uint8_t bgColor, uint8_t line, uint8_t dx, bool ecm, bool
     shiftDx(dx, bgcol, idx);
     uint16_t xp = dx;
     if (stdidle) {
-        uint8_t  data = ram[vicmem + (ecm ? 0x39ff : 0x3fff)];
+        uint8_t  data = vicRead(vicmem, ecm ? 0x39ff : 0x3fff);
         uint16_t col  = tftColorFromC64ColorArr[0];
         drawByteStdData(data, idx, xp, col, bgcol, 0);
         drawOnly38ColsFrame(idx - 8 - dx);
@@ -389,7 +389,7 @@ void VIC::drawIdleMode(uint8_t bgColor, uint8_t line, uint8_t dx, bool ecm, bool
         }
         drawByteStdData(data, idx, xp, col, bgcol, dx);
     } else {
-        uint8_t  data = ram[vicmem + 0x3fff];
+        uint8_t  data = vicRead(vicmem, 0x3fff);
         uint16_t tftColArr[4];
         tftColArr[0] = bgcol;
         tftColArr[1] = tftColorFromC64ColorArr[0];
@@ -788,6 +788,9 @@ void VIC::advanceSprites()
     memcpy(mc, mcbase, sizeof(mc));
     spDisp &= spDma;
     const uint8_t* ptrs = ram + screenmemstart + 0x3f8;
+    if (__builtin_expect(ultimaxRom != nullptr, 0) && ((screenmemstart & 0x3000) == 0x3000)) {
+        ptrs = ultimaxRom + (screenmemstart & 0x0c00) + 0x3f8;
+    }
     i = 0;
     for (uint8_t b = spDma; b != 0; b >>= 1, i++) {
         if (!(b & 1)) {
@@ -800,8 +803,8 @@ void VIC::advanceSprites()
         // The three bytes are in the same 64 byte block, so vicRead() for
         // the first says where all three are.
         uint16_t       ptr = ptrs[i] << 6;
-        const uint8_t* blk = (((vicmem & 0x4000) == 0) && ((ptr & 0x3000) == 0x1000)) ? chrom + (ptr & 0x0fc0)
-                                                                                      : ram + vicmem + ptr;
+        uint16_t       at  = vicmem + ptr;
+        const uint8_t* blk = ((at & romMask) == romMatch) ? romBase + (ptr & 0x0fc0) : ram + at;
         uint8_t        n   = mc[i];
         spData[i][0]       = blk[n];
         spData[i][1]       = blk[(n + 1) & 0x3f];
@@ -1388,6 +1391,7 @@ void VIC::init(uint8_t* ram, uint8_t* charrom, SID* sid)
     }
     this->ram   = ram;
     this->chrom = charrom;
+    setUltimaxRom(nullptr);
     this->sid   = sid;
 
     // allocate bitmap memory to be transfered to LCD
@@ -1915,7 +1919,7 @@ void VIC::drawIdleRow(uint16_t* row)
     bool     mcm   = vicreg[0x16] & 16;
     uint16_t bg    = tftColorFromC64ColorArr[vicreg[0x21] & 15];
     uint16_t black = tftColorFromC64ColorArr[0];
-    uint8_t  data  = ram[vicmem + (ecm ? 0x39ff : 0x3fff)];
+    uint8_t  data  = vicRead(vicmem, ecm ? 0x39ff : 0x3fff);
     bool     std   = (!bmm) && !(ecm && mcm);
     bool     mc    = bmm && mcm && (!ecm);
     uint16_t px[8];
@@ -2240,11 +2244,28 @@ void IRAM_ATTR VIC::drawRasterline()
 // character ROM showing through at $1000-$1fff of banks 0 and 2.
 uint8_t VIC::vicRead(uint16_t bank, uint16_t addr)
 {
-    uint16_t a = addr & 0x3fff;
-    if (((bank & 0x4000) == 0) && ((a & 0x3000) == 0x1000)) {
-        return chrom[a & 0x0fff];
+    uint16_t a = bank + (addr & 0x3fff);
+    if ((a & romMask) == romMatch) {
+        return romBase[a & 0x0fff];
     }
-    return ram[bank + a];
+    return ram[a];
+}
+
+// The character ROM shows through at $1000-$1fff of banks 0 and 2. In
+// Ultimax mode it does not, and ROMH's upper half is at $3000-$3fff of every
+// bank instead (VICE's fetch_phi1(), vicii-fetch.c).
+void VIC::setUltimaxRom(uint8_t* rom)
+{
+    ultimaxRom = rom;
+    if (rom != nullptr) {
+        romBase  = rom;
+        romMask  = 0x3000;
+        romMatch = 0x3000;
+    } else {
+        romBase  = chrom;
+        romMask  = 0x7000;
+        romMatch = 0x1000;
+    }
 }
 
 // The fetch in the first half of a cycle, worked out when it is asked for:

@@ -28,6 +28,7 @@
 #include "string.h"
 #include <string>
 #include "images/CbmImage.hpp"
+#include "images/CrtImage.hpp"
 #include "images/D64Image.hpp"
 #include "images/T64Image.hpp"
 #include <fcntl.h>
@@ -191,6 +192,9 @@ bool ExternalCmds::loadFileFromPath(const char* fullpath) {
     }
     if (format == ImageFormat::PRG) {
         return loadPrgFromPath(fullpath);
+    }
+    if (format == ImageFormat::CRT) {
+        return attachCartridgeFromPath(fullpath);
     }
 
     ESP_LOGE(TAG, "unsupported file type: %s", fullpath);
@@ -478,6 +482,55 @@ bool ExternalCmds::loadPrgFromPath(const char* fullpath) {
     c64emu->cpu.exeSubroutine(action_addr, fileloaded ? 1 : 0, 0, 0);
     c64emu->cpu.cpuhalted = false;
     return fileloaded;
+}
+
+bool ExternalCmds::attachCartridgeFromPath(const char* fullpath) {
+    CrtImage image;
+    if (!image.open(fullpath)) {
+        ESP_LOGE(TAG, "%s is not a C64 cartridge image", fullpath);
+        return false;
+    }
+    if (!Cartridge::supported(image.hardwareType())) {
+        ESP_LOGE(TAG, "%s: cartridge type %u is not supported", fullpath,
+                 static_cast<unsigned>(image.hardwareType()));
+        return false;
+    }
+
+    // The CPU reads straight out of the cartridge's ROM, so it is stopped,
+    // and given a moment to finish the instruction it was in, before the old
+    // ROM is let go.
+    c64emu->cpu.cpuhalted = true;
+    vTaskDelay(20 / portTICK_PERIOD_MS);
+    c64emu->cpu.attachCartridge(nullptr);
+    bool ok = cartridge.load(image);
+    if (ok) {
+        c64emu->cpu.attachCartridge(&cartridge);
+        ESP_LOGI(TAG, "cartridge \"%s\" (%s) attached from %s", cartridge.name().c_str(),
+                 Cartridge::typeName(cartridge.type()), fullpath);
+    } else {
+        ESP_LOGE(TAG, "%s: the chips do not fit a %s cartridge, or there is no memory for it", fullpath,
+                 Cartridge::typeName(image.hardwareType()));
+    }
+    // The VIC first, so the CPU's reset points it at what an Ultimax
+    // cartridge shows it.
+    c64emu->cpu.vic->initVarsAndRegs();
+    c64emu->cpu.initMemAndRegs();
+    c64emu->cpu.cia1.init(true);
+    c64emu->cpu.cia2.init(false);
+    c64emu->cpu.cpuhalted = false;
+    return ok;
+}
+
+void ExternalCmds::detachCartridge() {
+    c64emu->cpu.cpuhalted = true;
+    vTaskDelay(20 / portTICK_PERIOD_MS);
+    c64emu->cpu.attachCartridge(nullptr);
+    cartridge.unload();
+    c64emu->cpu.vic->initVarsAndRegs();
+    c64emu->cpu.initMemAndRegs();
+    c64emu->cpu.cia1.init(true);
+    c64emu->cpu.cia2.init(false);
+    c64emu->cpu.cpuhalted = false;
 }
 
 void ExternalCmds::reset() {

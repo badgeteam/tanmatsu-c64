@@ -35,7 +35,8 @@ SID_SRCS    = sid_test.cpp ../sid/SidReadback.cpp ../sid/sid.cpp
 C64_SRCS    = c64_test.cpp ../CPUC64.cpp ../C64Mouse.cpp ../VIC.cpp ../CIA.cpp ../CPU6502.cpp \
               ../Joystick.cpp ../drive/Drive1541.cpp ../drive/DiskController.cpp ../drive/Gcr.cpp \
               ../drive/Via6522.cpp ../drive/D64Disk.cpp ../drive/CbmDos.cpp ../drive/IecBus.cpp \
-              ../menuoverlay/MenuDataStore.cpp ../sid/sid.cpp ../sid/SidReadback.cpp
+              ../menuoverlay/MenuDataStore.cpp ../sid/sid.cpp ../sid/SidReadback.cpp \
+              ../Cartridge.cpp ../images/CrtImage.cpp
 C64_FLAGS   = $(VIC_FLAGS) -I../drive -pthread
 
 .PHONY: run klaus cycles vic mouse c64 sid clean
@@ -68,7 +69,7 @@ mouse_test: $(MOUSE_SRCS) ../C64Mouse.hpp
 c64: c64_test
 	./c64_test
 
-c64_test: $(C64_SRCS) ../CPUC64.hpp ../VIC.hpp ../CPU6502.hpp
+c64_test: $(C64_SRCS) ../CPUC64.hpp ../VIC.hpp ../CPU6502.hpp ../Cartridge.hpp ../images/CrtImage.hpp
 	$(CXX) $(C64_FLAGS) -o $@ $(C64_SRCS)
 
 sid: sid_test

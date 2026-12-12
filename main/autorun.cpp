@@ -244,6 +244,12 @@ void load(C64Emu& emu, const std::string& what)
             ext->waitForReady(8000);
             ext->loadFileFromPath(path.c_str());
             break;
+        case ImageFormat::CRT:
+            // The cartridge resets the C64 and starts by itself.
+            if (!ext->attachCartridgeFromPath(path.c_str())) {
+                ESP_LOGE(TAG, "AUTORUN: could not attach %s", path.c_str());
+            }
+            break;
         case ImageFormat::D64:
             ext->reset();
             ext->waitForReady(8000);

@@ -45,8 +45,8 @@ Since the menu structure is still being developed, I'm going to not document mor
 | **.PRG** | Full. Loaded straight into memory.                               |
 | **.T64** | Full. Pick a program from the tape container.                    |
 | **.D64** | Mountable as drive 8, with loading and saving, or a real 1541.   |
+| **.CRT** | Most game cartridges. See [Cartridges](#cartridges).             |
 | .TAP     | Not supported, needs datasette emulation.                        |
-| .CRT     | Not supported, needs cartridge ROM banking.                      |
 
 ### Loading files
 
@@ -63,6 +63,39 @@ Since the menu structure is still being developed, I'm going to not document mor
   the root of the disk rather than a `c64prg` directory.
 
 - When the C64 screen shows again, type the command 'run' and press enter.
+
+### Cartridges
+
+Picking a .crt puts the cartridge in the expansion port and resets the C64,
+which then starts from it, as switching on with a cartridge plugged in does.
+'Reset C64' leaves the cartridge in. 'Remove cartridge and reset' in the main
+menu takes it out and starts the C64 again without it.
+
+These cartridge types work:
+
+| Type | Number | Examples |
+| --- | --- | --- |
+| Normal 8K, 16K and Ultimax | 0 | Most early game cartridges, MAX Machine games |
+| Simons' BASIC | 4 | Simons' BASIC |
+| Ocean | 5 | Batman, Robocop 2, Shadow of the Beast, Terminator 2 |
+| Fun Play, Power Play | 7 | Fun Play, Power Play compilations |
+| C64 Game System, System 3 | 15 | C64GS 4 in 1 |
+| Dinamic | 17 | Narco Police, Satan |
+| Magic Desk, Domark, HES Australia | 19 | Magic Desk, and many single file game conversions |
+| EasyFlash | 32 | EasyFlash games and conversions, read only |
+
+The number is the hardware type in the .crt header. Other types are refused
+with a message in the log, and the C64 keeps the cartridge it had. These do
+not work:
+
+- **Freezers** (Action Replay, Final Cartridge, Retro Replay and the like):
+  they need the freeze button, their own RAM and NMI logic.
+- **Writing to an EasyFlash.** The flash is read only here, so a game that
+  saves to its cartridge cannot.
+- **REU, GeoRAM** and other RAM expansions.
+- **Ultimax bitmaps from ROM.** In Ultimax mode the VIC takes the character
+  set, the screen and sprites from the cartridge's upper 4K as it should, but
+  a bitmap there still comes from RAM.
 
 ### Two ways to use a .d64
 
@@ -322,9 +355,9 @@ calls, so they can be built and run on a normal machine without ESP-IDF:
 
 ```bash
 make test                           # all of the suites below
-make -C main/src/images/test run    # .t64 and .d64 parsing
+make -C main/src/images/test run    # .t64, .d64 and .crt parsing
 make -C main/src/drive/test run     # CBM DOS, GCR and the 1541 hardware
-make -C main/src/test run           # the 6502 itself
+make -C main/src/test run           # the 6502, the VIC, and the C64 between them
 make -C components/hidhost/test_native test   # what a gamepad becomes as a joystick
 ```
 
@@ -361,7 +394,13 @@ make -C host -j8
 ```
 
 It reads the C64 ROMs from `--rom-dir`, by default a VICE install's
-`/usr/share/vice/C64`.
+`/usr/share/vice/C64`. `--crt cart.crt` starts with a cartridge in the port,
+and `--debugcart` ends the run with the value a program writes to `$d7ff`, as
+VICE's `-debugcart` does, so a cartridge test can report pass or fail:
+
+```bash
+./host/c64host --frames 400 --debugcart --crt 8kgame.crt --screenshot out.ppm
+```
 
 ## Upload to the Tanmatsu
 
@@ -415,6 +454,7 @@ based on. Ranzbak ported it to the Konsool and Tanmatsu for Badge.Team in 2025.
 | 1541: track sizes, stepper, disk swap timing | VICE, `src/drive/rotation.c` and friends |
 | Directory layout, status messages, CBM DOS error texts | VICE, `vdrive-dir.c`, `vdrive-command.c` |
 | 1351 mouse and KoalaPad | VICE, `src/joyport/mouse.c`, `mouse_1351.c` |
+| Cartridges: the PLA's memory map, bank switching per type | VICE, `src/c64/c64meminit.c`, `src/c64/cart/*.c` |
 | Keyboard map | The PETSCIIBOARD keymap for VICE by Perifractic's Retro Recipes |
 | Malformed .t64 handling | [t64fix](https://github.com/Compyx/t64fix) |
 | USB gamepad report parser | [konsool-HID](https://github.com/annejan/konsool-HID), MIT |

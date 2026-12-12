@@ -89,6 +89,9 @@ void LoadMenu::openFile(const std::string& filename)
         case ImageFormat::D64:
             openImage(filename);
             break;
+        case ImageFormat::CRT:
+            attachCartridge(filename);
+            break;
         default:
             ESP_LOGE(TAG, "cannot load %s", filename.c_str());
             break;
@@ -106,6 +109,15 @@ void LoadMenu::loadPrg(const std::string& filename)
     ext->loadFile(filename.c_str());
     vTaskDelay(1000 / portTICK_PERIOD_MS);
     menuController->hide();
+}
+
+// A cartridge goes in the port and the C64 starts from it, so there is
+// nothing to wait for and nothing to type.
+void LoadMenu::attachCartridge(const std::string& filename)
+{
+    if (c64emu->externalCmds.attachCartridgeFromPath(SDCard::fullPath(filename.c_str()).c_str())) {
+        menuController->hide();
+    }
 }
 
 void LoadMenu::openImage(const std::string& filename)

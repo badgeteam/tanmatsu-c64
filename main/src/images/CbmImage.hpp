@@ -30,6 +30,7 @@ enum class ImageFormat {
     PRG,  // raw program, 2 byte load address followed by data
     T64,  // C64S tape container
     D64,  // 1541 disk image
+    CRT,  // cartridge image, attached rather than loaded
 };
 
 // Returns the format implied by the file name extension (case insensitive).

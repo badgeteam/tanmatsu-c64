@@ -1,5 +1,5 @@
 /*
- Host side tests for the T64 and D64 readers.
+ Host side tests for the T64, D64 and CRT readers.
 
  The readers deliberately depend on nothing but POSIX file calls, so they can
  be built and exercised on a normal machine instead of only on the badge.
@@ -16,6 +16,7 @@
 #include "../CbmImage.hpp"
 #include "../D64Image.hpp"
 #include "../T64Image.hpp"
+#include "../CrtImage.hpp"
 
 static int failures = 0;
 static int checks   = 0;
@@ -493,6 +494,166 @@ static void testD64CircularChain()
     CHECK(true, "returned from a circular chain");
 }
 
+/* ------------------------------------------------------------------ CRT -- */
+
+static void putBe16(std::vector<uint8_t>& v, size_t off, uint16_t val)
+{
+    v[off]     = static_cast<uint8_t>(val >> 8);
+    v[off + 1] = static_cast<uint8_t>(val & 0xff);
+}
+
+static void putBe32(std::vector<uint8_t>& v, size_t off, uint32_t val)
+{
+    v[off]     = static_cast<uint8_t>(val >> 24);
+    v[off + 1] = static_cast<uint8_t>((val >> 16) & 0xff);
+    v[off + 2] = static_cast<uint8_t>((val >> 8) & 0xff);
+    v[off + 3] = static_cast<uint8_t>(val & 0xff);
+}
+
+// A .crt header as cartconv writes it. Everything in a .crt is big endian.
+static std::vector<uint8_t> crtHeader(uint16_t type, uint8_t exrom, uint8_t game, const char* name,
+                                      uint32_t hdrLen = 0x40)
+{
+    std::vector<uint8_t> v(0x40, 0);
+    memcpy(v.data(), "C64 CARTRIDGE   ", 16);
+    putBe32(v, 0x10, hdrLen);
+    putBe16(v, 0x14, 0x0100);
+    putBe16(v, 0x16, type);
+    v[0x18] = exrom;
+    v[0x19] = game;
+    memcpy(v.data() + 0x20, name, strlen(name));
+    return v;
+}
+
+// Appends a CHIP packet whose data is `size` bytes of `fill`, with the bank
+// number in the first byte so a test can tell the chips apart.
+static void addChip(std::vector<uint8_t>& v, uint16_t bank, uint16_t load, uint16_t size, uint8_t fill,
+                    uint16_t chipType = 0)
+{
+    size_t at = v.size();
+    v.resize(at + 0x10 + size, fill);
+    memcpy(v.data() + at, "CHIP", 4);
+    putBe32(v, at + 4, 0x10 + size);
+    putBe16(v, at + 8, chipType);
+    putBe16(v, at + 10, bank);
+    putBe16(v, at + 12, load);
+    putBe16(v, at + 14, size);
+    v[at + 0x10] = static_cast<uint8_t>(bank);
+}
+
+static void testCrtNormal()
+{
+    printf("CRT: an 8K cartridge\n");
+    std::vector<uint8_t> v = crtHeader(0, 0, 1, "TEST CART");
+    addChip(v, 0, 0x8000, 0x2000, 0xaa);
+    std::string path = tmpPath("8k.crt");
+    writeFile(path, v);
+
+    CrtImage crt;
+    CHECK(crt.open(path.c_str()), "8K cartridge did not open");
+    CHECK(crt.hardwareType() == 0, "type %u", crt.hardwareType());
+    CHECK(crt.version() == 0x0100, "version $%04x", crt.version());
+    CHECK(crt.exromActive() && !crt.gameActive(), "lines not read as EXROM low, GAME high");
+    CHECK(crt.name() == "TEST CART", "name '%s'", crt.name().c_str());
+    CHECK(crt.chips().size() == 1, "%zu chips", crt.chips().size());
+    if (crt.chips().size() == 1) {
+        const CrtChip& c = crt.chips()[0];
+        CHECK(c.loadAddr == 0x8000 && c.size == 0x2000 && c.bank == 0 && c.offset == 0x50,
+              "chip at $%04x size $%04x bank %u offset $%x", c.loadAddr, c.size, c.bank, c.offset);
+        std::vector<uint8_t> data(c.size);
+        CHECK(crt.readChip(0, data.data()), "chip data not read");
+        CHECK(data[0] == 0 && data[1] == 0xaa && data[0x1fff] == 0xaa, "chip data wrong");
+    }
+    CHECK(!crt.readChip(1, nullptr), "read a chip that is not there");
+}
+
+static void testCrtBanks()
+{
+    printf("CRT: a banked cartridge, and a 16K chip\n");
+    std::vector<uint8_t> v = crtHeader(32, 1, 0, "EASYFLASH");
+    for (uint16_t b = 0; b < 4; b++) {
+        addChip(v, b, 0x8000, 0x2000, 0x10 + b, 2);
+        addChip(v, b, 0xa000, 0x2000, 0x20 + b, 2);
+    }
+    addChip(v, 4, 0x8000, 0x4000, 0x30);
+    std::string path = tmpPath("banks.crt");
+    writeFile(path, v);
+
+    CrtImage crt;
+    CHECK(crt.open(path.c_str()), "banked cartridge did not open");
+    CHECK(crt.hardwareType() == 32, "type %u", crt.hardwareType());
+    CHECK(!crt.exromActive() && crt.gameActive(), "Ultimax lines not read");
+    CHECK(crt.chips().size() == 9, "%zu chips", crt.chips().size());
+    if (crt.chips().size() == 9) {
+        CHECK(crt.chips()[3].bank == 1 && crt.chips()[3].loadAddr == 0xa000 && crt.chips()[3].type == 2,
+              "fourth chip wrong");
+        CHECK(crt.chips()[8].size == 0x4000, "16K chip size $%04x", crt.chips()[8].size);
+        std::vector<uint8_t> data(0x4000);
+        CHECK(crt.readChip(5, data.data()) && data[0] == 2 && data[1] == 0x22, "bank 2's ROMH not read back");
+        CHECK(crt.readChip(8, data.data()) && data[0x3fff] == 0x30, "16K chip not read back");
+    }
+}
+
+static void testCrtLenient()
+{
+    printf("CRT: a short header length, and padding after a chip\n");
+    // Some old tools wrote $20 for the header length; the chips are at $40
+    // all the same.
+    std::vector<uint8_t> v = crtHeader(0, 0, 0, "OLD TOOL", 0x20);
+    addChip(v, 0, 0x8000, 0x4000, 0x55);
+    // A packet may hold more than its data: the next chip is found by the
+    // packet length, not the data size.
+    putBe32(v, 0x44, 0x10 + 0x4000 + 0x10);
+    v.resize(v.size() + 0x10, 0xee);
+    addChip(v, 1, 0xe000, 0x2000, 0x66);
+    std::string path = tmpPath("lenient.crt");
+    writeFile(path, v);
+
+    CrtImage crt;
+    CHECK(crt.open(path.c_str()), "short header length refused");
+    CHECK(crt.chips().size() == 2, "%zu chips", crt.chips().size());
+    if (crt.chips().size() == 2) {
+        CHECK(crt.chips()[1].loadAddr == 0xe000 && crt.chips()[1].bank == 1, "second chip not found after padding");
+    }
+}
+
+static void testCrtRejects()
+{
+    printf("CRT: broken files are refused\n");
+    CrtImage crt;
+
+    std::vector<uint8_t> magic = crtHeader(0, 0, 1, "X");
+    memcpy(magic.data(), "C128 CARTRIDGE  ", 16);
+    addChip(magic, 0, 0x8000, 0x2000, 0);
+    writeFile(tmpPath("magic.crt"), magic);
+    CHECK(!crt.open(tmpPath("magic.crt").c_str()), "C128 cartridge accepted");
+
+    std::vector<uint8_t> none = crtHeader(0, 0, 1, "X");
+    writeFile(tmpPath("none.crt"), none);
+    CHECK(!crt.open(tmpPath("none.crt").c_str()), "cartridge with no chips accepted");
+
+    std::vector<uint8_t> cut = crtHeader(0, 0, 1, "X");
+    addChip(cut, 0, 0x8000, 0x2000, 0);
+    cut.resize(cut.size() - 1);
+    writeFile(tmpPath("cut.crt"), cut);
+    CHECK(!crt.open(tmpPath("cut.crt").c_str()), "chip data cut short accepted");
+
+    std::vector<uint8_t> wrap = crtHeader(0, 1, 0, "X");
+    addChip(wrap, 0, 0xf000, 0x2000, 0);
+    writeFile(tmpPath("wrap.crt"), wrap);
+    CHECK(!crt.open(tmpPath("wrap.crt").c_str()), "chip past $ffff accepted");
+
+    std::vector<uint8_t> big = crtHeader(0, 0, 1, "X");
+    addChip(big, 0, 0x8000, 0x2000, 0);
+    putBe16(big, 0x4e, 0x3000);  // more data than the packet holds
+    writeFile(tmpPath("big.crt"), big);
+    CHECK(!crt.open(tmpPath("big.crt").c_str()), "chip larger than its packet accepted");
+
+    writeFile(tmpPath("tiny.crt"), std::vector<uint8_t>(0x20, 0));
+    CHECK(!crt.open(tmpPath("tiny.crt").c_str()), "file shorter than a header accepted");
+    CHECK(!crt.open(tmpPath("does-not-exist.crt").c_str()), "missing file accepted");
+}
+
 /* ---------------------------------------------------------------- misc -- */
 
 static void testFormatDetection()
@@ -502,6 +663,8 @@ static void testFormatDetection()
     CHECK(imageFormatFromName("GAME.PRG") == ImageFormat::PRG, "PRG uppercase");
     CHECK(imageFormatFromName("tape.t64") == ImageFormat::T64, "t64");
     CHECK(imageFormatFromName("disk.D64") == ImageFormat::D64, "D64 uppercase");
+    CHECK(imageFormatFromName("game.crt") == ImageFormat::CRT, "crt");
+    CHECK(imageFormatFromName("GAME.CRT") == ImageFormat::CRT, "CRT uppercase");
     CHECK(imageFormatFromName("readme.txt") == ImageFormat::UNKNOWN, "txt");
     CHECK(imageFormatFromName("noextension") == ImageFormat::UNKNOWN, "no extension");
 }
@@ -624,6 +787,10 @@ int main()
     testD64SplatAndRejects();
     testD64Overflow();
     testD64CircularChain();
+    testCrtNormal();
+    testCrtBanks();
+    testCrtLenient();
+    testCrtRejects();
 
     printf("\n%d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
