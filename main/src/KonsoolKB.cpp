@@ -17,7 +17,9 @@
 #include "menuoverlay/MenuTypes.hpp"
 extern "C" {
 #include <esp_log.h>
+#include <esp_timer.h>
 #include "bsp/audio.h"
+#include "bsp/device.h"
 #include "bsp/input.h"
 #include "hid_gamepad_c64.h"
 #include "hid_mouse.h"
@@ -225,6 +227,12 @@ void KonsoolKB::handleKeyPress()
             case INPUT_EVENT_TYPE_NAVIGATION: {
                 break;
             }
+            case INPUT_EVENT_TYPE_ACTION: {
+                if (event.args_action.type == BSP_INPUT_ACTION_TYPE_POWER_BUTTON && event.args_action.state) {
+                    handlePowerButton();
+                }
+                break;
+            }
             default:
                 break;
         }
@@ -234,6 +242,24 @@ void KonsoolKB::handleKeyPress()
 
     // A USB drive can come or go while its listing is on screen.
     menuController->poll();
+}
+
+// The power button opens the menu, as on the Amiga port. Pressed while the
+// menu is open, or twice within POWER_TWICE_US, it goes back to the launcher.
+void KonsoolKB::handlePowerButton()
+{
+    static const int64_t POWER_TWICE_US = 1500000;
+    static int64_t       lastPress      = 0;
+
+    int64_t now   = esp_timer_get_time();
+    bool    twice = (lastPress != 0) && (now - lastPress < POWER_TWICE_US);
+    lastPress     = now;
+    if (menuController->getVisible() || twice) {
+        ESP_LOGI(TAG, "Power button: back to the launcher");
+        bsp_device_restart_to_launcher();
+        return;
+    }
+    menuController->show();
 }
 
 void KonsoolKB::handleGamepadMenuInput()
