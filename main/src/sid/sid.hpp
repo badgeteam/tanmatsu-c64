@@ -18,16 +18,6 @@ typedef void (*AudioCallback)(int16_t* samples, size_t num_samples);
 // 16000.0 //(Soldier of Fortune, 2nd Reality, Alliance, X-tra energy, Jackal,
 // Sanxion, Ultravox, Hard Track, Swing, Myth, LN3, etc.)
 #define CLOCK_RATIO_DEFAULT (C64_PAL_CPUCLK / DEFAULT_SAMPLERATE)
-#define VCR_SHUNT_6581 \
-    1500  // kOhm //cca 1.5 MOhm Rshunt across VCR FET drain and source (causing
-          // 220Hz bottom cutoff with 470pF integrator capacitors in old C64)
-#define VCR_FET_TRESHOLD \
-    192                 // Vth (on cutoff numeric range 0..2048) for the VCR cutoff-frequency
-                        // control FET below which it doesn't conduct
-#define CAP_6581 0.470f  // nF //filter capacitor value for 6581
-#define FILTER_DARKNESS_6581 \
-    22.0f  // the bigger the value, the darker the filter control is (that is,
-          // cutoff frequency increases less with the same cutoff-value)
 #define FILTER_DISTORTION_6581 \
     0.0016f  // the bigger the value the more of resistance-modulation (filter
             // distortion) is applied for 6581 cutoff-control
@@ -76,10 +66,14 @@ class SID {
     int16_t       envcnt[9];
     uint32_t      prevwfout[9], prevwavdata[9], sourceMSB[3], noise_LFSR[9];
     int32_t       phaseaccu[9], prevaccu[9], prevlowpass[3], prevbandpass[3];
-    float         ratecnt[9], cutoff_steepness_6581, cap_6581_reciprocal;
+    float         ratecnt[9];
     // The 8580 cutoff is a pure function of two registers that rarely change.
     uint16_t      cutoff_reg[3]       = {0xFFFF, 0xFFFF, 0xFFFF};
     float         cutoff_8580[3];
+    // The 6581 cutoff register as its DAC turns it into a control voltage,
+    // in DAC steps 0 to 2047, likewise only worked out when it changes.
+    uint16_t      fc_reg_6581[3]      = {0xFFFF, 0xFFFF, 0xFFFF};
+    float         fc_dac_6581[3];
     // 0.4 + 0.6 / freqh, the smoothing used for combined waveforms.
     float         combined_addf[256];
     // Voice DC per SID: the 6581 always has it, the 8580 only with digi boost.

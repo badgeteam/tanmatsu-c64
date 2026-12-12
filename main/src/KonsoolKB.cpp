@@ -231,6 +231,9 @@ void KonsoolKB::handleKeyPress()
     }
 
     handleGamepadMenuInput();
+
+    // A USB drive can come or go while its listing is on screen.
+    menuController->poll();
 }
 
 void KonsoolKB::handleGamepadMenuInput()

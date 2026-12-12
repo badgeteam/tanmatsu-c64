@@ -15,5 +15,8 @@ class I2S {
     esp_err_t init();
 
     esp_err_t write(const int16_t* data, size_t size);
+
+    // Samples the SID has handed over since start-up
+    static uint32_t samplesMade();
 };
 

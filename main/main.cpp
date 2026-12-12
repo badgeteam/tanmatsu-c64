@@ -62,6 +62,7 @@ extern "C" {
 #include "freertos/queue.h"
 #include "freertos/task.h"
 #include "src/C64Emu.hpp"
+#include "autorun.hpp"
 // #include "src/konsoolled.hpp"
 // #include "src/Config.hpp"
 
@@ -232,7 +233,7 @@ extern "C" void app_main(void)
         .display =
             {
                 .requested_color_format = BSP_DISPLAY_COLOR_FORMAT_16_565RGB,
-                .num_fbs                = 2,  // the PPA draws into one while the other is on screen
+                .num_fbs                = 3,  // the PPA draws into one while another is on screen
             },
     };
     esp_err_t bsp_init_result = bsp_device_initialize(&bsp_configuration);
@@ -402,6 +403,11 @@ extern "C" void app_main(void)
     ESP_ERROR_CHECK(esp_timer_start_periodic(frame_timer, PAL_FRAME_US));
     uint32_t drawnFrame = 0;
 
+#ifndef C64_RELEASE
+    // A test run with nobody at the badge, when the card asks for one
+    autorunBegin(c64Emu);
+#endif
+
     // Main loop outputs C64 screen contents to the display
     while (true) {
         // Wait for the C64 to finish a frame
@@ -409,9 +415,15 @@ extern "C" void app_main(void)
         handle_hid_events();
         // Draw at the display's pace, but only when the C64 has moved on. How
         // fast the emulation runs is the frame timer's business, not this loop's.
+        // The same tick releases the emulation into its next frame, so this
+        // copy runs alongside it; the VIC hands over only finished frames
+        // (VIC::refresh), so what is copied is never one still being drawn.
         if (drawnFrame != frameTicks) {
             drawnFrame = frameTicks;
             c64Emu.loop();
         }
+#ifndef C64_RELEASE
+        autorunPoll(c64Emu);
+#endif
     }
 }

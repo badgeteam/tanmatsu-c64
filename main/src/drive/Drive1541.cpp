@@ -47,7 +47,10 @@ void Drive1541::reset()
     byteReadyCycles  = 0;
     headReadThisByte = false;
     headByte         = 0;
+    motorOn          = false;  // via2.reset() cleared port B
     cpuhalted        = false;
+    spinState        = SPIN_NONE;
+    spinCooldown     = 0;
 
     if (lines != nullptr) {
         lines->driveClk  = false;
@@ -137,12 +140,20 @@ uint8_t Drive1541::readVia1(uint8_t reg)
         if (lines->atnLow()) input |= VIA1_ATN_IN;
     }
     // Port B bits 5 and 6 are the device address jumpers; both low is
-    // device 8.
+    // device 8. Port B is also the serial bus, which the drive polls far
+    // more than anything else, so it skips the register switch.
+    if ((reg & 0x0f) == Via6522::REG_PRB) return via1.readPrb(input);
+    // The flags only change at a line end, where countTimers() watches them;
+    // anything else read might move between two trips round a spin.
+    if ((spinState != SPIN_NONE) && ((reg & 0x0f) != Via6522::REG_IFR)) spinImpure();
     return via1.read(reg, 0xff, input);
 }
 
 uint8_t Drive1541::readVia2(uint8_t reg)
 {
+    // Only the flags stay put between two line ends; the head and the sync
+    // line move with the disk.
+    if ((spinState != SPIN_NONE) && ((reg & 0x0f) != Via6522::REG_IFR)) spinImpure();
     switch (reg & 0x0f) {
         case Via6522::REG_PRA:
         case Via6522::REG_PRA_NH:
@@ -199,7 +210,7 @@ void Drive1541::writeVia2(uint8_t reg, uint8_t value)
         // The motor stopping is the drive saying it has finished with this
         // track, so anything written gets pushed out rather than waiting for
         // the head to step.
-        bool motorOn = (via2.prb & via2.ddrb & VIA2_MOTOR) != 0;
+        motorOn = (via2.prb & via2.ddrb & VIA2_MOTOR) != 0;
         if (!motorOn) {
             controller.flush();
         }
@@ -227,6 +238,8 @@ uint8_t Drive1541::getMem(uint16_t addr)
 
 void Drive1541::setMem(uint16_t addr, uint8_t val)
 {
+    // A spin may store, as long as what it stores is there already.
+    if ((spinState != SPIN_NONE) && ((addr >= 0x1800) || (ram[addr & (RAM_SIZE - 1)] != val))) spinImpure();
     if (addr < 0x1800) {
         ram[addr & (RAM_SIZE - 1)] = val;
         return;
@@ -244,8 +257,12 @@ void Drive1541::setMem(uint16_t addr, uint8_t val)
 
 void Drive1541::countTimers(unsigned int cycles)
 {
+    uint8_t ifr1 = via1.ifr;
+    uint8_t ifr2 = via2.ifr;
     via1.countTimers(cycles);
     via2.countTimers(cycles);
+    // A spin reads the flags, and may be waiting for this very one.
+    if ((via1.ifr != ifr1) || (via2.ifr != ifr2)) spinBreak();
 }
 
 void Drive1541::refreshIecOutputs()
@@ -263,15 +280,182 @@ unsigned int Drive1541::stepInstruction()
 
     // An interrupt from either VIA wakes the drive.
     if (!iflag && (via1.irqAsserted() || via2.irqAsserted())) {
-        setPCToIntVec(static_cast<uint16_t>(getMem(0xfffe) | (getMem(0xffff) << 8)), false);
+        spinImpure();
+        setPCToIntVec(static_cast<uint16_t>(fetchOpcode(0xfffe) | (fetchOpcode(0xffff) << 8)), false);
     }
 
-    execute(getMem(pc++));
+    uint16_t at = pc;
+    uint8_t  op = fetchOpcode(pc++);
+    execute(op);
+    if (spinState == SPIN_PROBE) {
+        // What the instruction made of V by itself, before a byte from the
+        // head can set it. A probe never has more than SPIN_MAX - 1 steps here.
+        spinPoints[spinSteps].op     = op;
+        spinPoints[spinSteps].vAfter = vflag;
+    }
     uint8_t used = static_cast<uint8_t>(numofcycles - before);
     if (used == 0) used = 1;
 
     countByteReady(used);
+
+    if (spinState != SPIN_NONE) {
+        spinTrack(used);
+    } else if (static_cast<uint16_t>(at - pc) <= 32) {
+        // A jump a short way back, or onto itself: perhaps a spin.
+        if (spinCooldown == 0) {
+            spinBegin();
+        } else {
+            spinCooldown--;
+        }
+    }
     return used;
+}
+
+void Drive1541::spinBegin()
+{
+    spinState  = SPIN_PROBE;
+    spinTop    = pc;
+    spinHigh   = pc;
+    spinSteps  = 0;
+    spinCycles = 0;
+    spinIfr1   = via1.ifr;
+    spinIfr2   = via2.ifr;
+    spinSave(spinPoints[0]);
+    spinPoints[0].at = 0;
+}
+
+// Called after every instruction while a probe or a spin is under way. The
+// accesses themselves are checked as they are made, in getMem() and setMem().
+void Drive1541::spinTrack(unsigned int used)
+{
+    if (spinState == SPIN_VALID) {
+        // It only leaves the loop if something it reads changed, and that
+        // should have ended the spin already; this is the backstop.
+        if ((pc < spinTop) || (pc > spinHigh)) spinState = SPIN_NONE;
+        return;
+    }
+
+    spinCycles += used;
+    spinSteps++;
+    if (pc != spinTop) {
+        // Each instruction once only, so where the drive is says where in
+        // the trip it is.
+        bool seen = (spinSteps >= SPIN_MAX) || (pc < spinTop) || (spinCycles > 64);
+        for (unsigned int i = 1; !seen && (i < spinSteps); i++) {
+            seen = (spinPoints[i].pc == pc);
+        }
+        if (seen) {
+            spinImpure();
+            return;
+        }
+        if (pc > spinHigh) spinHigh = pc;
+        spinSave(spinPoints[spinSteps]);
+        spinPoints[spinSteps].at = static_cast<uint8_t>(spinCycles);
+        return;
+    }
+
+    // Back at the top after one trip. It goes round the same way again only
+    // if it starts from the same state. The head's byte clock, which runs for
+    // every cycle skipped, reaches the overflow flag only with the motor
+    // turning and the SO gate open; then V is left out of the comparison,
+    // and the trip must neither read V nor leave it to chance.
+    bool soOpen   = motorOn && ((via2.pcr & 0x0e) == 0x0e);
+    spinFlagMask  = soOpen ? 0xbf : 0xff;
+    bool same     = spinSame(spinPoints[0]) && (via1.ifr == spinIfr1) && (via2.ifr == spinIfr2);
+    bool irqDue   = !iflag && (via1.irqAsserted() || via2.irqAsserted());
+    if (same && !irqDue && (!soOpen || spinVSafe()) && (spinCycles <= 64)) {
+        spinState = SPIN_VALID;
+    } else {
+        spinImpure();
+    }
+}
+
+// Whether a trip with the SO gate open can be skipped: nothing in it reads V,
+// and V is set at least once by an instruction that ignores the old value,
+// so what V holds anywhere in the trip can be worked out.
+bool Drive1541::spinVSafe() const
+{
+    bool sets = false;
+    for (unsigned int i = 0; i < spinSteps; i++) {
+        uint8_t op = spinPoints[i].op;
+        if (spinSetsV(op)) {
+            sets = true;
+        } else if (spinTouchesV(op)) {
+            return false;
+        }
+    }
+    return sets;
+}
+
+// Pays `debt` cycles of a spin by putting the drive where running it would
+// have left it: on the first instruction that starts once the debt is paid,
+// with the registers it had there. Returns what is left, zero or below; or,
+// if the drive is not as the probe saw it there, ends the spin and returns
+// the debt unchanged.
+int Drive1541::spinSkip(int debt)
+{
+    unsigned int from = 0;
+    while ((from < spinSteps) && (spinPoints[from].pc != pc)) from++;
+    if ((from == spinSteps) || !spinSame(spinPoints[from])) {
+        spinState = SPIN_NONE;
+        return debt;
+    }
+
+    // Counted from the top of the trip, the drive stops at the first
+    // instruction boundary at or past `target`.
+    unsigned int target = spinPoints[from].at + static_cast<unsigned int>(debt);
+    unsigned int trips  = (target - 1) / spinCycles;
+    unsigned int within = target - trips * spinCycles;  // 1 to spinCycles
+    unsigned int to     = 1;
+    while ((to < spinSteps) && (spinPoints[to].at < within)) to++;
+    unsigned int reach = (to < spinSteps) ? spinPoints[to].at : spinCycles;
+    if (to == spinSteps) to = 0;
+    unsigned int cycles = trips * spinCycles + reach - spinPoints[from].at;
+
+    const SpinPoint& point = spinPoints[to];
+    bool vBefore = vflag;
+    pc = point.pc;
+    a  = point.a;
+    x  = point.x;
+    y  = point.y;
+    sp = point.sp;
+    sr = point.sr;
+    cflag = (point.flags & 0x01) != 0;
+    zflag = (point.flags & 0x02) != 0;
+    iflag = (point.flags & 0x04) != 0;
+    dflag = (point.flags & 0x08) != 0;
+    bflag = (point.flags & 0x10) != 0;
+    vflag = (point.flags & 0x40) != 0;
+    nflag = (point.flags & 0x80) != 0;
+
+    // Only the difference is used, so wrapping does no harm.
+    numofcycles = static_cast<uint8_t>(numofcycles + cycles);
+    if (spinFlagMask == 0xff) {
+        countByteReady(cycles);
+        return debt - static_cast<int>(cycles);
+    }
+
+    // The SO gate is open. V is what the last BIT or CLV before `to` left,
+    // with any byte that came round after it; or, if that writer starts
+    // before the skipped cycles, what V was here with the bytes since. The
+    // byte clock is run up to the writer, V is set, and the rest is run, the
+    // way stepping would: a byte inside the writer's own cycles lands after
+    // it. The search ends, since spinVSafe() found a writer.
+    unsigned int w = to;
+    do {
+        w = ((w == 0) ? spinSteps : w) - 1;
+    } while (!spinSetsV(spinPoints[w].op));
+    unsigned int wAt  = spinPoints[w].at;
+    unsigned int back = (wAt < reach) ? reach - wAt : reach + spinCycles - wAt;  // the writer's start to the landing
+    if (back <= cycles) {
+        countByteReady(cycles - back);
+        vflag = spinPoints[w].vAfter;
+        countByteReady(back);
+    } else {
+        vflag = vBefore;
+        countByteReady(cycles);
+    }
+    return debt - static_cast<int>(cycles);
 }
 
 // The head shifts a bit at a time and the controller pulses BYTE READY on
@@ -281,22 +465,12 @@ unsigned int Drive1541::stepInstruction()
 // with CLV and then reads the head. Without it the drive sits in that branch
 // forever the first time it touches the disk, which is exactly what a LOAD
 // does once the command has been sent.
-void Drive1541::countByteReady(unsigned int cycles)
+void Drive1541::byteReady()
 {
-    // The swap runs on wall clock, not on the head, so it keeps going whether
-    // or not there is a disk to turn.
-    controller.countChange(cycles);
-
-    // Nothing turns under the head unless there is a disk and the motor is on.
-    if (!controller.hasDisk()) return;
-    if ((via2.prb & via2.ddrb & VIA2_MOTOR) == 0) return;
-
-
     // One byte is eight bit cells, and the bit rate is what the speed zone
     // selects: the outer tracks hold more, so their bytes come round sooner.
-    unsigned int perByte = gcrZoneCyclesPerByte(controller.speedZone());
+    unsigned int perByte = controller.cyclesPerByte();
 
-    byteReadyCycles += cycles;
     while (byteReadyCycles >= perByte) {
         byteReadyCycles -= perByte;
         // A byte the DOS never collected still passes under the head.

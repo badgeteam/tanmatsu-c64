@@ -68,10 +68,14 @@ public:
 
   // The cycle the next tick is for: every cycle before it has been counted.
   uint32_t clk;
-  // Up to here the timers only count down, so nothing can change the
-  // interrupt line and catching up can wait.
+  // Up to here the timers only count down, or reload without effect, so
+  // nothing can change the interrupt line and catching up can wait.
   uint32_t quietUntil;
   bool     resync;
+  // Worked out with quietUntil: the timer runs on through underflows that
+  // change nothing but itself, so a skip may cross them.
+  bool     taFree;
+  bool     tbFree;
 
   // The interrupt output: IRQ for CIA 1, NMI for CIA 2. riseAt is the cycle
   // it went active, and edge stays set until the CPU takes an NMI from it.
@@ -125,6 +129,7 @@ private:
   void tick();
   void emulateTimer(Timer& t, uint8_t& cr, bool input);
   void setQuietUntil();
+  void skip(uint32_t cycles);
   void raise();
   void sdrTick();
   void sdrModeChange(uint8_t cra);

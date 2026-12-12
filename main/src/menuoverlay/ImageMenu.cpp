@@ -156,7 +156,7 @@ void ImageMenu::loadEntry(uint16_t index)
     // clean machine, then give the kernal time to finish its start up before
     // dropping the program into RAM.
     ext->reset();
-    vTaskDelay(3000 / portTICK_PERIOD_MS);
+    ext->waitForReady(8000);
     ext->loadImageEntryFromPath(imagePath.c_str(), index);
     vTaskDelay(1000 / portTICK_PERIOD_MS);
     menuController->hide();
@@ -168,7 +168,7 @@ void ImageMenu::mountDisk()
 
     // Reset first so the Kernal starts clean with the drive already attached.
     ext->reset();
-    vTaskDelay(3000 / portTICK_PERIOD_MS);
+    ext->waitForReady(8000);
     if (ext->mountDiskFromPath(imagePath.c_str())) {
         ESP_LOGI(TAG, "%s mounted as drive 8", imageName.c_str());
     } else {

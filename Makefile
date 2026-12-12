@@ -10,9 +10,17 @@ APP_REVISION ?= 0
 # Build parameters. Each device gets its own build folder and its own
 # generated sdkconfig, so a config left over from another device or another
 # branch cannot pin values the sdkconfigs/ fragments no longer set.
+#
+# RELEASE=1 leaves out the debugging aids (C64_RELEASE in the code: the
+# autorun.txt test mode), in a build folder of its own. Build what goes to
+# the app repository that way.
+RELEASE ?= 0
+ifeq ($(RELEASE), 1)
+VARIANT := -release
+endif
 IDF_VERSION ?= v6.0.2
-BUILD ?= build/$(DEVICE)
-SDKCONFIG ?= sdkconfig_$(DEVICE)
+BUILD ?= build/$(DEVICE)$(VARIANT)
+SDKCONFIG ?= sdkconfig_$(DEVICE)$(VARIANT)
 
 # SDK: a .IDF_PATH file, then ./esp-idf, then an EIM install
 IDF_PATH ?= $(shell cat .IDF_PATH 2>/dev/null || test -d `pwd`/esp-idf && echo `pwd`/esp-idf || echo '$(HOME)/.espressif/$(IDF_VERSION)/esp-idf')
@@ -27,7 +35,7 @@ MAKEFLAGS += --silent
 SHELL := /usr/bin/env bash
 
 # CMakeLists.txt picks IDF_TARGET and the sdkconfigs/ fragments from DEVICE
-IDF_PARAMS := -B $(BUILD) -DDEVICE=$(DEVICE) -DSDKCONFIG=$(SDKCONFIG)
+IDF_PARAMS := -B $(BUILD) -DDEVICE=$(DEVICE) -DSDKCONFIG=$(SDKCONFIG) -DC64_RELEASE=$(RELEASE)
 
 # Badgelink finds the badge over libusb by itself. Set BADGELINKPORT to a tty
 # or to host:port (a badgenet proxy) to reach it another way.

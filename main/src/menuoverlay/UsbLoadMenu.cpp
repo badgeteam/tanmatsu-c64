@@ -12,6 +12,7 @@
 #include "menuoverlay/MenuController.hpp"
 #include "menuoverlay/MenuTypes.hpp"
 #include "portmacro.h"
+#include "usb_msc.h"
 
 static const char* TAG = "UsbLoadMenu";
 
@@ -37,8 +38,7 @@ void UsbLoadMenu::displayMenu()
 {
     items.clear();
 
-    DIR* dir = opendir(USB_PRG_PATH);
-    if (dir == nullptr) {
+    if (!mounted) {
         MenuItem item = MenuItem();
         item.id       = 0;
         item.title    = "(No USB disk mounted)";
@@ -46,7 +46,6 @@ void UsbLoadMenu::displayMenu()
         items.push_back(item);
         return;
     }
-    closedir(dir);
 
     if (entries.empty()) {
         MenuItem item = MenuItem();
@@ -77,11 +76,26 @@ void UsbLoadMenu::displayMenu()
 
 void UsbLoadMenu::refreshEntries()
 {
-    entries = SDCard::listLoadableFiles(USB_PRG_PATH);
+    // Held across the walk so the drive cannot be unmounted halfway through.
+    usb_msc_lock();
+    seenGeneration = usb_msc_generation();
+    mounted        = usb_msc_mounted();
+    if (mounted) {
+        entries = SDCard::listLoadableFiles(USB_PRG_PATH);
+    } else {
+        entries.clear();
+    }
+    usb_msc_unlock();
 }
 
 void UsbLoadMenu::openFile(const std::string& filename)
 {
+    // The listing may belong to a drive that has since gone. Reread it rather
+    // than reset the C64 for a file that is not there.
+    if (isStale()) {
+        ESP_LOGW(TAG, "USB drive changed, not loading %s", filename.c_str());
+        return;
+    }
     switch (imageFormatFromName(filename)) {
         case ImageFormat::PRG:
             loadPrg(filename);
@@ -100,10 +114,10 @@ void UsbLoadMenu::loadPrg(const std::string& filename)
 {
     ExternalCmds* ext = &c64emu->externalCmds;
 
-    // Reset first so the program lands in a clean machine, then give the
-    // kernal time to finish starting up before dropping it into RAM.
+    // Reset first so the program lands in a clean machine, then let the
+    // kernal finish starting up before dropping it into RAM.
     ext->reset();
-    vTaskDelay(3000 / portTICK_PERIOD_MS);
+    ext->waitForReady(8000);
     ext->loadPrgFromPath(usbPath(filename).c_str());
     vTaskDelay(1000 / portTICK_PERIOD_MS);
     menuController->hide();
@@ -132,9 +146,21 @@ void UsbLoadMenu::navigateBegin()
     MenuBaseClass::navigateBegin();
 }
 
+// The drive was mounted or unmounted since the listing was read.
+bool UsbLoadMenu::isStale()
+{
+    return usb_msc_generation() != seenGeneration;
+}
+
 void UsbLoadMenu::update()
 {
-    if (needsRefresh) {
+    if (needsRefresh || isStale()) {
+        // A drive that came or went while the menu was up replaces every row,
+        // and the old selection may point past the end of the new list.
+        if (!needsRefresh) {
+            MenuBaseClass::navigateBegin();
+            menuController->redrawAll();
+        }
         needsRefresh = false;
         refreshEntries();
         displayMenu();

@@ -15,7 +15,9 @@
  For the complete text of the GNU General Public License see
  http://www.gnu.org/licenses/.
 */
+#include <atomic>
 #include <cstdint>
+#include <cstring>
 #include "ConfigDisplay.h"
 #include "esp_attr.h"
 #include "sid/sid.hpp"
@@ -37,6 +39,24 @@ class VIC {
     static const uint16_t FIRST_LINE = 0x33 - WIN_Y;
 
    private:
+    // The picture is drawn into one of three buffers and shown from another,
+    // so the display never copies a frame the emulation is still drawing.
+    // The display runs on the other core, released by the same timer tick as
+    // the emulation; copying the one buffer both used tore the picture
+    // whenever the emulation drew the top of the next frame during the copy,
+    // or had not finished this one. The third buffer holds the newest
+    // finished frame, so neither side ever waits for the other: the
+    // emulation swaps it with the one it has just finished, the display with
+    // the one it has just shown.
+    uint16_t*             frames[3]  = {};
+    uint8_t               backFrame  = 0;  // being drawn: the emulation's
+    uint8_t               shownFrame = 1;  // being copied: the display's
+    // The newest finished frame, with FRESH_FRAME set until the display has
+    // taken it.
+    static const uint32_t FRESH_FRAME = 4;
+    std::atomic<uint32_t> readyFrame{2};
+    void                  publishFrame();
+    // The buffer being drawn, frames[backFrame].
     uint16_t* frame;
     // The display window inside frame: row y, column x is bitmap[y * ROW + x].
     uint16_t* bitmap;
@@ -49,6 +69,10 @@ class VIC {
     uint8_t   spriteCollCarry[48];
     bool      spriteCollDrawn = false;
     bool      spritedatacollBuf[FRAME_W];
+    // Where a skipped frame draws a line's graphics, only to find the
+    // sprite-data collisions against them. Not the framebuffer: that still
+    // holds the last frame drawn, sprites and all, and is on show.
+    uint16_t  collideRow[FRAME_W];
     bool*     spritedatacoll   = spritedatacollBuf + WIN_X;
     void      drawIdleRow(uint16_t* row);
     uint8_t       startbyte;
@@ -88,6 +112,9 @@ class VIC {
     void        drawBlackLine(uint8_t line);
     void drawSpriteLine(uint8_t bitnr, int16_t xpos, uint16_t* row, const uint8_t* data, bool multicolour, bool wide,
                         bool behind, uint8_t color, uint8_t color01, uint8_t color11, int16_t at, int16_t halt);
+    template <bool ROW, bool BEHIND>
+    void drawSpriteRuns(uint8_t bitnr, int16_t xpos, uint16_t* row, uint32_t bits, bool multicolour, bool wide,
+                        const uint16_t* colors, int16_t at, int16_t halt);
 
     // row is the line's display window origin, so the border is at -40.
     void    drawSprites(uint16_t* row);
@@ -123,6 +150,17 @@ class VIC {
     uint8_t     dmaCheckEnable55 = 0;
     bool        dmaCheckKept55   = false;
     uint8_t     dmaStartMask(uint8_t y, uint8_t& lateOnly) const;
+    // dmaStartMask() for this line, and spriteFetchTail(), worked out once
+    // and kept until something they depend on changes: the next line, a
+    // write to a Y register or $d015 (noteSpriteDmaWrite()), and for the
+    // second the sequencer moving on (advanceSprites()). Several callers ask
+    // for them in every line.
+    uint8_t         dmaStarts(uint8_t& lateOnly) const;
+    mutable uint8_t dmaStart       = 0;
+    mutable uint8_t dmaLate        = 0;
+    mutable bool    dmaStartValid  = false;
+    mutable uint8_t fetchTail      = 0;
+    mutable bool    fetchTailValid = false;
     uint8_t     lateStart = 0;  // sprites whose DMA only cycle 56 started
 
     // Writes made this line to the registers that place, size and colour a
@@ -147,7 +185,14 @@ class VIC {
     static bool          spriteHalted(uint8_t nr, int16_t at);
     int16_t              firstTrigger(uint8_t nr, int16_t from);
     void                 drawSpriteSplit(uint8_t nr, int16_t at, uint16_t* row, const uint8_t* data);
-    uint8_t              spriteColourAt(uint8_t reg, int16_t x) const;
+    // A sprite colour register as it shows in the eight pixels of one cycle:
+    // the screen colour of the first of them and of the other seven.
+    struct SpriteColour {
+        uint8_t  cyc   = 0xff;
+        uint16_t first = 0;
+        uint16_t rest  = 0;
+    };
+    void                 spriteColourAt(uint8_t reg, uint8_t cyc, SpriteColour& cache) const;
     void                 drawLateSprites();
     void                 raiseCollisions();
     // Sprite collisions count into the registers by where in the line they
@@ -209,7 +254,7 @@ class VIC {
     const uint16_t* gfxRow = nullptr;
     uint8_t     vbufBefore = 0;
     void        pixelSequencer(uint8_t* src, uint16_t end, const uint8_t* gfx, const uint8_t* chr, const uint8_t* col,
-                               const uint8_t* xs, const uint8_t* modeAt);
+                               const uint8_t* xs, const uint8_t* modeAt, bool modeFixed);
     uint8_t     overflow = 0;  // pixels of the last column past the window
     void        borderFromEvents();
     void        paintBorder(uint16_t* full, uint16_t from, uint16_t n, uint16_t border);
@@ -262,6 +307,13 @@ class VIC {
     LineEvent            events[MAXEVENTS];
     uint8_t              numEvents;
     bool                 lateEvent;  // a write at cycle 12 or later
+    // A late write that changes the window part way across: anything but a
+    // background colour written outside cycles 18 to 57. Only such a line
+    // needs drawing cycle by cycle.
+    bool                 windowEvent;
+    static bool          changesWindow(uint8_t cycle, uint8_t reg);
+    void                 windowColours(uint8_t* bg) const;
+    bool                 windowFastPathOk() const;
     // For writes carried over from the line before: each one's register value
     // before it.
     uint8_t              carriedFrom[MAXEVENTS];
@@ -295,6 +347,13 @@ class VIC {
 
     // profiling info
     uint8_t cntRefreshs;
+    // The same, never reset: the display side's own count.
+    uint32_t refreshes = 0;
+    // Frames the emulation has drawn and left undrawn, from its side.
+    std::atomic<uint32_t> framesDrawn{0};
+    std::atomic<uint32_t> framesSkipped{0};
+    // The finished frame on show. Display side only: refresh() swaps it.
+    const uint16_t* shownPicture() const { return frames[shownFrame]; }
     // Set for a frame the emulation has no time to draw: the VIC still
     // fetches and counts as ever, but no pixel is written.
     bool    skipDraw = false;
@@ -362,7 +421,7 @@ class VIC {
     bool    spriteZeroLateStart() const
     {
         uint8_t late;
-        dmaStartMask(rasterline & 0xff, late);
+        dmaStarts(late);
         return !(spDma & 1) && (late & 1);
     }
     uint8_t spriteFetchTail() const;
@@ -376,6 +435,9 @@ class VIC {
     // values each comparison saw are kept.
     void    noteSpriteDmaWrite(uint8_t cycle)
     {
+        // The register is about to change.
+        dmaStartValid  = false;
+        fetchTailValid = false;
         if ((cycle > 55) && !dmaCheckKept55) {
             for (uint8_t i = 0; i < 8; i++) {
                 dmaCheckY55[i] = vicreg[0x01 + i * 2];
@@ -404,4 +466,17 @@ class VIC {
     {
         return configDisplay.displayDriver;
     }
+#ifdef HOST_BUILD
+    // For vic_test: the graphics sequencer on its own, and with
+    // sequencerPerPixel set, without its short cuts, for its answer to be
+    // compared against.
+    bool sequencerPerPixel = false;
+    void runPixelSequencer(uint8_t* src, bool* fg, uint16_t end, const uint8_t* gfx, const uint8_t* chr,
+                           const uint8_t* col, const uint8_t* xs, const uint8_t* modeAt, bool modeFixed)
+    {
+        memset(spritedatacoll, 0, 41 * 8);
+        pixelSequencer(src, end, gfx, chr, col, xs, modeAt, modeFixed);
+        memcpy(fg, spritedatacoll, 41 * 8);
+    }
+#endif
 };

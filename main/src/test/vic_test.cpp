@@ -463,11 +463,16 @@ static void testInvalidModeIsBlack()
     Machine m;
 
     // Draw a normal screenful first, so there is something to leave behind.
+    // The VIC draws into three buffers in turn and none is cleared, so draw
+    // it into every one of them: a buffer still zeroed from calloc is black
+    // already, and drawing nothing into it would pass.
     for (int i = 0; i < 1000; i++) {
         ram[0x0400 + i]   = 0x01;
         m.vic.colormap[i] = 0x0e;
     }
-    m.drawFrame();
+    for (int f = 0; f < 3; f++) {
+        m.drawFrame();
+    }
     bool drewSomething = false;
     for (int c = 0; c < 320 && !drewSomething; c++)
         if (m.px(4, c) != m.px(4, 0)) drewSomething = true;
@@ -701,6 +706,61 @@ static void testMidLineColourSplit()
                        : (m.px(2, 19 * 8) == before),
           "the first pixel of column 19 was neither the old colour on a 6569 nor grey on an 8565");
     CHECK(m.px(3, 20 * 8) == before, "the line after the split did not take the colour written back");
+}
+
+// A background colour written before cycle 18 or after cycle 57 gives the
+// window one colour all the way across, so the line is drawn whole, not
+// cycle by cycle: raster bars that set the next line's colour at the end of
+// each line (both Giana Sisters crack intros) were spending a third of a
+// drawn frame on that, enough to drop the badge below 50 frames a second.
+// The picture has to be what the cycle path draws.
+static bool lineWentCycleWay;
+
+static void testColourOutsideTheWindowKeepsTheFastPath(uint8_t cycle, bool expectCycles)
+{
+    printf("VIC: a background colour written in cycle %u %s\n", cycle,
+           expectCycles ? "splits the window, drawn cycle by cycle" : "leaves the window one colour, drawn whole");
+    Machine m;
+    for (int i = 0; i < 1000; i++) {
+        ram[0x0400 + i]   = 0x20;  // spaces: every pixel is background
+        m.vic.colormap[i] = 0x0e;
+    }
+    static uint8_t at;
+    at               = cycle;
+    lineWentCycleWay = false;
+    m.drawFrame([](VIC& v, int raster) {
+        if (raster == FIRST_LINE + 2) {
+            v.vicreg[0x21] = 0x02;
+            v.recordWrite(at, 0x21, 0x02, 0);
+            lineWentCycleWay = v.windowEvent;
+        } else if (raster == FIRST_LINE + 3) {
+            v.vicreg[0x21] = 0x06;
+            v.recordWrite(5, 0x21, 0x06, 0);
+        }
+    });
+    uint16_t before = m.px(1, 0);
+    uint16_t after  = m.px(2, 39 * 8 + 7);
+    CHECK(lineWentCycleWay == expectCycles, "the line went the %s way", lineWentCycleWay ? "cycle" : "fast");
+    CHECK(m.px(3, 0) == before && m.px(3, 319) == before, "the line after did not take back the old colour");
+    if (cycle >= 58) {
+        // Only past the window's right edge, under the border.
+        int changed = 0;
+        for (int x = 0; x < 320; x++) changed += (m.px(2, x) != before);
+        CHECK(changed == 0, "%d pixels of the window took a colour written after it", changed);
+        CHECK(m.px(4, 0) == before, "the colour written back was lost");
+    } else if (cycle <= 17) {
+        int changed = 0;
+        for (int x = 0; x < 320; x++) changed += (m.px(2, x) != m.px(2, 0));
+        CHECK(m.px(2, 0) != before, "the colour written before the window did not reach its first pixel");
+        CHECK(changed == 0, "%d pixels of the window were not the colour written before it", changed);
+    } else {
+        int g = cycle - 18;
+        if (g > 0) {
+            CHECK(m.px(2, g * 8 - 1) == before, "the colour reached column %d before its cycle", g - 1);
+        }
+        CHECK(m.px(2, g * 8) != after, "the first pixel of column %d took the colour, a cycle early", g);
+        CHECK(m.px(2, g * 8 + 1) == after && after != before, "column %d did not take the colour", g);
+    }
 }
 
 // Multicolour bitmap with XSCROLL 3: the last column starts at 315 and the
@@ -1040,6 +1100,151 @@ static void testMulticolourSwitchedOnMidCycle()
     uint16_t multi = m.px(row, 104);
     CHECK((multi != hires) && (multi != d023), "pixel 104 is not multicolour");
     CHECK(m.px(row, 200) == multi, "the line after the switch is not multicolour");
+}
+
+// The graphics sequencer has short cuts for lines whose mode and XSCROLL
+// hold still, and for lines whose mode changes only late, as when a side
+// border is opened with an MCM write in cycle 57. Each has to give the
+// pixels and the collision foreground of the plain loop, a pixel at a time,
+// for every XSCROLL, every cycle the mode can first change in, either chip,
+// and any mix of modes.
+static void testSequencerShortCutsMatchThePixelLoop()
+{
+    printf("VIC: the sequencer's short cuts draw what the pixel loop draws\n");
+    Machine  m;
+    uint32_t seed = 12345;
+    auto     rnd  = [&seed]() {
+        seed = seed * 1103515245u + 12345u;
+        return static_cast<uint8_t>(seed >> 16);
+    };
+    uint8_t gfx[40], chr[40], col[40], xs[40], modeAt[44];
+    uint8_t srcFast[41 * 8], srcSlow[41 * 8];
+    bool    fgFast[41 * 8], fgSlow[41 * 8];
+    int     runs = 0, wrong = 0;
+    for (int newVic = 0; newVic < 2; newVic++) {
+        m.vic.newVic = newVic;
+        for (uint8_t fine = 0; fine < 8; fine++) {
+            for (uint8_t from = 2; from <= 44; from++) {
+                for (int trial = 0; trial < 24; trial++) {
+                    for (int g = 0; g < 40; g++) {
+                        gfx[g] = rnd();
+                        chr[g] = rnd();
+                        col[g] = rnd() & 15;
+                        xs[g]  = fine;
+                    }
+                    // Mostly the XSCROLL of the whole line; sometimes one
+                    // column differs, which the short cuts have to place
+                    // column by column.
+                    if (trial == 23) {
+                        xs[rnd() % 40] = rnd() & 7;
+                    }
+                    uint8_t mode = rnd() & 7;
+                    for (int i = 0; i < 44; i++) {
+                        modeAt[i] = (i < from) ? mode : (rnd() & 7);
+                    }
+                    if (from < 44) {
+                        modeAt[from] = (mode + 1 + rnd() % 7) & 7;  // it does differ there
+                    }
+                    // The caller's end is 320 + XSCROLL; a shorter one now
+                    // and then checks that nothing is drawn past it.
+                    uint16_t end = (trial == 22) ? 1 + rnd() % 328 : 320 + fine;
+                    memset(srcFast, 0x55, sizeof(srcFast));
+                    memset(srcSlow, 0x55, sizeof(srcSlow));
+                    m.vic.sequencerPerPixel = false;
+                    m.vic.runPixelSequencer(srcFast, fgFast, end, gfx, chr, col, xs, modeAt, false);
+                    m.vic.sequencerPerPixel = true;
+                    m.vic.runPixelSequencer(srcSlow, fgSlow, end, gfx, chr, col, xs, modeAt, false);
+                    runs++;
+                    if (memcmp(srcFast, srcSlow, sizeof(srcFast)) || memcmp(fgFast, fgSlow, sizeof(fgFast))) {
+                        if (wrong++ < 5) {
+                            printf("    differs: %s, XSCROLL %u, mode from %u, end %u\n", newVic ? "8565" : "6569",
+                                   fine, from, end);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    m.vic.sequencerPerPixel = false;
+    m.vic.newVic            = true;
+    CHECK(wrong == 0, "%d of %d lines differ from the pixel loop", wrong, runs);
+}
+
+// pixelSequencer() decodes a line whose mode does not change a column at a
+// time, also when XSCROLL differs from column to column (a $d016 write in
+// every line, as in Edge of Disgrace): a column latched early cuts the one
+// before short, and one latched late leaves a gap of shifted out zeroes. A
+// mode that changes only late in the line leaves the columns before it to
+// that same path, and Edge of Disgrace has both at once: an MCM write in
+// cycle 57 and an XSCROLL that changes at column 2. All of it has to give
+// exactly what the pixel at a time loop gives, for every mode, both VIC
+// models, and wherever the line ends.
+static void testSequencerWithVaryingXscrollMatchesThePixelLoop()
+{
+    printf("VIC: the sequencer's short cuts draw what the pixel loop draws, whatever XSCROLL does\n");
+    Machine  m;
+    uint32_t seed = 12345;
+    auto     rnd  = [&seed]() {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        return seed;
+    };
+    uint8_t gfx[40], chr[40], col[40], xs[40], modeAt[44];
+    uint8_t srcFast[41 * 8], srcSlow[41 * 8];
+    bool    fgFast[41 * 8], fgSlow[41 * 8];
+    int     wrong = 0;
+    const int trials = 60000;
+    for (int trial = 0; trial < trials; trial++) {
+        for (int g = 0; g < 40; g++) {
+            gfx[g] = rnd();
+            chr[g] = rnd();
+            col[g] = rnd() & 15;
+        }
+        // Random per column, one change at column 2 (Edge of Disgrace), or
+        // the same throughout.
+        uint8_t shape = trial % 3;
+        uint8_t x0 = rnd() & 7, x1 = rnd() & 7;
+        for (int g = 0; g < 40; g++) {
+            xs[g] = (shape == 0) ? (rnd() & 7) : (shape == 1) ? ((g < 2) ? x0 : x1) : x0;
+        }
+        // The mode holds for the whole line, or changes first in cycle 57 (an
+        // MCM write opening the side border), in cycle 58, or anywhere.
+        // Mode, VIC model and kind are separate bits of trial, so that every
+        // combination of them comes up, each with every XSCROLL shape.
+        uint8_t mode  = trial & 7;
+        uint8_t kind  = (trial >> 4) & 3;
+        uint8_t from  = (kind == 0) ? 44 : (kind == 1) ? 42 : (kind == 2) ? 43 : 2 + rnd() % 42;
+        for (int i = 0; i < 44; i++) {
+            modeAt[i] = (i < from) ? mode : (rnd() & 7);
+        }
+        if (from < 44) {
+            modeAt[from] = (kind == 1) ? (mode ^ 1) : ((mode + 1 + rnd() % 7) & 7);  // it does differ there
+        }
+        modeAt[0] = rnd() & 7;  // cycle 15, which the sequencer never takes
+        m.vic.newVic = (trial >> 3) & 1;
+        uint16_t end = (trial % 5 == 4) ? (rnd() % 329) : (320 + xs[39]);
+
+        memset(srcFast, 0x55, sizeof(srcFast));
+        memset(srcSlow, 0x55, sizeof(srcSlow));
+        m.vic.sequencerPerPixel = false;
+        m.vic.runPixelSequencer(srcFast, fgFast, end, gfx, chr, col, xs, modeAt, false);
+        m.vic.sequencerPerPixel = true;
+        m.vic.runPixelSequencer(srcSlow, fgSlow, end, gfx, chr, col, xs, modeAt, false);
+        for (int x = 0; x < 41 * 8; x++) {
+            if ((srcFast[x] != srcSlow[x]) || (fgFast[x] != fgSlow[x])) {
+                if (wrong++ < 5) {
+                    printf("    trial %d, mode %d from %d, %s, end %d: pixel %d is %02x/%d, per pixel %02x/%d\n",
+                           trial, mode, from, m.vic.newVic ? "8565" : "6569", end, x, srcFast[x], fgFast[x],
+                           srcSlow[x], fgSlow[x]);
+                }
+                break;
+            }
+        }
+    }
+    m.vic.sequencerPerPixel = false;
+    m.vic.newVic            = true;
+    CHECK(wrong == 0, "%d of %d lines differ from the pixel loop", wrong, trials);
 }
 
 // In a hires bitmap an opened side border takes its colour from the last
@@ -1512,6 +1717,45 @@ static void testSpriteHitsGraphicsInASkippedFrame()
     CHECK((m.vic.vicreg[0x1f] & 0x01) == 0x01, "$d01f is %02x, expected sprite 0", m.vic.vicreg[0x1f]);
 }
 
+// Finding those collisions must not touch the picture. The framebuffer still
+// holds the last frame drawn, and the badge's display shows it whenever it
+// gets to it: a skipped frame that drew its sprite lines without the sprites
+// made Giana and every enemy blink whenever the emulation fell behind.
+static void testSkippedFrameLeavesTheSpritesShown()
+{
+    printf("VIC: a skipped frame that finds collisions leaves the last frame's sprites on show\n");
+    Machine m;
+    for (int i = 0; i < 63; i++) ram[0x0800 + i] = 0xff;
+    ram[0x0400 + 1016] = 0x20;
+    for (int i = 0; i < 1000; i++) {
+        ram[0x0400 + i]   = 0x01;
+        m.vic.colormap[i] = 0x00;
+    }
+    uint8_t saved[8];
+    memcpy(saved, charset_rom + 8, 8);
+    memset(charset_rom + 8, 0xff, 8);
+    m.vic.vicreg[0x15]      = 0x01;
+    m.vic.vicreg[0x00]      = 0x60;
+    m.vic.vicreg[0x01]      = 0x80;
+    m.vic.vicreg[0x27]      = 0x01;
+    m.vic.collisionsWatched = true;
+    m.drawFrame();
+    // The sprite is at X $60, Y $80: window column 72, row $80 - $33.
+    int row = 0x80 - FIRST_LINE;
+    CHECK(m.px(row + 4, 76) != m.px(row + 4, 200), "the drawn frame shows no sprite, so the test shows nothing");
+    HeadlessDisplay* d     = static_cast<HeadlessDisplay*>(m.vic.getDriver());
+    static uint16_t  shown[HeadlessDisplay::W * HeadlessDisplay::H];
+    memcpy(shown, d->screen, sizeof(shown));
+    m.vic.vicreg[0x1f] = 0;
+    m.vic.skipDraw     = true;
+    m.drawFrame();
+    memcpy(charset_rom + 8, saved, 8);
+    CHECK((m.vic.vicreg[0x1f] & 0x01) == 0x01, "$d01f is %02x, expected sprite 0", m.vic.vicreg[0x1f]);
+    int changed = 0;
+    for (int i = 0; i < HeadlessDisplay::W * HeadlessDisplay::H; i++) changed += (d->screen[i] != shown[i]);
+    CHECK(changed == 0, "the skipped frame changed %d pixels of the frame on show", changed);
+}
+
 static void testSpritesCollideInASkippedFrame()
 {
     printf("VIC: sprites collide in a frame that is not drawn\n");
@@ -1698,6 +1942,12 @@ int main()
     testMulticolourSpriteColours();
     testSpriteYExpansion();
     testMidLineColourSplit();
+    testColourOutsideTheWindowKeepsTheFastPath(59, false);
+    testColourOutsideTheWindowKeepsTheFastPath(58, false);
+    testColourOutsideTheWindowKeepsTheFastPath(57, true);
+    testColourOutsideTheWindowKeepsTheFastPath(18, true);
+    testColourOutsideTheWindowKeepsTheFastPath(17, false);
+    testColourOutsideTheWindowKeepsTheFastPath(12, false);
     testMidLineBadLineReadsFF();
     testLowerBorderClosesOnLineF7();
     testLowerBorderLateRselWaitsALine();
@@ -1714,6 +1964,8 @@ int main()
     testSpriteShownTwice(366, false);
     testThirtyEightColumnEdges();
     testMulticolourSwitchedOnMidCycle();
+    testSequencerShortCutsMatchThePixelLoop();
+    testSequencerWithVaryingXscrollMatchesThePixelLoop();
     testOpenBorderInBitmapKeepsCharacter();
     testLowestSpriteDecidesPriority();
     testCollisionReadMidLine(200, 0x03);  // the overlap is still to come
@@ -1740,6 +1992,7 @@ int main()
     testSpriteExpandedMidSprite();
     testSpritesCollideInASkippedFrame();
     testSpriteHitsGraphicsInASkippedFrame();
+    testSkippedFrameLeavesTheSpritesShown();
     testLightPenLatches();
     testLightPenLastLine();
     printf("\n%d checks, %d failures\n", checks, failures);

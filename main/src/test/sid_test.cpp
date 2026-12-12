@@ -4,15 +4,20 @@
 // here checks that skipping against clocking every cycle, reSIDfp's way, over
 // random writes at random times, and every piece of state has to agree. That
 // says nothing about whether both are right, so the rest checks values the
-// chip is known to give.
+// chip is known to give. The filter tests check the sound itself: a low-pass
+// keeps a tone below its cutoff and drops one above, a high-pass the other
+// way round.
 //
 //     make -C main/src/test sid
 
 #include <stdio.h>
 
+#include <math.h>
+
 #include <random>
 
 #include "sid/SidReadback.hpp"
+#include "sid/sid.hpp"
 
 static int failures = 0;
 
@@ -26,10 +31,11 @@ static void check(const char* what, unsigned got, unsigned want)
 
 // Control register values worth trying: every waveform, combined with noise
 // too, with the test, ring and sync bits and the gate.
-static uint8_t randomControl(std::mt19937& rng)
+// With noisy set, half of them are noise combined with another waveform.
+static uint8_t randomControl(std::mt19937& rng, bool noisy = false)
 {
     static const uint8_t bits[] = {0x01, 0x02, 0x04, 0x08};
-    uint8_t              v      = static_cast<uint8_t>((rng() % 16) << 4);
+    uint8_t v = static_cast<uint8_t>(((noisy && rng() % 2) ? 9 + rng() % 7 : rng() % 16) << 4);
     for (uint8_t b : bits) {
         if (rng() % 3 == 0) {
             v |= b;
@@ -40,7 +46,9 @@ static uint8_t randomControl(std::mt19937& rng)
 
 // With idle set, the control registers are written only at the start, and
 // the gaps are long: what fades or resets after a long time gets its turn.
-static void fuzz(bool mos6581, uint32_t seed, bool idle = false)
+// With noisy set, the combined noise waveforms come up more often, and lock
+// the noise register at zero now and then.
+static void fuzz(bool mos6581, uint32_t seed, bool idle = false, bool noisy = false)
 {
     std::mt19937 rng(seed);
     SidReadback  fast;
@@ -74,7 +82,7 @@ static void fuzz(bool mos6581, uint32_t seed, bool idle = false)
             if (idle && i >= 12) {
                 reg = 0x19;
             }
-            val = randomControl(rng);
+            val = randomControl(rng, noisy);
         } else if (reg % 7 == 1 && reg < 0x15 && rng() % 2) {
             // High frequencies too, where the noise shifts every 16 cycles.
             val |= 0xc0;
@@ -92,6 +100,57 @@ static void fuzz(bool mos6581, uint32_t seed, bool idle = false)
         if (!fast.sameState(slow)) {
             printf("FAIL %s seed %u: the shortcuts part from clocking every cycle at step %d (reg $%02x, gap %u)\n",
                    mos6581 ? "6581" : "8580", seed, i, reg, gap);
+            failures++;
+            return;
+        }
+    }
+}
+
+// Noise combined with another waveform writes the output back into the noise
+// register, which pulls its bits down until the register is all zeros. There
+// it stays: the feedback of zero is zero. The shortcuts count such a voice as
+// quiet, so check them against clocking every cycle, and check the register
+// really did lock: switched to plain noise, OSC3 then never moves.
+static void testNoiseLockup(bool mos6581, uint8_t control)
+{
+    SidReadback fast;
+    SidReadback slow;
+    fast.setModel(mos6581);
+    slow.setModel(mos6581);
+    fast.reset();
+    slow.reset();
+    char what[80];
+    snprintf(what, sizeof(what), "%s noise lock-up with $%02x", mos6581 ? "6581" : "8580", control);
+    printf("SID: %s\n", what);
+    for (SidReadback* s : {&fast, &slow}) {
+        s->write(0x0e, 0x00);
+        s->write(0x0f, 0x40);  // the noise shifts every 32 cycles
+        s->write(0x10, 0x00);
+        s->write(0x11, 0x08);
+        s->write(0x12, 0x81);
+    }
+    fast.runTo(fast.now + 3000);
+    slow.stepCycles(3000);
+    for (SidReadback* s : {&fast, &slow}) {
+        s->write(0x12, control);
+    }
+    std::mt19937 rng(control);
+    for (int i = 0; i < 400; i++) {
+        uint32_t gap = 1 + rng() % 4000;
+        fast.runTo(fast.now + gap);
+        slow.stepCycles(gap);
+        if (!fast.sameState(slow)) {
+            printf("FAIL %s: the shortcuts part from clocking every cycle after %u cycles\n", what, slow.now);
+            failures++;
+            return;
+        }
+    }
+    // Plain noise writes nothing back, so it shows the register as it is.
+    fast.write(0x12, 0x80);
+    for (int i = 0; i < 64; i++) {
+        fast.runTo(fast.now + 1000);
+        if (fast.osc3() != 0) {
+            printf("FAIL %s: the noise register never locked at zero\n", what);
             failures++;
             return;
         }
@@ -180,8 +239,148 @@ static void testBusValue()
     check("6581 bus value fades sooner", sid.read(0x1e, 0xff, 0xff), 0x00);
 }
 
+// Voice 3 as a triangle at `hz` (or another wave), full sustain, through the
+// filter or not. Returns the RMS of the output once the envelope has settled.
+static double filteredRms(int model, double hz, bool filtered, uint8_t mode, uint16_t fc, uint8_t wave = 0x11)
+{
+    static uint8_t regs[0x20];
+    for (auto& r : regs) {
+        r = 0;
+    }
+    SID* sid = new SID();  // fresh, so no filter state carries over
+    sid->init(regs, nullptr, model);
+    uint16_t freq = (uint16_t)(hz / 0.0587 + 0.5);  // PAL: 985248 / 2^24 Hz per step
+    regs[0x0e]    = freq & 0xff;
+    regs[0x0f]    = freq >> 8;
+    regs[0x13]    = 0x00;
+    regs[0x14]    = 0xf0;
+    regs[0x15]    = fc & 7;
+    regs[0x16]    = fc >> 3;
+    regs[0x17]    = filtered ? 0x04 : 0x00;
+    regs[0x18]    = mode | 0x0f;
+    regs[0x12]    = wave;
+    double sum = 0;
+    int    n   = 0;
+    for (int i = 0; i < 22050 / 2; i++) {
+        int v = sid->cycle(0, 0);
+        if (i >= 22050 / 5) {
+            sum += (double)v * v;
+            n++;
+        }
+    }
+    delete sid;
+    return sqrt(sum / n);
+}
+
+static void checkRatio(const char* what, double ratio, double lo, double hi)
+{
+    if ((ratio < lo) || (ratio > hi)) {
+        printf("FAIL %s: filtered/unfiltered is %.3f, want %.2f to %.2f\n", what, ratio, lo, hi);
+        failures++;
+    }
+}
+
+// The bass of Giana Sisters is a voice through the low-pass with its cutoff
+// swept from 0 to 1920. The low-pass passed less the higher the cutoff, so it
+// all but vanished.
+static void testFilter(int model)
+{
+    printf("SID %d: the filter passes and cuts the right tones\n", model);
+    double bass = filteredRms(model, 110, false, 0x10, 0);
+    double high = filteredRms(model, 3500, false, 0x10, 0);
+    char   what[96];
+    for (uint16_t fc : {960, 1440, 1920}) {
+        snprintf(what, sizeof(what), "%d low-pass at FC %d, 110 Hz", model, fc);
+        checkRatio(what, filteredRms(model, 110, true, 0x10, fc) / bass, 0.8, 1.25);
+        snprintf(what, sizeof(what), "%d high-pass at FC %d, 110 Hz", model, fc);
+        checkRatio(what, filteredRms(model, 110, true, 0x40, fc) / bass, 0, 0.2);
+    }
+    // Low enough that the 8580 is at a few hundred Hz and the 6581 at its
+    // floor of about 200 Hz.
+    snprintf(what, sizeof(what), "%d low-pass at FC 64, 3.5 kHz", model);
+    checkRatio(what, filteredRms(model, 3500, true, 0x10, 64) / high, 0, 0.2);
+}
+
+// The 6581's cutoff goes on climbing to some 17 kHz at the top of the
+// register (reSID, in VICE), past what 22050 Hz can show. The filter loop
+// gave out at 3.8 kHz there and rang towards half the sample rate, so the
+// high-pass of a 110 Hz sawtooth at FC 2047 was only 8 dB down (reSID: 32),
+// and the low-pass at FC 1024 already cut a 3.5 kHz tone.
+static void testFilter6581Top()
+{
+    printf("SID 6581: the cutoff keeps climbing at the top of the register\n");
+    double saw = filteredRms(SIDMODEL_6581, 110, false, 0x40, 0, 0x21);
+    checkRatio("6581 high-pass at FC 2047, 110 Hz sawtooth",
+               filteredRms(SIDMODEL_6581, 110, true, 0x40, 2047, 0x21) / saw, 0, 0.1);
+    double high = filteredRms(SIDMODEL_6581, 3500, false, 0x10, 0);
+    checkRatio("6581 low-pass at FC 1024, 3.5 kHz",
+               filteredRms(SIDMODEL_6581, 3500, true, 0x10, 1024) / high, 0.85, 1.15);
+    // reSID has this 19 dB down, 13 below its pass band.
+    checkRatio("6581 high-pass at FC 1024, 3.5 kHz",
+               filteredRms(SIDMODEL_6581, 3500, true, 0x40, 1024) / high, 0, 0.3);
+}
+
+// Voice 1 alone: RMS of the output from sample `from` to `to` after the gate
+// goes on.
+static double voiceRms(int model, uint8_t ctrl, uint8_t ad, uint8_t sr, uint16_t freq, int from, int to)
+{
+    static uint8_t regs[0x20];
+    for (auto& r : regs) {
+        r = 0;
+    }
+    SID* sid = new SID();
+    sid->init(regs, nullptr, model);
+    regs[0x00] = freq & 0xff;
+    regs[0x01] = freq >> 8;
+    regs[0x03] = 0x08;  // pulse width $800
+    regs[0x05] = ad;
+    regs[0x06] = sr;
+    regs[0x18] = 0x0f;
+    regs[0x04] = ctrl;
+    double sum = 0;
+    for (int i = 0; i < to; i++) {
+        int v = sid->cycle(0, 0);
+        if (i >= from) {
+            sum += (double)v * v;
+        }
+    }
+    delete sid;
+    return sqrt(sum / (to - from));
+}
+
+// Rate 1 is 32 cycles, less than one sample at 22050 Hz (44.68). Taken once
+// a sample, the counter ran past it to the 15 bit wrap, and an attack of 1
+// took 6.7 seconds instead of 8 ms.
+static void testFastAttack()
+{
+    printf("SID: an attack of 1 is up in about 8 ms\n");
+    double early  = voiceRms(SIDMODEL_8580, 0x41, 0x10, 0xf0, 0x1000, 22050 * 20 / 1000, 22050 * 40 / 1000);
+    double steady = voiceRms(SIDMODEL_8580, 0x41, 0x10, 0xf0, 0x1000, 22050 / 4, 22050 / 2);
+    checkRatio("attack 1, level 20 to 40 ms after the gate", early / steady, 0.8, 1.25);
+}
+
+// The combined-waveform tables hold the 12 bit wave times 12, a quarter
+// below every other wave. On the 8580 that put pulse+saw at -7 dB against a
+// plain pulse, where reSID has -3.5.
+static void testCombinedWaveLevel()
+{
+    printf("SID 8580: pulse+saw is about as loud as reSID makes it\n");
+    double pulse = voiceRms(SIDMODEL_8580, 0x41, 0x00, 0xf0, 0x1800, 22050 / 4, 22050 / 2);
+    double ps    = voiceRms(SIDMODEL_8580, 0x61, 0x00, 0xf0, 0x1800, 22050 / 4, 22050 / 2);
+    double db    = 20 * log10(ps / pulse);
+    if ((db < -5.5) || (db > -2.0)) {
+        printf("FAIL pulse+saw is %.1f dB against a plain pulse, want -5.5 to -2 (reSID -3.5)\n", db);
+        failures++;
+    }
+}
+
 int main()
 {
+    testFilter(SIDMODEL_8580);
+    testFilter(SIDMODEL_6581);
+    testFilter6581Top();
+    testFastAttack();
+    testCombinedWaveLevel();
     testAttackRates();
     testSawtooth(false);
     testSawtooth(true);
@@ -191,6 +390,15 @@ int main()
     }
     for (uint32_t seed = 1; seed <= 12; seed++) {
         fuzz(seed % 2 == 0, seed, true);
+    }
+    for (uint32_t seed = 1; seed <= 12; seed++) {
+        fuzz(seed % 2 == 0, seed, false, true);
+        fuzz(seed % 2 == 0, seed, true, true);
+    }
+    for (bool mos6581 : {false, true}) {
+        for (uint8_t control : {0x91, 0xc1, 0xd1, 0xf1}) {
+            testNoiseLockup(mos6581, control);
+        }
     }
     if (failures) {
         printf("%d failures\n", failures);

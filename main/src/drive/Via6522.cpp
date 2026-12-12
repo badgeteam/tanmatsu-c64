@@ -32,15 +32,6 @@ void Via6522::setCa1(bool level)
     }
 }
 
-void Via6522::updateIrqFlag()
-{
-    if ((ifr & ier & 0x7f) != 0) {
-        ifr |= IRQ_ANY;
-    } else {
-        ifr = static_cast<uint8_t>(ifr & 0x7f);
-    }
-}
-
 void Via6522::countTimers(unsigned int cycles)
 {
     // Timer 1. In free running mode it reloads from the latch and keeps
@@ -79,10 +70,7 @@ uint8_t Via6522::read(uint8_t reg, uint8_t portAInput, uint8_t portBInput)
 {
     switch (reg & 0x0f) {
         case REG_PRB:
-            // Output bits read back what was written, input bits read the pins.
-            ifr = static_cast<uint8_t>(ifr & ~IRQ_CB1);
-            updateIrqFlag();
-            return static_cast<uint8_t>((prb & ddrb) | (portBInput & ~ddrb));
+            return readPrb(portBInput);
 
         case REG_PRA:
             ifr = static_cast<uint8_t>(ifr & ~IRQ_CA1);

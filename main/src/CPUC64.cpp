@@ -61,7 +61,8 @@ static inline uint8_t unusedVicBits(uint8_t vicidx) {
     return 0x00;
 }
 
-uint8_t CPUC64::getMem(uint16_t addr) {
+// Everything getMem() does not find in readPage[].
+uint8_t CPUC64::getMemSlow(uint16_t addr) {
     if ((!bankARAM) && ((addr >= 0xa000) && (addr <= 0xbfff))) {
         //    basic rom
         return basic_rom[addr - 0xa000];
@@ -317,6 +318,55 @@ void CPUC64::decodeRegister1(uint8_t val) {
             bankDIO  = true;
             break;
     }
+    if (val != mapConfig) {
+        bool full = (mapConfig == 0xff);
+        mapConfig = val;
+        remapMemory(full);
+    }
+}
+
+// Only $a000-$bfff, $d000-$dfff and $e000-$ffff ever change with the port, so
+// after the first build only the regions whose banking changed are rewritten.
+// A decruncher can flip $01 hundreds of times a frame.
+void CPUC64::remapMemory(bool full) {
+    if (full) {
+        for (unsigned page = 0; page < 0x100; page++) {
+            readPage[page]     = ram + (page << 8);
+            writeRamPage[page] = true;
+        }
+        mapA = mapD = mapE = 0xff;
+    }
+    uint8_t a = bankARAM ? 0 : 1;
+    if (a != mapA) {
+        mapA                = a;
+        const uint8_t* base = a ? basic_rom : ram + 0xa000;
+        for (unsigned i = 0; i < 0x20; i++) {
+            readPage[0xa0 + i] = base + (i << 8);
+        }
+    }
+    uint8_t e = bankERAM ? 0 : 1;
+    if (e != mapE) {
+        mapE                = e;
+        const uint8_t* base = e ? kernal_rom : ram + 0xe000;
+        for (unsigned i = 0; i < 0x20; i++) {
+            readPage[0xe0 + i] = base + (i << 8);
+        }
+    }
+    // 0 RAM, 1 character ROM, 2 I/O
+    uint8_t d = bankDIO ? 2 : (bankDRAM ? 0 : 1);
+    if (d != mapD) {
+        mapD = d;
+        for (unsigned i = 0; i < 0x10; i++) {
+            const uint8_t* p = nullptr;
+            if (d == 0) {
+                p = ram + 0xd000 + (i << 8);
+            } else if (d == 1) {
+                p = charrom + (i << 8);
+            }
+            readPage[0xd0 + i]     = p;
+            writeRamPage[0xd0 + i] = (d != 2);
+        }
+    }
 }
 
 void CPUC64::adaptVICBaseAddrs(bool fromcia) {
@@ -388,9 +438,15 @@ void CPUC64::applyCia2PortA() {
     // bit meaning the line is high (src/CIA.cpp, write_pa).
     uint8_t released = static_cast<uint8_t>(~val & ddra);
     bool    atnWas   = iecLines.atnLow();
+    bool    clkWas   = iecLines.c64Clk;
+    bool    dataWas  = iecLines.c64Data;
     iecLines.c64Atn  = (released & 0x08) == 0;
     iecLines.c64Clk  = (released & 0x10) == 0;
     iecLines.c64Data = (released & 0x20) == 0;
+    // A drive polling the bus reads something else from now on.
+    if ((iecLines.c64Clk != clkWas) || (iecLines.c64Data != dataWas) || (iecLines.atnLow() != atnWas)) {
+        drive.spinBreak();
+    }
     if (iecLines.atnLow() != atnWas) {
         onAtnChanged();
     }
@@ -591,6 +647,10 @@ void CPUC64::collisionIrq(uint8_t at) {
 }
 
 void CPUC64::setMem(uint16_t addr, uint8_t val) {
+    if (writeRamPage[addr >> 8] && (addr > 1)) {
+        ram[addr] = val;
+        return;
+    }
     if (bankDIO && (addr >= 0xd000) && (addr <= 0xdfff)) {
         // ** VIC **
         if (addr <= 0xd3ff) {
@@ -929,6 +989,7 @@ bool CPUC64::enableTrueDrive(uint8_t* romImage, DiskImage* image) {
     iecLines.reset();
     drive.reset();
     driveCycleDebt   = 0;
+    driveUndue       = 0;
     trueDriveEnabled = true;
     ESP_LOGI(TAG, "true drive emulation on");
     return true;
@@ -940,6 +1001,7 @@ void CPUC64::disableTrueDrive() {
     drive.setDisk(nullptr);
     iecLines.reset();
     driveCycleDebt = 0;
+    driveUndue     = 0;
     ESP_LOGI(TAG, "true drive emulation off");
 }
 
@@ -966,9 +1028,17 @@ void CPUC64::executeUntilCycle(uint8_t untilCycles) {
             break;
         }
 
-        if (withDrive && driveCycleDebt > 0) {
-            driveCycleDebt -= static_cast<int>(drive.stepInstruction());
-            continue;
+        if (withDrive) {
+            // Everything owed so far is due now. A drive in a spin would only
+            // go round it, so its time is left to pile up and paid in one go
+            // where the drive is next looked at: the stall below, syncDrive()
+            // or the end of the line. That runs the same drive instructions,
+            // since the drive is always run until it has caught up with
+            // everything due, whether that is done in one go or in pieces.
+            driveUndue = 0;
+            if ((driveCycleDebt > 0) && !drive.spinning()) {
+                driveCycleDebt = drive.catchUp(driveCycleDebt);
+            }
         }
 
         // The CIAs raise their interrupts on any cycle, and the 6510 takes
@@ -977,7 +1047,9 @@ void CPUC64::executeUntilCycle(uint8_t untilCycles) {
         if (takeInterrupt()) {
             if (withDrive) {
                 // The drive owes itself the interrupt sequence too.
-                driveCycleDebt += static_cast<int>(static_cast<uint8_t>(numofcycles - beforeInterrupt));
+                int owed        = static_cast<int>(static_cast<uint8_t>(numofcycles - beforeInterrupt));
+                driveCycleDebt += owed;
+                driveUndue     += owed;
             }
             continue;
         }
@@ -997,7 +1069,10 @@ void CPUC64::executeUntilCycle(uint8_t untilCycles) {
         uint8_t stall  = 0;
         stallCount     = 0;
         stallNoCount   = false;
-        if (baAny) {
+        // Nothing to work out when BA is high over the whole instruction,
+        // writes and the second part of JSR and BRK included: every read is
+        // in that window, so instrEnd() could only say start + length.
+        if (baAny && !baClear(numofcycles, numofcycles + length)) {
             recordStalls = true;
             stall        = instrEnd(numofcycles, opcode, length) - numofcycles - length;
             recordStalls = false;
@@ -1006,9 +1081,7 @@ void CPUC64::executeUntilCycle(uint8_t untilCycles) {
             numofcycles += stall;
             if (withDrive) {
                 driveCycleDebt += stall;
-                while (driveCycleDebt > 0) {
-                    driveCycleDebt -= static_cast<int>(drive.stepInstruction());
-                }
+                payDriveDue();
             }
         }
         uint8_t before = numofcycles;
@@ -1020,10 +1093,14 @@ void CPUC64::executeUntilCycle(uint8_t untilCycles) {
         if ((spent != length) && baAny) {
             // A page crossing or a taken branch adds cycles, which can run
             // into a fetch too, whether or not the first ones were held.
-            stallCount   = 0;
-            recordStalls = true;
-            numofcycles  = stalledEnd(instrStart, spent, trailingWrites());
-            recordStalls = false;
+            stallCount = 0;
+            if (baClear(instrStart, instrStart + spent)) {
+                numofcycles = instrStart + spent;
+            } else {
+                recordStalls = true;
+                numofcycles  = stalledEnd(instrStart, spent, trailingWrites());
+                recordStalls = false;
+            }
         }
         // A taken branch that stays in its page does not look at the
         // interrupt lines in its third cycle, so one that came only then
@@ -1059,7 +1136,9 @@ void CPUC64::executeUntilCycle(uint8_t untilCycles) {
 
         if (withDrive) {
             // The drive owes itself whatever the C64 just spent.
-            driveCycleDebt += static_cast<int>(static_cast<uint8_t>(numofcycles - before));
+            int owed        = static_cast<int>(static_cast<uint8_t>(numofcycles - before));
+            driveCycleDebt += owed;
+            driveUndue     += owed;
         }
     }
 }
@@ -1073,7 +1152,9 @@ void CPUC64::syncDrive(uint8_t offset) {
     if (!trueDriveEnabled || !drive.ready()) return;
     // Only the drive instructions that are over before the access: one still
     // running then has not made its write yet, since a store writes on its
-    // last cycle.
+    // last cycle. First whatever a spin left owing, which was all due by the
+    // start of this instruction.
+    payDriveDue();
     while (driveCycleDebt + offset >= static_cast<int>(drive.nextLength())) {
         driveCycleDebt -= static_cast<int>(drive.stepInstruction());
     }
@@ -1096,9 +1177,10 @@ bool CPUC64::dmaOnLastRead() const {
     uint8_t p      = instrStart;
     for (uint8_t i = 0; i < reads; i++) {
         bool held = false;
-        while ((p < BA_POSITIONS) && baLow[p]) {
-            p++;
-            held = true;
+        if (p < BA_POSITIONS) {
+            uint8_t q = baNextHigh(p);
+            held      = (q != p);
+            p         = q;
         }
         if (i + 1 == reads) {
             return held;
@@ -1115,8 +1197,13 @@ uint8_t CPUC64::stalledEnd(uint8_t start, uint8_t length, uint8_t writes) const 
     for (uint8_t guard = 0; guard < 6; guard++) {
         uint8_t readEnd = start + length - ((writes < length) ? writes : length);
         uint8_t p       = start;
-        while ((p < readEnd) && (p < BA_POSITIONS) && !baLow[p]) {
-            p++;
+        if ((p < readEnd) && (p < BA_POSITIONS)) {
+            if (baClear(p, readEnd)) {
+                // No read waits, which is the usual case.
+                break;
+            }
+            uint8_t low = baNextLow(p);
+            p           = (low < readEnd) ? low : readEnd;
         }
         if ((p >= BA_POSITIONS) && tailBad) {
             while ((p < readEnd) && !baLowAt(p)) {
@@ -1126,10 +1213,7 @@ uint8_t CPUC64::stalledEnd(uint8_t start, uint8_t length, uint8_t writes) const 
         if ((p >= readEnd) || ((p >= BA_POSITIONS) && !tailBad)) {
             break;
         }
-        uint8_t q = p;
-        while ((q < BA_POSITIONS) && baLow[q]) {
-            q++;
-        }
+        uint8_t q = (p < BA_POSITIONS) ? baNextHigh(p) : p;
         if (q >= BA_POSITIONS) {
             while (baLowAt(q)) {
                 q++;
@@ -1146,6 +1230,46 @@ uint8_t CPUC64::stalledEnd(uint8_t start, uint8_t length, uint8_t writes) const 
     return start + length;
 }
 
+// The bits of baWord[] word `base` / 32 that stand for positions from `from`
+// up to, not including, `to`.
+static constexpr uint32_t baBits(int from, int to, int base) {
+    from -= base;
+    to   -= base;
+    if (from < 0) {
+        from = 0;
+    }
+    if (to > 32) {
+        to = 32;
+    }
+    if (from >= to) {
+        return 0;
+    }
+    uint32_t below = (to == 32) ? ~0u : ((1u << to) - 1);
+    return below & (~0u << from);
+}
+
+// markBa()'s bits for cycles first to last of the line, counted from 1, in
+// each of the three words of baWord[].
+struct BaSpan {
+    uint32_t bits[3];
+};
+static constexpr BaSpan baSpan(int first, int last) {
+    return {{baBits(first - 1, (last > 80) ? 80 : last, 0), baBits(first - 1, (last > 80) ? 80 : last, 32),
+             baBits(first - 1, (last > 80) ? 80 : last, 64)}};
+}
+// What buildBaMask() and markSpriteTail() mark for sprite nr, worked out once.
+static constexpr BaSpan headBa(int nr) {
+    return (nr < 3) ? BaSpan{} : baSpan((1 + 2 * (nr - 3) - 3 < 1) ? 1 : 1 + 2 * (nr - 3) - 3, 1 + 2 * (nr - 3) + 1);
+}
+static constexpr BaSpan tailBa(int nr) {
+    return (nr < 3) ? baSpan(55 + 2 * nr, 59 + 2 * nr) : baSpan(63 + 1 + 2 * (nr - 3) - 3, 63 + 1 + 2 * (nr - 3) + 1);
+}
+static constexpr BaSpan HEAD_BA[8]    = {headBa(0), headBa(1), headBa(2), headBa(3),
+                                         headBa(4), headBa(5), headBa(6), headBa(7)};
+static constexpr BaSpan TAIL_BA[8]    = {tailBa(0), tailBa(1), tailBa(2), tailBa(3),
+                                         tailBa(4), tailBa(5), tailBa(6), tailBa(7)};
+static constexpr BaSpan TAIL_BA_LATE0 = baSpan(56, 59);
+
 // Where the VIC holds BA low in this line, so the CPU stops on its next read.
 // Positions count from 0 for the VIC's cycle 1, as numofcycles does.
 //
@@ -1157,8 +1281,11 @@ uint8_t CPUC64::stalledEnd(uint8_t start, uint8_t length, uint8_t writes) const 
 // 7, which is why sprite 3 already takes the bus at the end of this one.
 // Frodo, src/VIC_SC.cpp, and Christian Bauer's VIC article, section 3.6.3.
 void CPUC64::buildBaMask() {
-    memset(baLow, 0, sizeof(baLow));
-    baAny = false;
+    baWord[0] = 0;
+    baWord[1] = 0;
+    baWord[2] = 0;
+    baAny     = false;
+    baClearHi = 0;
     setBadLineBa(11, vic->badLineCondition());
 
     // Sprites 3 to 7 take the bus at the start of the line. The cycles before
@@ -1166,8 +1293,7 @@ void CPUC64::buildBaMask() {
     uint8_t now = vic->spriteFetchHead();
     for (uint8_t nr = 3; nr < 8; nr++) {
         if (now & (1 << nr)) {
-            int pcycle = 1 + 2 * (nr - 3);
-            markBa((pcycle - 3 < 1) ? 1 : pcycle - 3, pcycle + 1);
+            markBaBits(HEAD_BA[nr].bits);
         }
     }
     markSpriteTail();
@@ -1175,9 +1301,9 @@ void CPUC64::buildBaMask() {
 
 void CPUC64::markSpriteTail() {
     // Nothing else holds BA from cycle 55 on: the bad line ends at 54.
-    for (uint8_t p = 54; p < BA_POSITIONS; p++) {
-        baLow[p] = false;
-    }
+    baWord[1] &= (1u << (54 - 32)) - 1;
+    baWord[2] = 0;
+    baClearHi = 0;
     // An instruction or interrupt that runs on past the end of the line can
     // reach cycle 12 of the next, and if that is a bad line it waits there.
     tailBad = vic->nextLineBad();
@@ -1191,10 +1317,9 @@ void CPUC64::markSpriteTail() {
             if (nr < 3) {
                 // Started by cycle 56's check alone, BA goes low from there.
                 bool late = (nr == 0) && vic->spriteZeroLateStart();
-                markBa(late ? 56 : 55 + 2 * nr, 59 + 2 * nr);
+                markBaBits(late ? TAIL_BA_LATE0.bits : TAIL_BA[nr].bits);
             } else {
-                int pcycle = 1 + 2 * (nr - 3);
-                markBa(63 + pcycle - 3, 63 + pcycle + 1);
+                markBaBits(TAIL_BA[nr].bits);
             }
         }
     }
@@ -1215,21 +1340,72 @@ void CPUC64::predictNextTail() const {
 
 // Marks cycles first to last of the line, counted from 1, as BA low.
 void CPUC64::markBa(int first, int last) {
-    baAny = true;
-    for (int c = first; (c <= last) && (c <= BA_POSITIONS); c++) {
-        baLow[c - 1] = true;
+    static_assert(BA_POSITIONS == 80, "baSpan() stops at 80");
+    baAny     = true;
+    baClearHi = 0;
+    if (last > BA_POSITIONS) {
+        last = BA_POSITIONS;
     }
+    baWord[0] |= baBits(first - 1, last, 0);
+    baWord[1] |= baBits(first - 1, last, 32);
+    baWord[2] |= baBits(first - 1, last, 64);
 }
 
 void CPUC64::setBadLineBa(uint8_t from, bool on) {
-    baAny = baAny || on;
-    for (uint8_t p = from; p <= 53; p++) {
-        baLow[p] = on;
+    baAny     = baAny || on;
+    baClearHi = 0;
+    uint32_t low0 = baBits(from, 54, 0);
+    uint32_t low1 = baBits(from, 54, 32);
+    if (on) {
+        baWord[0] |= low0;
+        baWord[1] |= low1;
+    } else {
+        baWord[0] &= ~low0;
+        baWord[1] &= ~low1;
     }
+}
+
+bool CPUC64::baClearFrom(unsigned from, unsigned to) const {
+    if (from >= BA_POSITIONS) {
+        return false;
+    }
+    baClearLo = from;
+    baClearHi = baNextLow(from);
+    return to <= baClearHi;
+}
+
+uint8_t CPUC64::baNextLow(uint8_t p) const {
+    uint8_t  w    = p >> 5;
+    uint32_t bits = baWord[w] & (~0u << (p & 31));
+    while (bits == 0) {
+        if (++w == 3) {
+            return BA_POSITIONS;
+        }
+        bits = baWord[w];
+    }
+    uint8_t q = (w << 5) + __builtin_ctz(bits);
+    return (q < BA_POSITIONS) ? q : BA_POSITIONS;
+}
+
+uint8_t CPUC64::baNextHigh(uint8_t p) const {
+    // The bits past BA_POSITIONS are clear, so this stops at BA_POSITIONS.
+    uint8_t  w    = p >> 5;
+    uint32_t bits = ~baWord[w] & (~0u << (p & 31));
+    while (bits == 0) {
+        w++;
+        bits = ~baWord[w];
+    }
+    uint8_t q = (w << 5) + __builtin_ctz(bits);
+    return (q < BA_POSITIONS) ? q : BA_POSITIONS;
 }
 
 void CPUC64::emulateDriveCycles(unsigned int c64Cycles) {
     if (!trueDriveEnabled || !drive.ready()) return;
+
+    // What a spin left owing, short of the instruction that ended the line,
+    // which the drive is not due until the next one, as it would not be
+    // without the spin either.
+    payDriveDue();
 
     // Timers keep running even while the drive is parked, so an interrupt it
     // is waiting on still arrives.
@@ -1375,7 +1551,7 @@ bool CPUC64::cia1LineAtPoll(uint32_t now, uint32_t lag) {
     return line && (cyclesSeen(cia1.riseAt, now) >= lag);
 }
 
-bool CPUC64::takeInterrupt() {
+bool CPUC64::takeInterruptSlow() {
     uint32_t now = lineStart + numofcycles;
     // The CPU polls the lines in the second to last cycle of an instruction,
     // so they have to have gone active at least two cycles before its end;
@@ -1473,7 +1649,7 @@ void IRAM_ATTR CPUC64::run() {
         // VIC's cycle 1. It starts with what the last instruction of the
         // previous line ran over by and the seven cycles of any interrupt
         // entered since, the raster IRQ just above included. Where the VIC
-        // holds the CPU in the line is in baLow[], which setMem() keeps up to
+        // holds the CPU in the line is in baWord[], which setMem() keeps up to
         // date when a write to $d011 starts or cancels a bad line.
 
         // Stopping where the VIC raises a sprite-sprite collision interrupt,
@@ -1544,6 +1720,7 @@ void IRAM_ATTR CPUC64::run() {
                 vic->skipDraw = (vic->skipRun++ % (hostSkip + 1)) != 0;
             }
 #endif
+            (vic->skipDraw ? vic->framesSkipped : vic->framesDrawn).fetch_add(1, std::memory_order_relaxed);
             xSemaphoreTake(frameRateMutex, 1000);
             // the menu can change the ports at any time, so pick the change up here
             // instead of hitting the data store on every single CIA 1 read
@@ -1603,6 +1780,7 @@ void CPUC64::init(uint8_t* ram, uint8_t* charrom, VIC* vic, C64Emu* c64emu) {
     ESP_LOGI(TAG, "CPUC64::init");
     this->ram     = ram;
     this->charrom = charrom;
+    mapConfig     = 0xff;  // readPage[] has to be built for this ram
     this->vic     = vic;
     this->c64emu  = c64emu;
     // The CIAs, $dc00-$ddff, are all dummyRead() acts on.
@@ -1654,6 +1832,10 @@ uint8_t CPUC64::getVirtJoyValue(bool port2) {
     }
     // A mouse's buttons are joystick lines too
     val &= mouse.joyBits(port);
+    // And whatever a script holds down (autorun's joy2), on port 2 only
+    if (port2) {
+        val &= scriptJoy2;
+    }
     return val;
 }
 

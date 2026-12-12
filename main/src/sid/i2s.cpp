@@ -42,10 +42,18 @@ static int64_t           rate_window_start  = 0;
 static uint32_t          rate_window_bytes  = 0;
 static uint32_t          rate_window_ovf    = 0;
 static uint32_t          produced_samples   = 0;
+// Every sample the SID has made, never reset: for autorun's per-second series
+static volatile uint32_t total_samples      = 0;
+
+uint32_t I2S::samplesMade()
+{
+    return total_samples;
+}
 
 static void log_codec_rate(size_t samples)
 {
     produced_samples += samples;
+    total_samples = total_samples + samples;
     int64_t now = esp_timer_get_time();
     if (rate_window_start == 0) {
         rate_window_start = now;

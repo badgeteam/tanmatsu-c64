@@ -73,6 +73,33 @@ static void printScreen()
 // so it only sees the write while the I/O area is mapped in.
 static bool debugCart = false;
 static uint8_t skipFrames = 0;
+static int     sidModel   = 8580;
+static FILE*   wavFile    = nullptr;
+static uint32_t wavSamples = 0;
+
+// The SID's output as a mono 16 bit WAV at its own rate. The header is
+// written with the length unknown and filled in by finishWav().
+static void writeWavHeader(uint32_t samples)
+{
+    uint32_t rate = (uint32_t)DEFAULT_SAMPLERATE, bytes = samples * 2;
+    uint8_t  h[44];
+    auto     le32 = [&](int at, uint32_t v) { for (int i = 0; i < 4; i++) h[at + i] = (uint8_t)(v >> (8 * i)); };
+    auto     le16 = [&](int at, uint16_t v) { h[at] = (uint8_t)v; h[at + 1] = (uint8_t)(v >> 8); };
+    memcpy(h, "RIFF", 4); le32(4, 36 + bytes); memcpy(h + 8, "WAVEfmt ", 8);
+    le32(16, 16); le16(20, 1); le16(22, 1); le32(24, rate); le32(28, rate * 2); le16(32, 2); le16(34, 16);
+    memcpy(h + 36, "data", 4); le32(40, bytes);
+    fseek(wavFile, 0, SEEK_SET);
+    fwrite(h, 1, sizeof(h), wavFile);
+}
+
+static void finishWav()
+{
+    if (wavFile != nullptr) {
+        writeWavHeader(wavSamples);
+        fclose(wavFile);
+        wavFile = nullptr;
+    }
+}
 
 // --dumpmem: all 64K of RAM, written at the end of the run, however it ends.
 static const char* memDump = nullptr;
@@ -93,6 +120,7 @@ class HostCPU : public CPUC64 {
             printScreen();
             dumpMemory();
             printf("DBGCART: exit(%d)\n", val);
+            finishWav();
             fflush(nullptr);
             _exit(val);
         }
@@ -249,6 +277,12 @@ int main(int argc, char** argv)
         else if (a == "--rom-dir" && i + 1 < argc) romDir = argv[++i];
         else if (a == "--debugcart") debugCart = true;
         else if (a == "--skip" && i + 1 < argc) skipFrames = (uint8_t)atoi(argv[++i]);
+        else if (a == "--wav" && i + 1 < argc) {
+            wavFile = fopen(argv[++i], "wb");
+            if (wavFile == nullptr) { fprintf(stderr, "cannot write %s\n", argv[i]); return 2; }
+            writeWavHeader(0);
+        }
+        else if (a == "--sid-model" && i + 1 < argc) sidModel = atoi(argv[++i]);
         else {
             fprintf(stderr,
                     "usage: %s [--frames N] [--screenshot out.ppm] [--shot-every N] [--seed N]\n"
@@ -259,6 +293,8 @@ int main(int argc, char** argv)
                     "          [--debugcart]   (a write to $d7ff exits with that value, as in VICE)\n"
                     "          [--skip N]   (leave N frames in every N+1 undrawn, as the badge does\n"
                     "                        when it falls behind; 3 is its most)\n"
+                    "          [--wav out.wav]   (the SID's output, mono 16 bit at its sample rate)\n"
+                    "          [--sid-model 6581|8580]   (default 8580, as the badge starts)\n"
                     "          [--rom-dir dir]   (kernal-901227-03.bin, basic-901226-01.bin,\n"
                     "                             chargen-901225-01.bin; default /usr/share/vice/C64)\n"
                     "\n"
@@ -285,8 +321,14 @@ int main(int argc, char** argv)
     cpu.hostSkip = skipFrames;
 
     // The VIC ticks the SID once a rasterline, so it has to be set up even
-    // though nothing here listens. The samples go nowhere.
-    sid.init(cpu.getSidRegs(), [](int16_t*, size_t) {}, 8580);
+    // when nothing listens. With --wav the samples go to a file.
+    sid.init(cpu.getSidRegs(), [](int16_t* buf, size_t n) {
+        if (wavFile != nullptr) {
+            fwrite(buf, sizeof(int16_t), n, wavFile);
+            wavSamples += n;
+        }
+    }, sidModel);
+    cpu.sidReadback.setModel(sidModel == SIDMODEL_6581);
 
     // Put a disk in the drive before anything starts running.
     if (diskPath != nullptr) {
@@ -433,6 +475,7 @@ int main(int argc, char** argv)
 
     writePPM(shot, display);
     fprintf(stderr, "%ld frames asked for, display drew %ld\n", frames, display->frames);
+    finishWav();
     fflush(nullptr);   // _exit skips this, and the screen dump is buffered
     th.detach();
     _exit(0);

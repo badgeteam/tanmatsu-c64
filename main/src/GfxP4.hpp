@@ -59,10 +59,16 @@ class GfxP4 : public DisplayDriver {
 
     pax_buf_t                  fb;
     uint16_t*                  raw_fb;  // where the next frame is drawn
-    // The panel's two framebuffers, when it has them: the PPA draws into one
-    // while the other is on screen, and draw_bitmap() then only switches.
-    uint16_t*                  panel_fbs[2] = {nullptr, nullptr};
-    uint8_t                    back_fb      = 0;
+    // The panel's framebuffers, when it has them: the PPA draws into one
+    // while another is on screen, and draw_bitmap() then only switches.
+    // draw_bitmap() only names the buffer the DMA takes at the end of the
+    // refresh in progress, so the one shown before stays on screen until
+    // then. There are three, so the one drawn next was switched away from a
+    // frame ago, and drawBitmap() waits until the panel is past it anyway.
+    uint16_t*                  panel_fbs[3] = {nullptr, nullptr, nullptr};
+    uint8_t                    num_panel_fbs = 0;
+    uint8_t                    back_fb       = 0;
+    uint32_t                   shown_at[3]   = {0, 0, 0};  // refresh count when each was switched to
     esp_lcd_panel_handle_t     display_lcd_panel;
     esp_lcd_panel_io_handle_t  display_lcd_panel_io;
     bsp_display_color_format_t display_color_format;
@@ -99,6 +105,7 @@ class GfxP4 : public DisplayDriver {
     void     blit(void);
     void     copyColor(uint16_t x0, uint16_t y0, uint16_t w, uint16_t h, uint16_t data);
     void     drawMenuOverlay();
+    void     waitForSwitch();
 
    public:
     void               init() override;
