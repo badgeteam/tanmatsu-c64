@@ -839,6 +839,165 @@ static void testDriveWithoutRom()
     CHECK(!lines.dataLow() && !lines.clkLow(), "a drive with no ROM drove the bus");
 }
 
+// A drive left in a spin is not run but has its time counted, in whole trips
+// round the loop, and is caught up when something looks at it. That has to
+// come to exactly what running it an instruction at a time does. The program
+// below spins the way the DOS does while it waits for the C64: the motor
+// turning with the SO gate shut, a timer running, and a store of what is
+// already there inside the loop.
+//
+//      C000  78         sei
+//      C001  a2 ff      ldx #$ff
+//      C003  9a         txs
+//      C004  a9 1a      lda #$1a
+//      C006  8d 02 18   sta $1802      ; VIA 1 DDRB
+//      C009  a9 00      lda #$00
+//      C00b  8d 00 18   sta $1800      ; release the bus
+//      C00e  a9 04      lda #$04
+//      C010  8d 02 1c   sta $1c02      ; VIA 2 DDRB: the motor bit drives
+//      C013  8d 00 1c   sta $1c00      ; motor on
+//      C016  a9 40      lda #$40
+//      C018  8d 0b 1c   sta $1c0b      ; timer 1 free running
+//      C01b  a9 00      lda #$00
+//      C01d  8d 04 1c   sta $1c04
+//      C020  a9 03      lda #$03
+//      C022  8d 05 1c   sta $1c05      ; every $0301 cycles
+//      C025  a9 33      lda #$33
+//      C027  85 70      sta $70
+//      C029  a9 33      spin: lda #$33
+//      C02b  85 70      sta $70        ; stores what is there already
+//      C02d  2c 0d 1c   bit $1c0d      ; the timer flag
+//      C030  ad 00 18   lda $1800
+//      C033  29 80      and #$80       ; ATN
+//      C035  f0 f2      beq spin
+//      C037  08         php
+//      C038  85 20      sta $20
+//      C03a  86 21      stx $21
+//      C03c  84 22      sty $22
+//      C03e  ad 01 1c   lda $1c01      ; where the head has got to
+//      C041  85 23      sta $23
+//      C043  a9 42      lda #$42
+//      C045  85 10      sta $10        ; marker
+//      C047  4c 47 c0   done: jmp done
+static void buildSpinRom(uint8_t* rom)
+{
+    memset(rom, 0xff, Drive1541::ROM_SIZE);
+
+    static const uint8_t program[] = {
+        0x78, 0xa2, 0xff, 0x9a, 0xa9, 0x1a, 0x8d, 0x02, 0x18, 0xa9, 0x00, 0x8d, 0x00, 0x18, 0xa9, 0x04,
+        0x8d, 0x02, 0x1c, 0x8d, 0x00, 0x1c, 0xa9, 0x40, 0x8d, 0x0b, 0x1c, 0xa9, 0x00, 0x8d, 0x04, 0x1c,
+        0xa9, 0x03, 0x8d, 0x05, 0x1c, 0xa9, 0x33, 0x85, 0x70, 0xa9, 0x33, 0x85, 0x70, 0x2c, 0x0d, 0x1c,
+        0xad, 0x00, 0x18, 0x29, 0x80, 0xf0, 0xf2, 0x08, 0x85, 0x20, 0x86, 0x21, 0x84, 0x22, 0xad, 0x01,
+        0x1c, 0x85, 0x23, 0xa9, 0x42, 0x85, 0x10, 0x4c, 0x47, 0xc0,
+    };
+    memcpy(rom, program, sizeof(program));
+    rom[Drive1541::ROM_SIZE - 4] = 0x00;
+    rom[Drive1541::ROM_SIZE - 3] = 0xc0;
+}
+
+// The drive with its program counter and registers in view.
+class OpenDrive : public Drive1541 {
+   public:
+    uint16_t pcNow() const
+    {
+        return pc;
+    }
+    uint32_t regs() const
+    {
+        return static_cast<uint32_t>(a | (x << 8) | (y << 16) | (sp << 24));
+    }
+    uint8_t flags() const
+    {
+        return static_cast<uint8_t>(cflag | (zflag << 1) | (iflag << 2) | (vflag << 6) | (nflag << 7));
+    }
+};
+
+static void testSpinPaidInOneGo()
+{
+    printf("Drive: a spin paid in one go ends where stepping it does\n");
+
+    static uint8_t rom[Drive1541::ROM_SIZE];
+    buildSpinRom(rom);
+
+    // One drive run the old way, an instruction at a time whenever it is
+    // owed, and one run the way CPUC64 runs it now: left alone while it
+    // spins, then caught up at the end of each line and before the C64
+    // touches the bus.
+    MemDisk   disk;
+    IecLines  linesA, linesB;
+    OpenDrive stepped, deferred;
+    IecLines* lines[2]  = {&linesA, &linesB};
+    OpenDrive* drives[2] = {&stepped, &deferred};
+    for (int i = 0; i < 2; i++) {
+        lines[i]->reset();
+        drives[i]->setLines(lines[i]);
+        drives[i]->setRom(rom);
+        drives[i]->setDisk(&disk);
+        drives[i]->reset();
+    }
+
+    int      debtA = 0, debtB = 0, undue = 0;
+    uint32_t seed  = 12345;
+    bool     spun = false, mismatch = false;
+    for (int line = 0; line < 400 && !mismatch; line++) {
+        // The C64 asserts ATN part way through, the way a write to $DD00
+        // does: the drive is brought up to that cycle first.
+        bool atnLine = (line == 300);
+        for (int c = 0; c < 63;) {
+            // A C64 instruction of 2 to 7 cycles. Before it, at the top of
+            // CPUC64's loop, the drive is paid unless it is spinning.
+            undue = 0;
+            while (debtA > 0) debtA -= static_cast<int>(stepped.stepInstruction());
+            if ((debtB > 0) && !deferred.spinning()) debtB = deferred.catchUp(debtB);
+            spun = spun || deferred.spinning();
+
+            seed            = seed * 1103515245u + 12345u;
+            unsigned int len = 2 + ((seed >> 16) % 6);
+            if (atnLine && (c >= 30)) {
+                atnLine = false;
+                // syncDrive(): first what is owed, then into the instruction.
+                debtB = deferred.catchUp(debtB);
+                for (int i = 0; i < 2; i++) {
+                    int& debt = (i == 0) ? debtA : debtB;
+                    while (debt + 3 >= static_cast<int>(drives[i]->nextLength())) {
+                        debt -= static_cast<int>(drives[i]->stepInstruction());
+                    }
+                    lines[i]->c64Atn = true;
+                    drives[i]->refreshIecOutputs();
+                }
+                deferred.spinBreak();
+            }
+            c     += len;
+            debtA += len;
+            debtB += len;
+            undue += len;
+        }
+        // The end of the line: what was owed short of the last instruction,
+        // then the timers.
+        debtB = deferred.catchUp(debtB - undue) + undue;
+        stepped.countTimers(63);
+        deferred.countTimers(63);
+
+        if ((stepped.pcNow() != deferred.pcNow()) || (stepped.regs() != deferred.regs()) ||
+            (stepped.flags() != deferred.flags()) || (debtA != debtB) ||
+            (stepped.headPosForProbe() != deferred.headPosForProbe()) ||
+            (stepped.getMem(0x1c0d) != deferred.getMem(0x1c0d))) {
+            mismatch = true;
+            CHECK(false, "line %d: pc $%04x/$%04x, regs %08x/%08x, flags %02x/%02x, debt %d/%d, head %u/%u", line,
+                  stepped.pcNow(), deferred.pcNow(), stepped.regs(), deferred.regs(), stepped.flags(),
+                  deferred.flags(), debtA, debtB, stepped.headPosForProbe(), deferred.headPosForProbe());
+        }
+    }
+    CHECK(spun, "the loop was never taken for a spin");
+    CHECK(stepped.getMem(0x0010) == 0x42, "the program never saw ATN");
+    for (uint16_t addr = 0; addr < Drive1541::RAM_SIZE; addr++) {
+        if (stepped.getMem(addr) != deferred.getMem(addr)) {
+            CHECK(false, "drive RAM differs at $%04x", addr);
+            break;
+        }
+    }
+}
+
 int main()
 {
     testViaPorts();
@@ -863,6 +1022,7 @@ int main()
     testDriveCpuCycleAccounting();
     testLargeCycleBudget();
     testDriveWithoutRom();
+    testSpinPaidInOneGo();
 
     printf("\n%d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;

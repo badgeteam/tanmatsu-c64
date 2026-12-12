@@ -40,6 +40,14 @@ private:
   uint8_t iecTrapSavedByte[8] = {};
   bool iecTrapsActive = false;
   int  driveCycleDebt = 0;
+  // The part of driveCycleDebt added since the loop in executeUntilCycle()
+  // last came round, which the drive is not due yet: the time of the
+  // instruction just run, and of any interrupt it took. The rest may be owed
+  // only because the drive was left in a spin (Drive1541::spinning()), and is
+  // paid wherever the drive is looked at.
+  int  driveUndue = 0;
+  // Runs the drive until it has caught up with everything it is due.
+  void payDriveDue() { driveCycleDebt = drive.catchUp(driveCycleDebt - driveUndue) + driveUndue; }
   // Set while an instruction runs whose wait for the VIC is already in
   // numofcycles, so its writes do not count the wait a second time.
   bool stallTaken = false;

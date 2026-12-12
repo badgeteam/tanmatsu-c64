@@ -412,9 +412,15 @@ void CPUC64::applyCia2PortA() {
     // bit meaning the line is high (src/CIA.cpp, write_pa).
     uint8_t released = static_cast<uint8_t>(~val & ddra);
     bool    atnWas   = iecLines.atnLow();
+    bool    clkWas   = iecLines.c64Clk;
+    bool    dataWas  = iecLines.c64Data;
     iecLines.c64Atn  = (released & 0x08) == 0;
     iecLines.c64Clk  = (released & 0x10) == 0;
     iecLines.c64Data = (released & 0x20) == 0;
+    // A drive polling the bus reads something else from now on.
+    if ((iecLines.c64Clk != clkWas) || (iecLines.c64Data != dataWas) || (iecLines.atnLow() != atnWas)) {
+        drive.spinBreak();
+    }
     if (iecLines.atnLow() != atnWas) {
         onAtnChanged();
     }
@@ -957,6 +963,7 @@ bool CPUC64::enableTrueDrive(uint8_t* romImage, DiskImage* image) {
     iecLines.reset();
     drive.reset();
     driveCycleDebt   = 0;
+    driveUndue       = 0;
     trueDriveEnabled = true;
     ESP_LOGI(TAG, "true drive emulation on");
     return true;
@@ -968,6 +975,7 @@ void CPUC64::disableTrueDrive() {
     drive.setDisk(nullptr);
     iecLines.reset();
     driveCycleDebt = 0;
+    driveUndue     = 0;
     ESP_LOGI(TAG, "true drive emulation off");
 }
 
@@ -994,9 +1002,17 @@ void CPUC64::executeUntilCycle(uint8_t untilCycles) {
             break;
         }
 
-        if (withDrive && driveCycleDebt > 0) {
-            driveCycleDebt -= static_cast<int>(drive.stepInstruction());
-            continue;
+        if (withDrive) {
+            // Everything owed so far is due now. A drive in a spin would only
+            // go round it, so its time is left to pile up and paid in one go
+            // where the drive is next looked at: the stall below, syncDrive()
+            // or the end of the line. That runs the same drive instructions,
+            // since the drive is always run until it has caught up with
+            // everything due, whether that is done in one go or in pieces.
+            driveUndue = 0;
+            if ((driveCycleDebt > 0) && !drive.spinning()) {
+                driveCycleDebt = drive.catchUp(driveCycleDebt);
+            }
         }
 
         // The CIAs raise their interrupts on any cycle, and the 6510 takes
@@ -1005,7 +1021,9 @@ void CPUC64::executeUntilCycle(uint8_t untilCycles) {
         if (takeInterrupt()) {
             if (withDrive) {
                 // The drive owes itself the interrupt sequence too.
-                driveCycleDebt += static_cast<int>(static_cast<uint8_t>(numofcycles - beforeInterrupt));
+                int owed        = static_cast<int>(static_cast<uint8_t>(numofcycles - beforeInterrupt));
+                driveCycleDebt += owed;
+                driveUndue     += owed;
             }
             continue;
         }
@@ -1037,9 +1055,7 @@ void CPUC64::executeUntilCycle(uint8_t untilCycles) {
             numofcycles += stall;
             if (withDrive) {
                 driveCycleDebt += stall;
-                while (driveCycleDebt > 0) {
-                    driveCycleDebt -= static_cast<int>(drive.stepInstruction());
-                }
+                payDriveDue();
             }
         }
         uint8_t before = numofcycles;
@@ -1094,7 +1110,9 @@ void CPUC64::executeUntilCycle(uint8_t untilCycles) {
 
         if (withDrive) {
             // The drive owes itself whatever the C64 just spent.
-            driveCycleDebt += static_cast<int>(static_cast<uint8_t>(numofcycles - before));
+            int owed        = static_cast<int>(static_cast<uint8_t>(numofcycles - before));
+            driveCycleDebt += owed;
+            driveUndue     += owed;
         }
     }
 }
@@ -1108,7 +1126,9 @@ void CPUC64::syncDrive(uint8_t offset) {
     if (!trueDriveEnabled || !drive.ready()) return;
     // Only the drive instructions that are over before the access: one still
     // running then has not made its write yet, since a store writes on its
-    // last cycle.
+    // last cycle. First whatever a spin left owing, which was all due by the
+    // start of this instruction.
+    payDriveDue();
     while (driveCycleDebt + offset >= static_cast<int>(drive.nextLength())) {
         driveCycleDebt -= static_cast<int>(drive.stepInstruction());
     }
@@ -1355,6 +1375,11 @@ uint8_t CPUC64::baNextHigh(uint8_t p) const {
 
 void CPUC64::emulateDriveCycles(unsigned int c64Cycles) {
     if (!trueDriveEnabled || !drive.ready()) return;
+
+    // What a spin left owing, short of the instruction that ended the line,
+    // which the drive is not due until the next one, as it would not be
+    // without the spin either.
+    payDriveDue();
 
     // Timers keep running even while the drive is parked, so an interrupt it
     // is waiting on still arrives.
