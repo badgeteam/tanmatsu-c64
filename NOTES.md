@@ -119,6 +119,20 @@ into the Tanmatsu skills.
 - Unattended runs keep the amplifier on at a low volume (15 of 100), not
   muted: people sleep nearby, but a run with no sound at all cannot catch an
   audio fault. Badge: yes. Belongs: tanmatsu `unattended.md`.
+- The vice-mcp build of x64sc, under Xvfb, writes a real `-exitscreenshot`
+  (the plain x64sc does not). With `-debugcart -limitcycles N` its exit code
+  is the test's verdict: the value written to `$d7ff`, or 1 when the cycles
+  ran out. That makes VICE a one-command oracle for a test ROM, with no MCP
+  calls. Small test cartridges per bank switching type were built from xa
+  source and cartconv, and each wrote 0 or $ff to `$d7ff` in both emulators.
+  Source: the .crt work (branch crt-cartridges). Badge: not needed. Belongs:
+  port-game `diagnostics.md` (reference emulators).
+- An emulator's page table can take cartridges without a cost on its hot
+  path: a page is a pointer into RAM, a ROM, or a cartridge bank, and a bank
+  switch only rewrites the pointers of the pages it changes. Unconnected
+  pages and I/O stay null and go the slow way. Source:
+  `main/src/CPUC64.cpp` `remapMemory()`. Badge: no. Belongs: port-game
+  `performance.md`.
 
 ## Where we are (2026-12-12, end of day)
 
