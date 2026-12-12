@@ -463,11 +463,16 @@ static void testInvalidModeIsBlack()
     Machine m;
 
     // Draw a normal screenful first, so there is something to leave behind.
+    // The VIC draws into three buffers in turn and none is cleared, so draw
+    // it into every one of them: a buffer still zeroed from calloc is black
+    // already, and drawing nothing into it would pass.
     for (int i = 0; i < 1000; i++) {
         ram[0x0400 + i]   = 0x01;
         m.vic.colormap[i] = 0x0e;
     }
-    m.drawFrame();
+    for (int f = 0; f < 3; f++) {
+        m.drawFrame();
+    }
     bool drewSomething = false;
     for (int c = 0; c < 320 && !drewSomething; c++)
         if (m.px(4, c) != m.px(4, 0)) drewSomething = true;

@@ -409,6 +409,9 @@ extern "C" void app_main(void)
         handle_hid_events();
         // Draw at the display's pace, but only when the C64 has moved on. How
         // fast the emulation runs is the frame timer's business, not this loop's.
+        // The same tick releases the emulation into its next frame, so this
+        // copy runs alongside it; the VIC hands over only finished frames
+        // (VIC::refresh), so what is copied is never one still being drawn.
         if (drawnFrame != frameTicks) {
             drawnFrame = frameTicks;
             c64Emu.loop();

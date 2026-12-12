@@ -15,6 +15,7 @@
  For the complete text of the GNU General Public License see
  http://www.gnu.org/licenses/.
 */
+#include <atomic>
 #include <cstdint>
 #include "ConfigDisplay.h"
 #include "esp_attr.h"
@@ -37,6 +38,24 @@ class VIC {
     static const uint16_t FIRST_LINE = 0x33 - WIN_Y;
 
    private:
+    // The picture is drawn into one of three buffers and shown from another,
+    // so the display never copies a frame the emulation is still drawing.
+    // The display runs on the other core, released by the same timer tick as
+    // the emulation; copying the one buffer both used tore the picture
+    // whenever the emulation drew the top of the next frame during the copy,
+    // or had not finished this one. The third buffer holds the newest
+    // finished frame, so neither side ever waits for the other: the
+    // emulation swaps it with the one it has just finished, the display with
+    // the one it has just shown.
+    uint16_t*             frames[3]  = {};
+    uint8_t               backFrame  = 0;  // being drawn: the emulation's
+    uint8_t               shownFrame = 1;  // being copied: the display's
+    // The newest finished frame, with FRESH_FRAME set until the display has
+    // taken it.
+    static const uint32_t FRESH_FRAME = 4;
+    std::atomic<uint32_t> readyFrame{2};
+    void                  publishFrame();
+    // The buffer being drawn, frames[backFrame].
     uint16_t* frame;
     // The display window inside frame: row y, column x is bitmap[y * ROW + x].
     uint16_t* bitmap;

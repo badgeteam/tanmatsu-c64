@@ -1190,7 +1190,10 @@ void VIC::init(uint8_t* ram, uint8_t* charrom, SID* sid)
     this->sid   = sid;
 
     // allocate bitmap memory to be transfered to LCD
-    frame  = (uint16_t*)heap_caps_calloc(FRAME_W * FRAME_H, sizeof(uint16_t), MALLOC_CAP_DMA | MALLOC_CAP_SPIRAM);
+    for (uint16_t*& f : frames) {
+        f = (uint16_t*)heap_caps_calloc(FRAME_W * FRAME_H, sizeof(uint16_t), MALLOC_CAP_DMA | MALLOC_CAP_SPIRAM);
+    }
+    frame  = frames[backFrame];
     bitmap = frame + WIN_Y * ROW + WIN_X;
     // field is 200 Active + (50 - 16) + (276 - 250) = 260
     // Starts at line 16 ends at 276
@@ -1202,11 +1205,29 @@ void VIC::init(uint8_t* ram, uint8_t* charrom, SID* sid)
     initVarsAndRegs();
 }
 
+// The display side: show the newest frame the emulation has finished. A frame
+// it skipped, or has not finished yet, was never handed over, so what shows
+// then is the last one drawn in full. The PPA reads the buffer while the
+// emulation draws into another one; it writes the cache back to PSRAM itself
+// before it reads (ppa_srm.c), so nothing here has to.
 void VIC::refresh(bool refreshframecolor)
 {
-    configDisplay.displayDriver->drawBitmap(frame);
+    if (readyFrame.load(std::memory_order_acquire) & FRESH_FRAME) {
+        shownFrame = readyFrame.exchange(shownFrame, std::memory_order_acq_rel) & 3;
+    }
+    configDisplay.displayDriver->drawBitmap(frames[shownFrame]);
     configDisplay.displayDriver->drawFrame(bordercolors);
     cntRefreshs++;
+}
+
+// The emulation side: the frame being drawn is finished. Hand it over in
+// place of the one handed over before, if the display has not taken that, or
+// else of the one the display has just let go of, and draw into that.
+void IRAM_ATTR VIC::publishFrame()
+{
+    backFrame = readyFrame.exchange(backFrame | FRESH_FRAME, std::memory_order_acq_rel) & 3;
+    frame     = frames[backFrame];
+    bitmap    = frame + WIN_Y * ROW + WIN_X;
 }
 
 uint8_t VIC::nextRasterline()
@@ -1998,6 +2019,13 @@ void IRAM_ATTR VIC::drawRasterline()
     if ((line >= 16) && (line < 16 + 260)) {
         uint16_t bline      = line - 16;
         bordercolors[bline] = tftColorFromC64ColorArr[vicreg[0x20] & 15];
+    }
+
+    // The last line of the picture is in. Every line of a frame that is
+    // drawn at all is drawn in full, so the buffer next drawn into needs no
+    // clearing first.
+    if ((line == FIRST_LINE + FRAME_H - 1) && !skip) {
+        publishFrame();
     }
 
     // Update SID chip state
