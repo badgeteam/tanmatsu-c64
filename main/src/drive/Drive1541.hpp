@@ -90,16 +90,26 @@ class Drive1541 : public CPU6502 {
     // the trip, and how far into the trip that was, so the drive can be put
     // straight onto the instruction it would have reached, part way round
     // as well as after whole trips.
+    //
+    // With the motor turning and the SO gate open, a byte passing under the
+    // head sets the overflow flag from outside the instruction stream, so V
+    // is not the same from one trip to the next. Such a loop is still a spin
+    // if nothing in it reads V and something in it sets V without looking at
+    // the old one (BIT or CLV): V then leaves the comparisons, and the skip
+    // works it out from the last of those writers and the bytes after it.
     enum : uint8_t { SPIN_NONE, SPIN_PROBE, SPIN_VALID };
     static const unsigned int SPIN_MAX = 16;  // instructions in a trip
     struct SpinPoint {
         uint16_t pc;
         uint8_t  a, x, y, sp, sr, flags;
-        uint8_t  at;  // cycles from the top of the trip
+        uint8_t  at;      // cycles from the top of the trip
+        uint8_t  op;      // the opcode run there
+        bool     vAfter;  // V straight after it, before any byte came round
     };
     uint8_t   spinState    = SPIN_NONE;
     uint8_t   spinSteps    = 0;  // instructions in the trip
     uint8_t   spinCooldown = 0;  // jumps back to let pass after a failed probe
+    uint8_t   spinFlagMask = 0xff;  // the flags a trip must bring back; V is left out with the gate open
     uint16_t  spinTop      = 0;  // where the trip starts and ends
     uint16_t  spinHigh     = 0;  // the last instruction in it
     unsigned int spinCycles = 0;  // the probe's trip so far, then its length
@@ -111,6 +121,19 @@ class Drive1541 : public CPU6502 {
         return static_cast<uint8_t>(cflag | (zflag << 1) | (iflag << 2) | (dflag << 3) | (bflag << 4) |
                                     (vflag << 6) | (nflag << 7));
     }
+    // BIT and CLV set V whatever it was before.
+    static bool spinSetsV(uint8_t op)
+    {
+        return (op == 0x24) || (op == 0x2c) || (op == 0xb8);
+    }
+    // Everything else that reads V or sets it: BRK, PHP, PLP, RTI, BVC, BVS,
+    // and the ADC, SBC, RRA, ISB and ARR columns.
+    static bool spinTouchesV(uint8_t op)
+    {
+        if ((op & 0x61) == 0x61) return true;
+        return (op == 0x00) || (op == 0x08) || (op == 0x28) || (op == 0x40) || (op == 0x50) || (op == 0x70);
+    }
+    bool spinVSafe() const;
     void spinSave(SpinPoint& point) const
     {
         point.pc    = pc;
@@ -124,7 +147,7 @@ class Drive1541 : public CPU6502 {
     bool spinSame(const SpinPoint& point) const
     {
         return (pc == point.pc) && (a == point.a) && (x == point.x) && (y == point.y) && (sp == point.sp) &&
-               (sr == point.sr) && (spinFlagBits() == point.flags);
+               (sr == point.sr) && (((spinFlagBits() ^ point.flags) & spinFlagMask) == 0);
     }
     // A probe that has failed, or a spin that something has disturbed.
     void spinImpure()

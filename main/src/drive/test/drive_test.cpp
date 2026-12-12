@@ -912,13 +912,12 @@ class OpenDrive : public Drive1541 {
     }
 };
 
-static void testSpinPaidInOneGo()
+// Runs `rom` on two drives, one stepped and one paid the way CPUC64 pays
+// it, and checks they agree at every line end and in RAM at the end. With
+// `wantSpin` the loop has to have been taken for a spin at some point, and
+// without it never.
+static void checkSpinMatchesStepping(uint8_t* rom, bool wantSpin)
 {
-    printf("Drive: a spin paid in one go ends where stepping it does\n");
-
-    static uint8_t rom[Drive1541::ROM_SIZE];
-    buildSpinRom(rom);
-
     // One drive run the old way, an instruction at a time whenever it is
     // owed, and one run the way CPUC64 runs it now: left alone while it
     // spins, then caught up at the end of each line and before the C64
@@ -938,7 +937,19 @@ static void testSpinPaidInOneGo()
 
     int      debtA = 0, debtB = 0, undue = 0;
     uint32_t seed  = 12345;
-    bool     spun = false, mismatch = false;
+    bool     spun = false, mismatch = false, vSet = false, vClear = false;
+    auto     compare = [&](int line, const char* where) {
+        if (mismatch) return;
+        if ((stepped.pcNow() != deferred.pcNow()) || (stepped.regs() != deferred.regs()) ||
+            (stepped.flags() != deferred.flags()) || (debtA != debtB) ||
+            (stepped.headPosForProbe() != deferred.headPosForProbe()) ||
+            (stepped.getMem(0x1c0d) != deferred.getMem(0x1c0d))) {
+            mismatch = true;
+            CHECK(false, "line %d, %s: pc $%04x/$%04x, regs %08x/%08x, flags %02x/%02x, debt %d/%d, head %u/%u", line,
+                  where, stepped.pcNow(), deferred.pcNow(), stepped.regs(), deferred.regs(), stepped.flags(),
+                  deferred.flags(), debtA, debtB, stepped.headPosForProbe(), deferred.headPosForProbe());
+        }
+    };
     for (int line = 0; line < 400 && !mismatch; line++) {
         // The C64 asserts ATN part way through, the way a write to $DD00
         // does: the drive is brought up to that cycle first.
@@ -952,6 +963,14 @@ static void testSpinPaidInOneGo()
             spun = spun || deferred.spinning();
 
             seed            = seed * 1103515245u + 12345u;
+            if (((seed >> 8) & 3) == 0) {
+                // Now and then something looks at the drive mid-line, the
+                // way the BA stall or a bus access does, and it is paid in
+                // full there: a short payment, which can land before the
+                // trip's next BIT as well as after it.
+                debtB = deferred.catchUp(debtB);
+                compare(line, "mid-line");
+            }
             unsigned int len = 2 + ((seed >> 16) % 6);
             if (atnLine && (c >= 30)) {
                 atnLine = false;
@@ -977,24 +996,112 @@ static void testSpinPaidInOneGo()
         debtB = deferred.catchUp(debtB - undue) + undue;
         stepped.countTimers(63);
         deferred.countTimers(63);
-
-        if ((stepped.pcNow() != deferred.pcNow()) || (stepped.regs() != deferred.regs()) ||
-            (stepped.flags() != deferred.flags()) || (debtA != debtB) ||
-            (stepped.headPosForProbe() != deferred.headPosForProbe()) ||
-            (stepped.getMem(0x1c0d) != deferred.getMem(0x1c0d))) {
-            mismatch = true;
-            CHECK(false, "line %d: pc $%04x/$%04x, regs %08x/%08x, flags %02x/%02x, debt %d/%d, head %u/%u", line,
-                  stepped.pcNow(), deferred.pcNow(), stepped.regs(), deferred.regs(), stepped.flags(),
-                  deferred.flags(), debtA, debtB, stepped.headPosForProbe(), deferred.headPosForProbe());
+        if (line < 300) {
+            vSet   = vSet || ((stepped.flags() & 0x40) != 0);
+            vClear = vClear || ((stepped.flags() & 0x40) == 0);
         }
+        compare(line, "line end");
     }
-    CHECK(spun, "the loop was never taken for a spin");
+    if (wantSpin) {
+        CHECK(spun, "the loop was never taken for a spin");
+    } else {
+        CHECK(!spun, "a loop that reads V was taken for a spin");
+    }
+    if (rom[0x17] == 0xee) {
+        // With the gate open the bytes from the head have to have reached V,
+        // or the test says nothing about working it out.
+        CHECK(vSet && vClear, "V never changed in the loop (set %d, clear %d)", vSet, vClear);
+    }
     CHECK(stepped.getMem(0x0010) == 0x42, "the program never saw ATN");
     for (uint16_t addr = 0; addr < Drive1541::RAM_SIZE; addr++) {
         if (stepped.getMem(addr) != deferred.getMem(addr)) {
             CHECK(false, "drive RAM differs at $%04x", addr);
             break;
         }
+    }
+}
+
+static void testSpinPaidInOneGo()
+{
+    printf("Drive: a spin paid in one go ends where stepping it does\n");
+
+    static uint8_t rom[Drive1541::ROM_SIZE];
+    buildSpinRom(rom);
+    checkSpinMatchesStepping(rom, true);
+}
+
+// The same with the motor turning and the SO gate open, the way Sparkle and
+// Edge of Disgrace's loader wait: a byte passing under the head sets V on its
+// own, so V at the landing has to be worked out from the last BIT or CLV and
+// the bytes after it. The C64 instructions of random length land the drive
+// before, inside and after the BIT. The loop at C02E is run four ways: as
+// below; with the first two NOPs a CLV and a NOP, so there are two writers;
+// with them a BIT $70, a writer that sets V, since $70 holds $73; and with
+// them a BVC *+2, which reads V and must keep the loop from ever counting as
+// a spin.
+//
+//      C000  78         sei
+//      C001  a2 ff      ldx #$ff
+//      C003  9a         txs
+//      C004  a9 1a      lda #$1a
+//      C006  8d 02 18   sta $1802      ; VIA 1 DDRB
+//      C009  a9 00      lda #$00
+//      C00b  8d 00 18   sta $1800      ; release the bus
+//      C00e  a9 04      lda #$04
+//      C010  8d 02 1c   sta $1c02      ; VIA 2 DDRB: the motor bit drives
+//      C013  8d 00 1c   sta $1c00      ; motor on
+//      C016  a9 ee      lda #$ee
+//      C018  8d 0c 1c   sta $1c0c      ; PCR: the SO gate open
+//      C01b  a9 40      lda #$40
+//      C01d  8d 0b 1c   sta $1c0b      ; timer 1 free running
+//      C020  a9 00      lda #$00
+//      C022  8d 04 1c   sta $1c04
+//      C025  a9 03      lda #$03
+//      C027  8d 05 1c   sta $1c05      ; every $0301 cycles
+//      C02a  a9 73      lda #$73
+//      C02c  85 70      sta $70
+//      C02e  a9 73      spin: lda #$73
+//      C030  85 70      sta $70
+//      C032  ea         nop            ; or clv, or bit $70, or bvc *+2
+//      C033  ea         nop
+//      C034  2c 00 18   bit $1800      ; V from the bus port, which is clear
+//      C037  ea         nop
+//      C038  ea         nop
+//      C039  ad 00 18   lda $1800
+//      C03c  29 80      and #$80       ; ATN
+//      C03e  f0 ee      beq spin
+//      C040  08         php
+//      C041  85 20      sta $20
+//      C043  86 21      stx $21
+//      C045  84 22      sty $22
+//      C047  ad 01 1c   lda $1c01      ; where the head has got to
+//      C04a  85 23      sta $23
+//      C04c  a9 42      lda #$42
+//      C04e  85 10      sta $10        ; marker
+//      C050  4c 50 c0   done: jmp done
+static void testSpinWithGateOpen()
+{
+    printf("Drive: a spin with the SO gate open ends where stepping it does\n");
+
+    static const uint8_t program[] = {
+        0x78, 0xa2, 0xff, 0x9a, 0xa9, 0x1a, 0x8d, 0x02, 0x18, 0xa9, 0x00, 0x8d, 0x00, 0x18, 0xa9, 0x04,
+        0x8d, 0x02, 0x1c, 0x8d, 0x00, 0x1c, 0xa9, 0xee, 0x8d, 0x0c, 0x1c, 0xa9, 0x40, 0x8d, 0x0b, 0x1c,
+        0xa9, 0x00, 0x8d, 0x04, 0x1c, 0xa9, 0x03, 0x8d, 0x05, 0x1c, 0xa9, 0x73, 0x85, 0x70, 0xa9, 0x73,
+        0x85, 0x70, 0xea, 0xea, 0x2c, 0x00, 0x18, 0xea, 0xea, 0xad, 0x00, 0x18, 0x29, 0x80, 0xf0, 0xee,
+        0x08, 0x85, 0x20, 0x86, 0x21, 0x84, 0x22, 0xad, 0x01, 0x1c, 0x85, 0x23, 0xa9, 0x42, 0x85, 0x10,
+        0x4c, 0x50, 0xc0,
+    };
+    static const uint8_t variants[4][2] = {{0xea, 0xea}, {0xb8, 0xea}, {0x24, 0x70}, {0x50, 0x00}};
+
+    static uint8_t rom[Drive1541::ROM_SIZE];
+    for (int v = 0; v < 4; v++) {
+        memset(rom, 0xff, sizeof(rom));
+        memcpy(rom, program, sizeof(program));
+        rom[0x32]                    = variants[v][0];
+        rom[0x33]                    = variants[v][1];
+        rom[Drive1541::ROM_SIZE - 4] = 0x00;
+        rom[Drive1541::ROM_SIZE - 3] = 0xc0;
+        checkSpinMatchesStepping(rom, v != 3);
     }
 }
 
@@ -1023,6 +1130,7 @@ int main()
     testLargeCycleBudget();
     testDriveWithoutRom();
     testSpinPaidInOneGo();
+    testSpinWithGateOpen();
 
     printf("\n%d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;

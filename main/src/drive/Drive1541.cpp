@@ -285,7 +285,14 @@ unsigned int Drive1541::stepInstruction()
     }
 
     uint16_t at = pc;
-    execute(fetchOpcode(pc++));
+    uint8_t  op = fetchOpcode(pc++);
+    execute(op);
+    if (spinState == SPIN_PROBE) {
+        // What the instruction made of V by itself, before a byte from the
+        // head can set it. A probe never has more than SPIN_MAX - 1 steps here.
+        spinPoints[spinSteps].op     = op;
+        spinPoints[spinSteps].vAfter = vflag;
+    }
     uint8_t used = static_cast<uint8_t>(numofcycles - before);
     if (used == 0) used = 1;
 
@@ -348,17 +355,36 @@ void Drive1541::spinTrack(unsigned int used)
     }
 
     // Back at the top after one trip. It goes round the same way again only
-    // if it starts from the same state; and the head's byte clock, which
-    // runs for every cycle skipped, must not reach the overflow flag, which
-    // it does only with the motor turning and the SO gate open.
+    // if it starts from the same state. The head's byte clock, which runs for
+    // every cycle skipped, reaches the overflow flag only with the motor
+    // turning and the SO gate open; then V is left out of the comparison,
+    // and the trip must neither read V nor leave it to chance.
+    bool soOpen   = motorOn && ((via2.pcr & 0x0e) == 0x0e);
+    spinFlagMask  = soOpen ? 0xbf : 0xff;
     bool same     = spinSame(spinPoints[0]) && (via1.ifr == spinIfr1) && (via2.ifr == spinIfr2);
     bool irqDue   = !iflag && (via1.irqAsserted() || via2.irqAsserted());
-    bool soClosed = !motorOn || ((via2.pcr & 0x0e) != 0x0e);
-    if (same && !irqDue && soClosed && (spinCycles <= 64)) {
+    if (same && !irqDue && (!soOpen || spinVSafe()) && (spinCycles <= 64)) {
         spinState = SPIN_VALID;
     } else {
         spinImpure();
     }
+}
+
+// Whether a trip with the SO gate open can be skipped: nothing in it reads V,
+// and V is set at least once by an instruction that ignores the old value,
+// so what V holds anywhere in the trip can be worked out.
+bool Drive1541::spinVSafe() const
+{
+    bool sets = false;
+    for (unsigned int i = 0; i < spinSteps; i++) {
+        uint8_t op = spinPoints[i].op;
+        if (spinSetsV(op)) {
+            sets = true;
+        } else if (spinTouchesV(op)) {
+            return false;
+        }
+    }
+    return sets;
 }
 
 // Pays `debt` cycles of a spin by putting the drive where running it would
@@ -387,6 +413,7 @@ int Drive1541::spinSkip(int debt)
     unsigned int cycles = trips * spinCycles + reach - spinPoints[from].at;
 
     const SpinPoint& point = spinPoints[to];
+    bool vBefore = vflag;
     pc = point.pc;
     a  = point.a;
     x  = point.x;
@@ -403,7 +430,31 @@ int Drive1541::spinSkip(int debt)
 
     // Only the difference is used, so wrapping does no harm.
     numofcycles = static_cast<uint8_t>(numofcycles + cycles);
-    countByteReady(cycles);
+    if (spinFlagMask == 0xff) {
+        countByteReady(cycles);
+        return debt - static_cast<int>(cycles);
+    }
+
+    // The SO gate is open. V is what the last BIT or CLV before `to` left,
+    // with any byte that came round after it; or, if that writer starts
+    // before the skipped cycles, what V was here with the bytes since. The
+    // byte clock is run up to the writer, V is set, and the rest is run, the
+    // way stepping would: a byte inside the writer's own cycles lands after
+    // it. The search ends, since spinVSafe() found a writer.
+    unsigned int w = to;
+    do {
+        w = ((w == 0) ? spinSteps : w) - 1;
+    } while (!spinSetsV(spinPoints[w].op));
+    unsigned int wAt  = spinPoints[w].at;
+    unsigned int back = (wAt < reach) ? reach - wAt : reach + spinCycles - wAt;  // the writer's start to the landing
+    if (back <= cycles) {
+        countByteReady(cycles - back);
+        vflag = spinPoints[w].vAfter;
+        countByteReady(back);
+    } else {
+        vflag = vBefore;
+        countByteReady(cycles);
+    }
     return debt - static_cast<int>(cycles);
 }
 
