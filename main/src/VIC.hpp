@@ -185,7 +185,14 @@ class VIC {
     static bool          spriteHalted(uint8_t nr, int16_t at);
     int16_t              firstTrigger(uint8_t nr, int16_t from);
     void                 drawSpriteSplit(uint8_t nr, int16_t at, uint16_t* row, const uint8_t* data);
-    uint8_t              spriteColourAt(uint8_t reg, int16_t x) const;
+    // A sprite colour register as it shows in the eight pixels of one cycle:
+    // the screen colour of the first of them and of the other seven.
+    struct SpriteColour {
+        uint8_t  cyc   = 0xff;
+        uint16_t first = 0;
+        uint16_t rest  = 0;
+    };
+    void                 spriteColourAt(uint8_t reg, uint8_t cyc, SpriteColour& cache) const;
     void                 drawLateSprites();
     void                 raiseCollisions();
     // Sprite collisions count into the registers by where in the line they

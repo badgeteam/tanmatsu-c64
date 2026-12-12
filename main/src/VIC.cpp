@@ -531,6 +531,52 @@ void VIC::drawSpriteRuns(uint8_t bitnr, int16_t xpos, uint16_t* row, uint32_t bi
         }
     };
     int shift = wide ? 1 : 0;
+    // A multicolour sprite wholly in the frame and not cut short by its DMA,
+    // the usual case, goes a pair of bits at a time instead: its runs are
+    // short, and finding where each ends costs more than drawing it. In the
+    // whole case collideSD() only gathers the bits and collideSS() the bits
+    // and the first position, so they are counted once at the end. Hires
+    // sprites keep the runs, which are long in them.
+    if (multicolour && whole && (halt >= width) && (lo == 0) && (hi >= width)) {
+        uint8_t  dataAny = 0;
+        uint8_t  sprAny  = 0;
+        int      first   = 0;
+        int      n       = 2 << shift;  // screen pixels a pair covers
+        uint32_t u       = bits << 8;
+        for (int p = 0; u != 0;) {
+            if ((u >> 24) == 0) {
+                // Eight transparent pixels.
+                u <<= 8;
+                p += 4 * n;
+                continue;
+            }
+            uint32_t c = u >> 30;
+            u <<= 2;
+            if (c == 0) {
+                p += n;
+                continue;
+            }
+            uint16_t col = colors[c];
+            for (int q = p + n; p < q; p++) {
+                uint8_t data    = sd[p];
+                uint8_t sprcoll = ss[p];
+                dataAny |= data;
+                if ((sprcoll != 0) && (sprAny == 0)) {
+                    first = p;
+                }
+                sprAny |= sprcoll;
+                ss[p] = sprcoll | bitnr;
+                plot(p, data, col);
+            }
+        }
+        if (dataAny) {
+            collideSD(bitnr, at);  // sprite - data collision
+        }
+        if (sprAny) {
+            collideSS(sprAny | bitnr, at + first);
+        }
+        return;
+    }
     // The sprite's pixels from the left, the first at bit 31, a bit or a pair
     // of bits at a time. Shifted along rather than counted with
     // __builtin_clz(), which the P4's core has no instruction for.
@@ -863,13 +909,14 @@ static int16_t attrBeam(uint8_t cycle)
     return 8 * cycle - 14;
 }
 
-// The colour register `reg` as it shows at window pixel x. As with the
-// background, pixels 8g to 8g+7 take the value of cycle 18 + g, all but the
+// The colour register `reg` as it shows at window pixels 8g to 8g+7, which
+// take the value of cycle cyc = 18 + g, as with the background. All but the
 // first: written in that very cycle it keeps the old colour on the 6569 and
 // is light grey on the 8565 (VICE, draw_colors_6569() and draw_colors_8565()).
-uint8_t VIC::spriteColourAt(uint8_t reg, int16_t x) const
+// Worked out once per cycle into `cache`, as the screen colours of the first
+// pixel and of the other seven.
+void VIC::spriteColourAt(uint8_t reg, uint8_t cyc, SpriteColour& cache) const
 {
-    uint8_t cyc    = (uint8_t)(18 + ((x + 64) >> 3) - 8);
     uint8_t val    = startSpRegs[reg];
     uint8_t before = val;
     bool    wrote  = false;
@@ -885,10 +932,9 @@ uint8_t VIC::spriteColourAt(uint8_t reg, int16_t x) const
         }
         val = w.val;
     }
-    if (wrote && ((x & 7) == 0)) {
-        return newVic ? 0x0f : (before & 0x0f);
-    }
-    return val & 0x0f;
+    cache.cyc   = cyc;
+    cache.rest  = tftColorFromC64ColorArr[val & 0x0f];
+    cache.first = wrote ? tftColorFromC64ColorArr[newVic ? 0x0f : (before & 0x0f)] : cache.rest;
 }
 
 // A sprite whose priority, multicolour, expansion or colour registers are
@@ -929,13 +975,15 @@ void VIC::drawSpriteSplit(uint8_t nr, int16_t at, uint16_t* row, const uint8_t* 
         x0 -= 504;
     }
     int16_t halt = spriteHaltPixel(nr, at);
+    // Where the next write takes effect, so that the pixels in between need
+    // only the one compare.
+    int16_t nextAt = (next < numSpRegWrites) ? attrBeam(spRegWrites[next].cycle) : INT16_MAX;
+    // The three colours a pixel can take, each kept for the cycle it is in.
+    SpriteColour colours[4];
     for (int16_t p = 0; ((sbuf != 0) || (pixel != 0)) && (p < halt + HALT_SHOWN); p++) {
         int16_t b = at + p;
-        for (; next < numSpRegWrites; next++) {
+        while (nextAt <= b) {
             const SpriteRegWrite& w = spRegWrites[next];
-            if (attrBeam(w.cycle) > b) {
-                break;
-            }
             if (w.reg == 0x1b) {
                 pri = w.val;
             } else if (w.reg == 0x1d) {
@@ -954,6 +1002,8 @@ void VIC::drawSpriteSplit(uint8_t nr, int16_t at, uint16_t* row, const uint8_t* 
                 }
                 mcb = w.val;
             }
+            next++;
+            nextAt = (next < numSpRegWrites) ? attrBeam(spRegWrites[next].cycle) : INT16_MAX;
         }
         if (p >= halt) {
             // Held by the sprite's own DMA: no shift, the same pixel.
@@ -989,7 +1039,12 @@ void VIC::drawSpriteSplit(uint8_t nr, int16_t at, uint16_t* row, const uint8_t* 
         if ((row != nullptr) && inFrame) {
             if (!((pri & m) && spritedatacoll[x])) {
                 static const uint8_t reg[4] = {0, 0x25, 0, 0x26};
-                row[x] = tftColorFromC64ColorArr[spriteColourAt((pixel == 2) ? 0x27 + nr : reg[pixel], x)];
+                SpriteColour&        c      = colours[pixel];
+                uint8_t              cyc    = (uint8_t)(18 + ((x + 64) >> 3) - 8);
+                if (c.cyc != cyc) {
+                    spriteColourAt((pixel == 2) ? 0x27 + nr : reg[pixel], cyc, c);
+                }
+                row[x] = ((x & 7) == 0) ? c.first : c.rest;
             } else if (gfxRow != nullptr) {
                 row[x] = gfxRow[x];
             }
