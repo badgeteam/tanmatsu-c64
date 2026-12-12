@@ -17,6 +17,7 @@
 */
 #include <atomic>
 #include <cstdint>
+#include <cstring>
 #include "ConfigDisplay.h"
 #include "esp_attr.h"
 #include "sid/sid.hpp"
@@ -458,4 +459,17 @@ class VIC {
     {
         return configDisplay.displayDriver;
     }
+#ifdef HOST_BUILD
+    // For vic_test: the graphics sequencer on its own, and with
+    // sequencerPerPixel set, without its short cuts, for its answer to be
+    // compared against.
+    bool sequencerPerPixel = false;
+    void runPixelSequencer(uint8_t* src, bool* fg, uint16_t end, const uint8_t* gfx, const uint8_t* chr,
+                           const uint8_t* col, const uint8_t* xs, const uint8_t* modeAt, bool modeFixed)
+    {
+        memset(spritedatacoll, 0, 41 * 8);
+        pixelSequencer(src, end, gfx, chr, col, xs, modeAt, modeFixed);
+        memcpy(fg, spritedatacoll, 41 * 8);
+    }
+#endif
 };

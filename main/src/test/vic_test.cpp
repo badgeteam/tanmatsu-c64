@@ -1102,6 +1102,73 @@ static void testMulticolourSwitchedOnMidCycle()
     CHECK(m.px(row, 200) == multi, "the line after the switch is not multicolour");
 }
 
+// The graphics sequencer has short cuts for lines whose mode and XSCROLL
+// hold still, and for lines whose mode changes only late, as when a side
+// border is opened with an MCM write in cycle 57. Each has to give the
+// pixels and the collision foreground of the plain loop, a pixel at a time,
+// for every XSCROLL, every cycle the mode can first change in, either chip,
+// and any mix of modes.
+static void testSequencerShortCutsMatchThePixelLoop()
+{
+    printf("VIC: the sequencer's short cuts draw what the pixel loop draws\n");
+    Machine  m;
+    uint32_t seed = 12345;
+    auto     rnd  = [&seed]() {
+        seed = seed * 1103515245u + 12345u;
+        return static_cast<uint8_t>(seed >> 16);
+    };
+    uint8_t gfx[40], chr[40], col[40], xs[40], modeAt[44];
+    uint8_t srcFast[41 * 8], srcSlow[41 * 8];
+    bool    fgFast[41 * 8], fgSlow[41 * 8];
+    int     runs = 0, wrong = 0;
+    for (int newVic = 0; newVic < 2; newVic++) {
+        m.vic.newVic = newVic;
+        for (uint8_t fine = 0; fine < 8; fine++) {
+            for (uint8_t from = 2; from <= 44; from++) {
+                for (int trial = 0; trial < 24; trial++) {
+                    for (int g = 0; g < 40; g++) {
+                        gfx[g] = rnd();
+                        chr[g] = rnd();
+                        col[g] = rnd() & 15;
+                        xs[g]  = fine;
+                    }
+                    // Mostly the XSCROLL of the whole line; sometimes one
+                    // column differs, which no short cut may take.
+                    if (trial == 23) {
+                        xs[rnd() % 40] = rnd() & 7;
+                    }
+                    uint8_t mode = rnd() & 7;
+                    for (int i = 0; i < 44; i++) {
+                        modeAt[i] = (i < from) ? mode : (rnd() & 7);
+                    }
+                    if (from < 44) {
+                        modeAt[from] = (mode + 1 + rnd() % 7) & 7;  // it does differ there
+                    }
+                    // The caller's end is 320 + XSCROLL; a shorter one now
+                    // and then checks that nothing is drawn past it.
+                    uint16_t end = (trial == 22) ? 1 + rnd() % 328 : 320 + fine;
+                    memset(srcFast, 0x55, sizeof(srcFast));
+                    memset(srcSlow, 0x55, sizeof(srcSlow));
+                    m.vic.sequencerPerPixel = false;
+                    m.vic.runPixelSequencer(srcFast, fgFast, end, gfx, chr, col, xs, modeAt, false);
+                    m.vic.sequencerPerPixel = true;
+                    m.vic.runPixelSequencer(srcSlow, fgSlow, end, gfx, chr, col, xs, modeAt, false);
+                    runs++;
+                    if (memcmp(srcFast, srcSlow, sizeof(srcFast)) || memcmp(fgFast, fgSlow, sizeof(fgFast))) {
+                        if (wrong++ < 5) {
+                            printf("    differs: %s, XSCROLL %u, mode from %u, end %u\n", newVic ? "8565" : "6569",
+                                   fine, from, end);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    m.vic.sequencerPerPixel = false;
+    m.vic.newVic            = true;
+    CHECK(wrong == 0, "%d of %d lines differ from the pixel loop", wrong, runs);
+}
+
 // In a hires bitmap an opened side border takes its colour from the last
 // character byte the VIC read, which it keeps past the window, not black
 // (VICE's border-bm-idle). Here every byte is $57: a clear bitmap pixel is 7.
@@ -1819,6 +1886,7 @@ int main()
     testSpriteShownTwice(366, false);
     testThirtyEightColumnEdges();
     testMulticolourSwitchedOnMidCycle();
+    testSequencerShortCutsMatchThePixelLoop();
     testOpenBorderInBitmapKeepsCharacter();
     testLowestSpriteDecidesPriority();
     testCollisionReadMidLine(200, 0x03);  // the overlap is still to come

@@ -2322,20 +2322,115 @@ void VIC::pixelSequencer(uint8_t* src, uint16_t end, const uint8_t* gfx, const u
         opt[D02X_EXT] = vbuf >> 6;
     };
     latchColours(0, 0);
+    // The sequencer a pixel at a time, from column g0 to the end. Column g
+    // takes its ECM and BMM from modeAt[2 + g] and the MCM it switches to at
+    // pixel 4 from modeAt[3 + g]. Started past column 0 it assumes the mode
+    // of modeAt[1] has held until then, and the pixels of column g0 before
+    // its latch are left wrong: the caller draws over them.
+    auto perPixelFrom = [&](uint8_t g0) {
+        auto mcmAt = [&](int cyc) -> uint8_t { return modeAt[std::min(std::max(cyc, 15), 58) - 15] & 1; };
+        auto m11At = [&](int cyc) -> uint8_t { return modeAt[std::min(std::max(cyc, 15), 58) - 15] & 6; };
+        uint8_t gbuf = 0, cbuf = 0, pix = 0;
+        bool    mcFlop = true;
+        // Matched to VICE's testprogs (modesplit, vicii_reg_timing, videomode):
+        // the cycle 17 + g of our register record is the cycle whose ECM and BMM
+        // window pixels 8g on show, and the MCM it takes at pixel 4 is that of
+        // the cycle after.
+        uint8_t vm16   = g0 ? (modeAt[1] & 1) : mcmAt(17);
+        uint8_t vm16b  = vm16;
+        uint8_t vm11   = g0 ? (modeAt[1] & 6) : m11At(16);
+        for (uint8_t g = g0; g <= 40; g++) {
+            uint8_t d     = 17 + g;
+            uint8_t next  = m11At(d);
+            uint8_t latch = (g < 40) ? xs[g] : xs[39];
+            if (newVic) {
+                vm11 = next;
+            }
+            for (uint8_t j = 0; j < 8; j++) {
+                uint16_t x = g * 8 + j;
+                if (x >= end) {
+                    return;
+                }
+                if (j == latch) {
+                    gbuf   = (g < 40) ? gfx[g] : 0;
+                    if (g < 40) {
+                        cbuf = col[g];
+                        latchColours(chr[g], cbuf);
+                    }
+                    mcFlop = true;
+                }
+                if (j == 4) {
+                    vm16 = mcmAt(d + 1);
+                    if (!newVic) {
+                        vm11 |= next;
+                    }
+                } else if ((j == 6) && !newVic) {
+                    vm11 &= next;
+                } else if (j == 7) {
+                    if (vm16 && !vm16b) {
+                        mcFlop = false;
+                    }
+                    vm16b = vm16;
+                }
+                bool multiOrBitmap = (vm11 & 2) || (cbuf & 8);
+                if (vm16b) {
+                    if (multiOrBitmap) {
+                        if (mcFlop) {
+                            pix = gbuf >> 6;
+                        }
+                    } else {
+                        pix = (gbuf & 0x80) ? 3 : 0;
+                    }
+                } else {
+                    pix = (gbuf & 0x80) ? (multiOrBitmap ? 2 : 3) : 0;
+                }
+                gbuf <<= 1;
+                mcFlop = !mcFlop;
+                src[x]            = opt[colours[((vm11 | vm16) << 2) | pix]];
+                spritedatacoll[x] = pix & 2;
+            }
+        }
+    };
+#ifdef HOST_BUILD
+    if (sequencerPerPixel) {
+        perPixelFrom(0);
+        return;
+    }
+#endif
     // Most lines that come here change only colours: the mode and XSCROLL
     // stay as they are for the whole line. Then every column is latched at
-    // the same pixel and decoded the same way, and the loop below comes down
-    // to this, which gives the same pixels for a fraction of the work. A
-    // raster bar on every line is what makes it matter (kloten). modeFixed
-    // says the caller saw neither change, and then there is no need to look.
-    bool steady = true;
+    // the same pixel and decoded the same way, and the loop above comes down
+    // to the one below, which gives the same pixels for a fraction of the
+    // work. A raster bar on every line is what makes it matter (kloten).
+    // modeFixed says the caller saw neither change, and then there is no
+    // need to look.
+    uint8_t modeFrom = 44;  // the first entry of modeAt[] after 1 that differs
+    bool    xsSteady = true;
     if (!modeFixed) {
         for (uint8_t i = 2; i < 44; i++) {
-            steady = steady && (modeAt[i] == modeAt[1]);
+            if (modeAt[i] != modeAt[1]) {
+                modeFrom = i;
+                break;
+            }
         }
         for (uint8_t g = 1; g < 40; g++) {
-            steady = steady && (xs[g] == xs[0]);
+            xsSteady = xsSteady && (xs[g] == xs[0]);
         }
+    }
+    bool steady = xsSteady && (modeFrom == 44);
+    // A mode that changes only late in the line, which is how a side border
+    // is opened with an MCM write in cycle 57 (Edge of Disgrace does it on
+    // every line of a part), leaves columns 0 to modeFrom - 4 in the steady
+    // mode: nothing they show is read from modeAt[modeFrom] or later. So the
+    // slow loop starts at column modeFrom - 4. Its latch there reloads
+    // everything the pixels depend on, so from then on its pixels are right,
+    // and the steady loop draws the columns before it, over the pixels of
+    // that column it got wrong.
+    if (xsSteady && (modeFrom < 44) && (modeFrom >= 5)) {
+        perPixelFrom(modeFrom - 4);
+        latchColours(0, 0);
+        end    = std::min<uint16_t>(end, 8 * (modeFrom - 3));
+        steady = true;
     }
     if (steady) {
         uint8_t  vm11  = modeAt[1] & 6;
@@ -2409,68 +2504,7 @@ void VIC::pixelSequencer(uint8_t* src, uint16_t end, const uint8_t* gfx, const u
         }
         return;
     }
-    auto mcmAt = [&](int cyc) -> uint8_t { return modeAt[std::min(std::max(cyc, 15), 58) - 15] & 1; };
-    auto m11At = [&](int cyc) -> uint8_t { return modeAt[std::min(std::max(cyc, 15), 58) - 15] & 6; };
-    uint8_t gbuf = 0, cbuf = 0, pix = 0;
-    bool    mcFlop = true;
-    // Matched to VICE's testprogs (modesplit, vicii_reg_timing, videomode):
-    // the cycle 17 + g of our register record is the cycle whose ECM and BMM
-    // window pixels 8g on show, and the MCM it takes at pixel 4 is that of
-    // the cycle after.
-    uint8_t vm16   = mcmAt(17);
-    uint8_t vm16b  = vm16;
-    uint8_t vm11   = m11At(16);
-    for (uint8_t g = 0; g <= 40; g++) {
-        uint8_t d     = 17 + g;
-        uint8_t next  = m11At(d);
-        uint8_t latch = (g < 40) ? xs[g] : xs[39];
-        if (newVic) {
-            vm11 = next;
-        }
-        for (uint8_t j = 0; j < 8; j++) {
-            uint16_t x = g * 8 + j;
-            if (x >= end) {
-                return;
-            }
-            if (j == latch) {
-                gbuf   = (g < 40) ? gfx[g] : 0;
-                if (g < 40) {
-                    cbuf = col[g];
-                    latchColours(chr[g], cbuf);
-                }
-                mcFlop = true;
-            }
-            if (j == 4) {
-                vm16 = mcmAt(d + 1);
-                if (!newVic) {
-                    vm11 |= next;
-                }
-            } else if ((j == 6) && !newVic) {
-                vm11 &= next;
-            } else if (j == 7) {
-                if (vm16 && !vm16b) {
-                    mcFlop = false;
-                }
-                vm16b = vm16;
-            }
-            bool multiOrBitmap = (vm11 & 2) || (cbuf & 8);
-            if (vm16b) {
-                if (multiOrBitmap) {
-                    if (mcFlop) {
-                        pix = gbuf >> 6;
-                    }
-                } else {
-                    pix = (gbuf & 0x80) ? 3 : 0;
-                }
-            } else {
-                pix = (gbuf & 0x80) ? (multiOrBitmap ? 2 : 3) : 0;
-            }
-            gbuf <<= 1;
-            mcFlop = !mcFlop;
-            src[x]            = opt[colours[((vm11 | vm16) << 2) | pix]];
-            spritedatacoll[x] = pix & 2;
-        }
-    }
+    perPixelFrom(0);
 }
 
 // The slow path: the line replayed a cycle at a time, Frodo's EmulateCycle
