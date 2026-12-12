@@ -31,10 +31,11 @@ static void check(const char* what, unsigned got, unsigned want)
 
 // Control register values worth trying: every waveform, combined with noise
 // too, with the test, ring and sync bits and the gate.
-static uint8_t randomControl(std::mt19937& rng)
+// With noisy set, half of them are noise combined with another waveform.
+static uint8_t randomControl(std::mt19937& rng, bool noisy = false)
 {
     static const uint8_t bits[] = {0x01, 0x02, 0x04, 0x08};
-    uint8_t              v      = static_cast<uint8_t>((rng() % 16) << 4);
+    uint8_t v = static_cast<uint8_t>(((noisy && rng() % 2) ? 9 + rng() % 7 : rng() % 16) << 4);
     for (uint8_t b : bits) {
         if (rng() % 3 == 0) {
             v |= b;
@@ -45,7 +46,9 @@ static uint8_t randomControl(std::mt19937& rng)
 
 // With idle set, the control registers are written only at the start, and
 // the gaps are long: what fades or resets after a long time gets its turn.
-static void fuzz(bool mos6581, uint32_t seed, bool idle = false)
+// With noisy set, the combined noise waveforms come up more often, and lock
+// the noise register at zero now and then.
+static void fuzz(bool mos6581, uint32_t seed, bool idle = false, bool noisy = false)
 {
     std::mt19937 rng(seed);
     SidReadback  fast;
@@ -79,7 +82,7 @@ static void fuzz(bool mos6581, uint32_t seed, bool idle = false)
             if (idle && i >= 12) {
                 reg = 0x19;
             }
-            val = randomControl(rng);
+            val = randomControl(rng, noisy);
         } else if (reg % 7 == 1 && reg < 0x15 && rng() % 2) {
             // High frequencies too, where the noise shifts every 16 cycles.
             val |= 0xc0;
@@ -97,6 +100,57 @@ static void fuzz(bool mos6581, uint32_t seed, bool idle = false)
         if (!fast.sameState(slow)) {
             printf("FAIL %s seed %u: the shortcuts part from clocking every cycle at step %d (reg $%02x, gap %u)\n",
                    mos6581 ? "6581" : "8580", seed, i, reg, gap);
+            failures++;
+            return;
+        }
+    }
+}
+
+// Noise combined with another waveform writes the output back into the noise
+// register, which pulls its bits down until the register is all zeros. There
+// it stays: the feedback of zero is zero. The shortcuts count such a voice as
+// quiet, so check them against clocking every cycle, and check the register
+// really did lock: switched to plain noise, OSC3 then never moves.
+static void testNoiseLockup(bool mos6581, uint8_t control)
+{
+    SidReadback fast;
+    SidReadback slow;
+    fast.setModel(mos6581);
+    slow.setModel(mos6581);
+    fast.reset();
+    slow.reset();
+    char what[80];
+    snprintf(what, sizeof(what), "%s noise lock-up with $%02x", mos6581 ? "6581" : "8580", control);
+    printf("SID: %s\n", what);
+    for (SidReadback* s : {&fast, &slow}) {
+        s->write(0x0e, 0x00);
+        s->write(0x0f, 0x40);  // the noise shifts every 32 cycles
+        s->write(0x10, 0x00);
+        s->write(0x11, 0x08);
+        s->write(0x12, 0x81);
+    }
+    fast.runTo(fast.now + 3000);
+    slow.stepCycles(3000);
+    for (SidReadback* s : {&fast, &slow}) {
+        s->write(0x12, control);
+    }
+    std::mt19937 rng(control);
+    for (int i = 0; i < 400; i++) {
+        uint32_t gap = 1 + rng() % 4000;
+        fast.runTo(fast.now + gap);
+        slow.stepCycles(gap);
+        if (!fast.sameState(slow)) {
+            printf("FAIL %s: the shortcuts part from clocking every cycle after %u cycles\n", what, slow.now);
+            failures++;
+            return;
+        }
+    }
+    // Plain noise writes nothing back, so it shows the register as it is.
+    fast.write(0x12, 0x80);
+    for (int i = 0; i < 64; i++) {
+        fast.runTo(fast.now + 1000);
+        if (fast.osc3() != 0) {
+            printf("FAIL %s: the noise register never locked at zero\n", what);
             failures++;
             return;
         }
@@ -336,6 +390,15 @@ int main()
     }
     for (uint32_t seed = 1; seed <= 12; seed++) {
         fuzz(seed % 2 == 0, seed, true);
+    }
+    for (uint32_t seed = 1; seed <= 12; seed++) {
+        fuzz(seed % 2 == 0, seed, false, true);
+        fuzz(seed % 2 == 0, seed, true, true);
+    }
+    for (bool mos6581 : {false, true}) {
+        for (uint8_t control : {0x91, 0xc1, 0xd1, 0xf1}) {
+            testNoiseLockup(mos6581, control);
+        }
     }
     if (failures) {
         printf("%d failures\n", failures);

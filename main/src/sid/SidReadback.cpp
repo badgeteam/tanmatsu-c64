@@ -642,7 +642,14 @@ uint32_t SidReadback::wavesQuietFor() const
 {
     uint32_t quiet = nextVoiceSync - 1;
     for (const Wave& w : voice) {
-        if (w.waveform > 8 || (w.msb_pulldown && w.waveform != 2)) {
+        if (w.msb_pulldown && w.waveform != 2) {
+            return 0;
+        }
+        // Noise combined with another waveform writes back into the noise
+        // register, except once it has locked at zero: then the output is
+        // zero, so is what it writes back, and so is the feedback.
+        if (w.waveform > 8 && !(w.shift_register == 0 && w.noise_output == 0 && w.waveform_output == 0 &&
+                                w.shift_pipeline == 0 && !w.test)) {
             return 0;
         }
         if (w.test && w.shift_register_reset != 0) {
