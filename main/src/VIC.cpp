@@ -2298,11 +2298,11 @@ static const struct HiresBytes {
 // colour source of each pixel up to `end`, and the foreground for sprite
 // collisions.
 void VIC::pixelSequencer(uint8_t* src, uint16_t end, const uint8_t* gfx, const uint8_t* chr, const uint8_t* col,
-                         const uint8_t* xs, const uint8_t* modeAt)
+                         const uint8_t* xs, const uint8_t* modeAt, bool modeFixed)
 {
     // Per mode (ECM, BMM, MCM) and pixel value: a background register 0 to
     // 3, or one of the following.
-    enum : uint8_t { VBUF_L = 0x10, VBUF_H, CBUF, CBUF_MC, D02X_EXT, NONE };
+    enum : uint8_t { VBUF_L = 4, VBUF_H, CBUF, CBUF_MC, D02X_EXT, NONE };
     static const uint8_t colours[32] = {
         0,        0,        CBUF,     CBUF,     // text
         0,        1,        2,        CBUF_MC,  // multicolour text
@@ -2311,28 +2311,31 @@ void VIC::pixelSequencer(uint8_t* src, uint16_t end, const uint8_t* gfx, const u
         D02X_EXT, D02X_EXT, CBUF,     CBUF,     // extended background colour
         NONE,     NONE,     NONE,     NONE,     NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE,
     };
-    auto colourOf = [](uint8_t cc, uint8_t vbuf, uint8_t cbuf) -> uint8_t {
-        switch (cc) {
-            case VBUF_L:   return SRC_COLOUR | (vbuf & 15);
-            case VBUF_H:   return SRC_COLOUR | (vbuf >> 4);
-            case CBUF:     return SRC_COLOUR | (cbuf & 15);
-            case CBUF_MC:  return SRC_COLOUR | (cbuf & 7);
-            case D02X_EXT: return vbuf >> 6;
-            case NONE:     return SRC_COLOUR;
-            default:       return cc;
-        }
+    // What each of those comes to for the column in the buffers, worked out
+    // once when the column is latched rather than once a pixel.
+    uint8_t opt[NONE + 1] = {0, 1, 2, 3, 0, 0, 0, 0, 0, SRC_COLOUR};
+    auto latchColours = [&opt](uint8_t vbuf, uint8_t cbuf) __attribute__((always_inline)) {
+        opt[VBUF_L]   = SRC_COLOUR | (vbuf & 15);
+        opt[VBUF_H]   = SRC_COLOUR | (vbuf >> 4);
+        opt[CBUF]     = SRC_COLOUR | (cbuf & 15);
+        opt[CBUF_MC]  = SRC_COLOUR | (cbuf & 7);
+        opt[D02X_EXT] = vbuf >> 6;
     };
+    latchColours(0, 0);
     // Most lines that come here change only colours: the mode and XSCROLL
     // stay as they are for the whole line. Then every column is latched at
     // the same pixel and decoded the same way, and the loop below comes down
     // to this, which gives the same pixels for a fraction of the work. A
-    // raster bar on every line is what makes it matter (kloten).
+    // raster bar on every line is what makes it matter (kloten). modeFixed
+    // says the caller saw neither change, and then there is no need to look.
     bool steady = true;
-    for (uint8_t i = 2; i < 44; i++) {
-        steady = steady && (modeAt[i] == modeAt[1]);
-    }
-    for (uint8_t g = 1; g < 40; g++) {
-        steady = steady && (xs[g] == xs[0]);
+    if (!modeFixed) {
+        for (uint8_t i = 2; i < 44; i++) {
+            steady = steady && (modeAt[i] == modeAt[1]);
+        }
+        for (uint8_t g = 1; g < 40; g++) {
+            steady = steady && (xs[g] == xs[0]);
+        }
     }
     if (steady) {
         uint8_t  vm11  = modeAt[1] & 6;
@@ -2341,25 +2344,23 @@ void VIC::pixelSequencer(uint8_t* src, uint16_t end, const uint8_t* gfx, const u
         uint8_t  latch = xs[0];
         uint16_t last  = std::min<uint16_t>(end, 41 * 8);
         // Before the first column is latched the sequencer shifts out zeroes.
-        uint8_t  c0    = colourOf(colours[base], 0, 0);
+        uint8_t  c0    = opt[colours[base]];
         uint16_t x     = 0;
         for (; (x < latch) && (x < last); x++) {
             src[x]            = c0;
             spritedatacoll[x] = 0;
         }
-        uint8_t vbuf = 0, cbuf = 0;
+        const uint8_t* sel  = colours + base;
+        uint8_t        cbuf = 0;
         for (uint8_t g = 0; (g <= 40) && (x < last); g++) {
             uint8_t gb = 0;
             if (g < 40) {
                 gb   = gfx[g];
-                vbuf = chr[g];
                 cbuf = col[g];
+                latchColours(chr[g], cbuf);
             }
             bool    multiOrBitmap = (vm11 & 2) || (cbuf & 8);
-            uint8_t c[4];
-            for (uint8_t p = 0; p < 4; p++) {
-                c[p] = colourOf(colours[base | p], vbuf, cbuf);
-            }
+            uint8_t c[4]          = {opt[sel[0]], opt[sel[1]], opt[sel[2]], opt[sel[3]]};
             uint8_t pix[8];
             if (!(vm16 && multiOrBitmap) && (last - x >= 8)) {
                 // One bit a pixel: eight at once. Byte b of `bits` is 1 where
@@ -2374,17 +2375,18 @@ void VIC::pixelSequencer(uint8_t* src, uint16_t end, const uint8_t* gfx, const u
                 continue;
             }
             if (last - x >= 8) {
-                // Two bits a pixel pair: eight pixels from four pairs. Value
-                // 2 and 3 are foreground for the collisions.
-                uint64_t pair[4];
-                for (uint8_t p = 0; p < 4; p++) {
-                    pair[p] = c[p] * 0x0101ull;
-                }
-                uint64_t px = pair[gb >> 6] | (pair[(gb >> 4) & 3] << 16) | (pair[(gb >> 2) & 3] << 32) |
-                              (pair[gb & 3] << 48);
-                uint64_t fg = hiresBytes[gb & 0xaa] | (hiresBytes[gb & 0xaa] << 8);
-                memcpy(src + x, &px, 8);
-                memcpy(spritedatacoll + x, &fg, 8);
+                // Two bits a pixel pair: eight pixels from four pairs, a byte
+                // at a time. Value 2 and 3 are foreground for the collisions.
+                uint8_t* s = src + x;
+                bool*    f = spritedatacoll + x;
+                s[0] = s[1] = c[gb >> 6];
+                s[2] = s[3] = c[(gb >> 4) & 3];
+                s[4] = s[5] = c[(gb >> 2) & 3];
+                s[6] = s[7] = c[gb & 3];
+                f[0] = f[1] = (gb >> 7) & 1;
+                f[2] = f[3] = (gb >> 5) & 1;
+                f[4] = f[5] = (gb >> 3) & 1;
+                f[6] = f[7] = (gb >> 1) & 1;
                 x += 8;
                 continue;
             }
@@ -2409,7 +2411,7 @@ void VIC::pixelSequencer(uint8_t* src, uint16_t end, const uint8_t* gfx, const u
     }
     auto mcmAt = [&](int cyc) -> uint8_t { return modeAt[std::min(std::max(cyc, 15), 58) - 15] & 1; };
     auto m11At = [&](int cyc) -> uint8_t { return modeAt[std::min(std::max(cyc, 15), 58) - 15] & 6; };
-    uint8_t gbuf = 0, vbuf = 0, cbuf = 0, pix = 0;
+    uint8_t gbuf = 0, cbuf = 0, pix = 0;
     bool    mcFlop = true;
     // Matched to VICE's testprogs (modesplit, vicii_reg_timing, videomode):
     // the cycle 17 + g of our register record is the cycle whose ECM and BMM
@@ -2433,8 +2435,8 @@ void VIC::pixelSequencer(uint8_t* src, uint16_t end, const uint8_t* gfx, const u
             if (j == latch) {
                 gbuf   = (g < 40) ? gfx[g] : 0;
                 if (g < 40) {
-                    vbuf = chr[g];
                     cbuf = col[g];
+                    latchColours(chr[g], cbuf);
                 }
                 mcFlop = true;
             }
@@ -2465,7 +2467,7 @@ void VIC::pixelSequencer(uint8_t* src, uint16_t end, const uint8_t* gfx, const u
             }
             gbuf <<= 1;
             mcFlop = !mcFlop;
-            src[x]            = colourOf(colours[((vm11 | vm16) << 2) | pix], vbuf, cbuf);
+            src[x]            = opt[colours[((vm11 | vm16) << 2) | pix]];
             spritedatacoll[x] = pix & 2;
         }
     }
@@ -2502,14 +2504,32 @@ void VIC::drawLineByCycles(bool visible, uint16_t* row)
     // Which background registers were written to take effect in each cycle:
     // bits 1 to 4 for $d021-$d024.
     uint8_t wr[64] = {};
+    bool    bgWritten = false;
+    // ECM, BMM and MCM as bits 2 to 0, and XSCROLL, as they are now.
+    uint8_t mode = ((d011 & 0x60) | (d016 & 0x10)) >> 4;
+    uint8_t fine = d016 & 7;
+    // Whether either changed in the cycles that record them, 17 to 58 for the
+    // mode and 17 to 56 for XSCROLL. If not, they are the same for every
+    // column. Opening the side border changes XSCROLL in cycle 57 (The Lab).
+    bool    modeWritten = false;
 
-    for (uint8_t cyc = 1; cyc <= 63; cyc++) {
+    // The cycles 1 to 63 of the line, cut into the phases that do the same
+    // things each cycle, so that no cycle tests for the ranges it is not in.
+    // Within a cycle the order is the one the single loop had: the register
+    // writes that land in it, the side border flip-flop, the g-access, the
+    // display state, BA, the c-access, and then what the cycle hands on to
+    // the pixels. Most cycles have no write, so the writes are
+    // taken out of line, and nextEv is the cycle of the next, 0xff for none.
+    uint8_t nextEv     = (numEvents > 0) ? events[0].cycle : 0xff;
+    auto    takeEvents = [&](uint8_t cyc) __attribute__((noinline)) {
         while ((ev < numEvents) && (events[ev].cycle <= cyc)) {
             const LineEvent& e = events[ev++];
             switch (e.reg) {
                 case 0x11:
+                    modeWritten |= (cyc >= 17) && (cyc <= 58) && ((d011 ^ e.val) & 0x60);
                     d011 = e.val;
                     bus  = e.bus;
+                    mode = ((d011 & 0x60) | (d016 & 0x10)) >> 4;
                     // DEN set in line $30 allows bad lines from here on: the
                     // second way to DMA delay (dmadelay's test3).
                     if ((rasterline == 0x30) && (d011 & 0x10)) {
@@ -2518,7 +2538,10 @@ void VIC::drawLineByCycles(bool visible, uint16_t* row)
                     bad = inDma && enabled && ((rasterline & 7) == (d011 & 7));
                     break;
                 case 0x16:
+                    modeWritten |= (cyc >= 17) && (cyc <= 58) && ((d016 ^ e.val) & ((cyc <= 56) ? 0x17 : 0x10));
                     d016 = e.val;
+                    mode = ((d011 & 0x60) | (d016 & 0x10)) >> 4;
+                    fine = d016 & 7;
                     break;
                 case 0x18:
                     d018 = e.val;
@@ -2529,78 +2552,63 @@ void VIC::drawLineByCycles(bool visible, uint16_t* row)
                 case 0x24:
                     bg[e.reg - 0x21] = e.val;
                     wr[cyc] |= 2 << (e.reg - 0x21);
+                    bgWritten = true;
                     break;
                 case 0x40:
                     bank = e.val << 8;
                     break;
             }
         }
-        if ((cyc == 17) || (cyc == 18)) {
-            csel[cyc - 17] = d016 & 8;
-        } else if ((cyc == 56) || (cyc == 57)) {
-            csel[cyc - 54] = d016 & 8;
+        nextEv = (ev < numEvents) ? events[ev].cycle : 0xff;
+    };
+    auto applyEvents = [&](uint8_t cyc) __attribute__((always_inline)) {
+        if (cyc >= nextEv) {
+            takeEvents(cyc);
         }
-        // g-access: the graphics fetch for column cyc-16. A bad line that
-        // starts part way through the line puts the VIC in the display state
-        // only after this cycle's fetch, so the first column it fetches is the
-        // one in the cycle after the write. VICE counts 35 fetches for a write
-        // in cycle 19.
-        if ((cyc >= 16) && (cyc <= 55)) {
-            uint8_t k = cyc - 16;
-            if (displaystate) {
-                uint16_t addr;
-                if (d011 & 0x20) {
-                    addr = ((d018 & 0x08) << 10) | ((vc & 0x3ff) << 3) | rc;
-                } else {
-                    addr = ((d018 & 0x0e) << 10) | (matrixLine[ml] << 3) | rc;
-                }
-                if (d011 & 0x40) {
-                    addr &= 0xf9ff;
-                }
-                gfx[k] = vicRead(bank, addr);
-                chr[k] = matrixLine[ml];
-                col[k] = colorLine[ml];
-                ml++;
-                vc = (vc + 1) & 0x3ff;
+    };
+    // g-access: the graphics fetch for column k, in cycle 16 + k. A bad line
+    // that starts part way through the line puts the VIC in the display state
+    // only after this cycle's fetch, so the first column it fetches is the
+    // one in the cycle after the write. VICE counts 35 fetches for a write
+    // in cycle 19.
+    auto gAccess = [&](uint8_t k) __attribute__((always_inline)) {
+        if (displaystate) {
+            uint16_t addr;
+            if (d011 & 0x20) {
+                addr = ((d018 & 0x08) << 10) | ((vc & 0x3ff) << 3) | rc;
             } else {
-                gfx[k] = vicRead(bank, (d011 & 0x40) ? 0x39ff : 0x3fff);
-                chr[k] = 0;
-                col[k] = 0;
+                addr = ((d018 & 0x0e) << 10) | (matrixLine[ml] << 3) | rc;
             }
+            if (d011 & 0x40) {
+                addr &= 0xf9ff;
+            }
+            gfx[k] = vicRead(bank, addr);
+            chr[k] = matrixLine[ml];
+            col[k] = colorLine[ml];
+            ml++;
+            vc = (vc + 1) & 0x3ff;
+        } else {
+            gfx[k] = vicRead(bank, (d011 & 0x40) ? 0x39ff : 0x3fff);
+            chr[k] = 0;
+            col[k] = 0;
         }
+    };
+    // BA for the matrix fetches, in cycles 12 to 54 but 14. The first three
+    // cycles after it drops, the CPU still has the bus and the VIC reads $ff,
+    // with the colour nibble of whatever the CPU is fetching.
+    auto baCheck = [&](uint8_t cyc) __attribute__((always_inline)) {
         if (bad) {
-            displaystate = true;
-        }
-        // BA for the matrix fetches. The first three cycles after it drops,
-        // the CPU still has the bus and the VIC reads $ff, with the colour
-        // nibble of whatever the CPU is fetching.
-        if (cyc == 14) {
-            vc = vcbase;
-            if (bad) {
-                rc           = 0;
-                displaystate = true;
-                if (!baLow) {
-                    baLow   = true;
-                    baSince = cyc;
-                }
+            if (!baLow) {
+                baLow   = true;
+                baSince = cyc;
             }
-        } else if ((cyc >= 12) && (cyc <= 54)) {
-            if (bad) {
-                if (!baLow) {
-                    baLow   = true;
-                    baSince = cyc;
-                }
-            } else {
-                baLow = false;
-            }
-        } else if (cyc == 11) {
+        } else {
             baLow = false;
         }
-        if (cyc == 15) {
-            ml = 0;
-        }
-        // c-access.
-        if ((cyc >= 15) && (cyc <= 54) && baLow && (ml < 40)) {
+    };
+    // c-access, in cycles 15 to 54.
+    auto cAccess = [&](uint8_t cyc) __attribute__((always_inline)) {
+        if (baLow && (ml < 40)) {
             if (cyc - baSince < 3) {
                 matrixLine[ml] = 0xff;
                 colorLine[ml]  = bus & 0x0f;
@@ -2610,26 +2618,118 @@ void VIC::drawLineByCycles(bool visible, uint16_t* row)
                 colorLine[ml]  = colormap[v] & 0x0f;
             }
         }
-        // The column fetched in cycle n is drawn in cycle n+1, with the mode,
-        // colours and fine scroll of that cycle.
-        if ((cyc >= 15) && (cyc <= 58)) {
-            modeAt[cyc - 15] = ((d011 & 0x60) | (d016 & 0x10)) >> 4;
+    };
+    uint8_t cyc = 1;
+    for (; cyc <= 10; cyc++) {
+        applyEvents(cyc);
+        if (bad) {
+            displaystate = true;
         }
-        if ((cyc >= 17) && (cyc <= 56)) {
-            xs[cyc - 17] = d016 & 7;
+    }
+    // Cycle 11.
+    applyEvents(cyc);
+    if (bad) {
+        displaystate = true;
+    }
+    baLow = false;
+    // Cycles 12 and 13.
+    for (cyc = 12; cyc <= 13; cyc++) {
+        applyEvents(cyc);
+        if (bad) {
+            displaystate = true;
         }
-        if ((cyc >= 17) && (cyc <= 58)) {
-            memcpy(bgAt[cyc - 17], bg, sizeof(bg));
+        baCheck(cyc);
+    }
+    // Cycle 14. BA stays as it was if this is not a bad line.
+    applyEvents(cyc);
+    vc = vcbase;
+    if (bad) {
+        displaystate = true;
+        rc           = 0;
+        if (!baLow) {
+            baLow   = true;
+            baSince = cyc;
         }
-        if (cyc == 58) {
-            if (rc == 7) {
-                vcbase       = vc;
-                displaystate = false;
-            }
-            if (bad || displaystate) {
-                displaystate = true;
-                rc           = (rc + 1) & 7;
-            }
+    }
+    // Cycle 15.
+    cyc = 15;
+    applyEvents(cyc);
+    if (bad) {
+        displaystate = true;
+    }
+    baCheck(cyc);
+    ml = 0;
+    cAccess(cyc);
+    modeAt[0] = mode;
+    // Cycle 16.
+    cyc = 16;
+    applyEvents(cyc);
+    gAccess(0);
+    if (bad) {
+        displaystate = true;
+    }
+    baCheck(cyc);
+    cAccess(cyc);
+    modeAt[1] = mode;
+    // Cycles 17 to 54: all of it. The column fetched in cycle n is drawn in
+    // cycle n+1, with the mode, colours and fine scroll of that cycle.
+    for (cyc = 17; cyc <= 54; cyc++) {
+        applyEvents(cyc);
+        if (cyc <= 18) {
+            csel[cyc - 17] = d016 & 8;
+        }
+        gAccess(cyc - 16);
+        if (bad) {
+            displaystate = true;
+        }
+        baCheck(cyc);
+        cAccess(cyc);
+        modeAt[cyc - 15] = mode;
+        xs[cyc - 17]     = fine;
+        memcpy(bgAt[cyc - 17], bg, sizeof(bg));
+    }
+    // Cycle 55: the last g-access, and BA left as it is.
+    applyEvents(cyc);
+    gAccess(39);
+    if (bad) {
+        displaystate = true;
+    }
+    modeAt[40] = mode;
+    xs[38]     = fine;
+    memcpy(bgAt[38], bg, sizeof(bg));
+    // Cycles 56 and 57; the last fine scroll is that of 56.
+    for (cyc = 56; cyc <= 57; cyc++) {
+        applyEvents(cyc);
+        csel[cyc - 54] = d016 & 8;
+        if (bad) {
+            displaystate = true;
+        }
+        modeAt[cyc - 15] = mode;
+        if (cyc == 56) {
+            xs[39] = fine;
+        }
+        memcpy(bgAt[cyc - 17], bg, sizeof(bg));
+    }
+    // Cycle 58.
+    applyEvents(cyc);
+    if (bad) {
+        displaystate = true;
+    }
+    modeAt[43] = mode;
+    memcpy(bgAt[41], bg, sizeof(bg));
+    if (rc == 7) {
+        vcbase       = vc;
+        displaystate = false;
+    }
+    if (bad || displaystate) {
+        displaystate = true;
+        rc           = (rc + 1) & 7;
+    }
+    // Cycles 59 to 63.
+    for (cyc = 59; cyc <= 63; cyc++) {
+        applyEvents(cyc);
+        if (bad) {
+            displaystate = true;
         }
     }
 
@@ -2648,24 +2748,59 @@ void VIC::drawLineByCycles(bool visible, uint16_t* row)
     overflow     = xs[39];
     uint8_t src[328];
     memset(src, 0, sizeof(src));  // $d021 left of a scrolled first column
-    pixelSequencer(src, end, gfx, chr, col, xs, modeAt);
+    pixelSequencer(src, end, gfx, chr, col, xs, modeAt, !modeWritten);
+    // A pixel with a colour of its own (SRC_COLOUR) maps straight to the
+    // palette; the others take background register 0 to 3 as it was in the
+    // cycle the pixel is drawn in. One table for both, the background part
+    // filled in again for each eight pixels.
+    // Without a background write in the line, it is filled in only once.
+    // Eight pixels at a time, unrolled, as most of a line is whole eights.
+    uint16_t pal[32];
+    memcpy(pal + SRC_COLOUR, c, 16 * sizeof(uint16_t));
+    auto bgColours = [&](uint8_t g) __attribute__((always_inline)) {
+        const uint8_t* now = bgAt[g];
+        pal[0]             = c[now[0] & 15];
+        pal[1]             = c[now[1] & 15];
+        pal[2]             = c[now[2] & 15];
+        pal[3]             = c[now[3] & 15];
+    };
+    auto eight = [&](uint16_t x) __attribute__((always_inline)) {
+        const uint8_t* s = src + x;
+        uint16_t*      r = row + x;
+        r[0]             = pal[s[0]];
+        r[1]             = pal[s[1]];
+        r[2]             = pal[s[2]];
+        r[3]             = pal[s[3]];
+        r[4]             = pal[s[4]];
+        r[5]             = pal[s[5]];
+        r[6]             = pal[s[6]];
+        r[7]             = pal[s[7]];
+    };
+    uint16_t whole = end & ~7;
+    bgColours(1);
+    for (uint16_t x = 0; x < whole; x += 8) {
+        if (bgWritten) {
+            bgColours((x >> 3) + 1);
+        }
+        eight(x);
+    }
+    if (bgWritten) {
+        bgColours((whole >> 3) + 1);
+    }
+    for (uint16_t x = whole; x < end; x++) {
+        row[x] = pal[src[x]];
+    }
     // A colour register written in a cycle changes the picture from the
     // second pixel of that cycle's eight on; the first was settled a cycle
     // earlier. On the 6569 it keeps the old colour, on the 8565 it shows
     // light grey if it used the register just written (VICE,
     // vicii-draw-cycle.c, draw_colors_6569() and draw_colors_8565()).
-    for (uint16_t x = 0; x < end; x++) {
-        uint8_t v = src[x];
-        if (v & SRC_COLOUR) {
-            row[x] = c[v & 15];
-            continue;
-        }
-        uint8_t now    = bgAt[(x >> 3) + 1][v] & 15;
-        uint8_t before = bgAt[x >> 3][v] & 15;
-        if (((x & 7) == 0) && (wr[(x >> 3) + 18] & (2 << v))) {
-            row[x] = c[newVic ? 0x0f : before];
-        } else {
-            row[x] = c[now];
+    if (bgWritten) {
+        for (uint16_t x = 0; x < end; x += 8) {
+            uint8_t v = src[x];
+            if (!(v & SRC_COLOUR) && (wr[(x >> 3) + 18] & (2 << v))) {
+                row[x] = c[newVic ? 0x0f : (bgAt[x >> 3][v] & 15)];
+            }
         }
     }
     edges38(row);

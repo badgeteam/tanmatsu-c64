@@ -246,7 +246,7 @@ class VIC {
     const uint16_t* gfxRow = nullptr;
     uint8_t     vbufBefore = 0;
     void        pixelSequencer(uint8_t* src, uint16_t end, const uint8_t* gfx, const uint8_t* chr, const uint8_t* col,
-                               const uint8_t* xs, const uint8_t* modeAt);
+                               const uint8_t* xs, const uint8_t* modeAt, bool modeFixed);
     uint8_t     overflow = 0;  // pixels of the last column past the window
     void        borderFromEvents();
     void        paintBorder(uint16_t* full, uint16_t from, uint16_t n, uint16_t border);
