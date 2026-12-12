@@ -61,7 +61,8 @@ static inline uint8_t unusedVicBits(uint8_t vicidx) {
     return 0x00;
 }
 
-uint8_t CPUC64::getMem(uint16_t addr) {
+// Everything getMem() does not find in readPage[].
+uint8_t CPUC64::getMemSlow(uint16_t addr) {
     if ((!bankARAM) && ((addr >= 0xa000) && (addr <= 0xbfff))) {
         //    basic rom
         return basic_rom[addr - 0xa000];
@@ -316,6 +317,29 @@ void CPUC64::decodeRegister1(uint8_t val) {
             bankERAM = false;
             bankDIO  = true;
             break;
+    }
+    if (val != mapConfig) {
+        mapConfig = val;
+        remapMemory();
+    }
+}
+
+void CPUC64::remapMemory() {
+    for (unsigned page = 0; page < 0x100; page++) {
+        const uint8_t* p = ram + (page << 8);
+        if ((page >= 0xa0) && (page <= 0xbf) && !bankARAM) {
+            p = basic_rom + ((page - 0xa0) << 8);
+        } else if ((page >= 0xe0) && !bankERAM) {
+            p = kernal_rom + ((page - 0xe0) << 8);
+        } else if ((page >= 0xd0) && (page <= 0xdf)) {
+            if (bankDIO) {
+                p = nullptr;
+            } else if (!bankDRAM) {
+                p = charrom + ((page - 0xd0) << 8);
+            }
+        }
+        readPage[page]     = p;
+        writeRamPage[page] = !(bankDIO && (page >= 0xd0) && (page <= 0xdf));
     }
 }
 
@@ -591,6 +615,10 @@ void CPUC64::collisionIrq(uint8_t at) {
 }
 
 void CPUC64::setMem(uint16_t addr, uint8_t val) {
+    if (writeRamPage[addr >> 8] && (addr > 1)) {
+        ram[addr] = val;
+        return;
+    }
     if (bankDIO && (addr >= 0xd000) && (addr <= 0xdfff)) {
         // ** VIC **
         if (addr <= 0xd3ff) {
@@ -1701,6 +1729,7 @@ void CPUC64::init(uint8_t* ram, uint8_t* charrom, VIC* vic, C64Emu* c64emu) {
     ESP_LOGI(TAG, "CPUC64::init");
     this->ram     = ram;
     this->charrom = charrom;
+    mapConfig     = 0xff;  // readPage[] has to be built for this ram
     this->vic     = vic;
     this->c64emu  = c64emu;
     // The CIAs, $dc00-$ddff, are all dummyRead() acts on.

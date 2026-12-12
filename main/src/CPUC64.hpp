@@ -173,6 +173,18 @@ private:
   bool bankDRAM;
   bool bankERAM;
   bool bankDIO;
+  // Where a read from each page goes when it is plain memory: RAM, or the
+  // BASIC, KERNAL or character ROM the port has banked in. nullptr where
+  // getMemSlow() has to look, which is the I/O at $d000-$dfff while it is
+  // visible. Bytes 0 and 1 are the port, and are never read from here.
+  const uint8_t* readPage[256] = {};
+  // Whether a write to the page goes straight to RAM: every page but visible
+  // I/O, bytes 0 and 1 again excepted.
+  bool writeRamPage[256] = {};
+  // The banking readPage and writeRamPage were built for, 0xff for none yet.
+  uint8_t mapConfig = 0xff;
+  void remapMemory();
+  uint8_t getMemSlow(uint16_t addr);
   // The 6510's port; see readPort().
   uint8_t  portDir       = 0;
   uint8_t  portData      = 0;
@@ -307,7 +319,17 @@ public:
 
   bool restorenmi;
 
-  uint8_t getMem(uint16_t addr) override;
+  // final, so the calls from CPUC64's own code are direct and the fast path
+  // inlines into them.
+  uint8_t getMem(uint16_t addr) final {
+      if (addr > 1) {
+          const uint8_t* page = readPage[addr >> 8];
+          if (page != nullptr) {
+              return page[addr & 0xff];
+          }
+      }
+      return getMemSlow(addr);
+  }
   void setMem(uint16_t addr, uint8_t val) override;
   void rmwDummyWrite(uint16_t addr, uint8_t val) override;
   void dummyRead(uint16_t addr, uint8_t offset) override;

@@ -56,231 +56,231 @@ private:
   inline void flagsfromsr();
   inline void pushtostack(uint8_t r);
   inline uint8_t pullfromstack();
-  void cmd6502brk();
-  void cmd6502oraIndirectX();
-  void cmd6502oraZeropage();
-  void cmd6502aslZeropage();
+  inline void cmd6502brk() __attribute__((always_inline));
+  inline void cmd6502oraIndirectX() __attribute__((always_inline));
+  inline void cmd6502oraZeropage() __attribute__((always_inline));
+  inline void cmd6502aslZeropage() __attribute__((always_inline));
   inline void php();
-  void cmd6502php();
-  void cmd6502oraImmediate();
-  void cmd6502aslA();
-  void cmd6502oraAbsolute();
-  void cmd6502aslAbsolute();
-  void cmd6502shell();
-  void cmd6502bpl();
-  void cmd6502oraIndirectY();
-  void cmd6502oraZeropageX();
-  void cmd6502aslZeropageX();
-  void cmd6502clc();
-  void cmd6502oraAbsoluteY();
-  void cmd6502oraAbsoluteX();
-  void cmd6502aslAbsoluteX();
-  void cmd6502jsr();
-  void cmd6502andIndirectX();
-  void cmd6502bitZeropage();
-  void cmd6502andZeropage();
-  void cmd6502rolZeropage();
+  inline void cmd6502php() __attribute__((always_inline));
+  inline void cmd6502oraImmediate() __attribute__((always_inline));
+  inline void cmd6502aslA() __attribute__((always_inline));
+  inline void cmd6502oraAbsolute() __attribute__((always_inline));
+  inline void cmd6502aslAbsolute() __attribute__((always_inline));
+  inline void cmd6502shell() __attribute__((always_inline));
+  inline void cmd6502bpl() __attribute__((always_inline));
+  inline void cmd6502oraIndirectY() __attribute__((always_inline));
+  inline void cmd6502oraZeropageX() __attribute__((always_inline));
+  inline void cmd6502aslZeropageX() __attribute__((always_inline));
+  inline void cmd6502clc() __attribute__((always_inline));
+  inline void cmd6502oraAbsoluteY() __attribute__((always_inline));
+  inline void cmd6502oraAbsoluteX() __attribute__((always_inline));
+  inline void cmd6502aslAbsoluteX() __attribute__((always_inline));
+  inline void cmd6502jsr() __attribute__((always_inline));
+  inline void cmd6502andIndirectX() __attribute__((always_inline));
+  inline void cmd6502bitZeropage() __attribute__((always_inline));
+  inline void cmd6502andZeropage() __attribute__((always_inline));
+  inline void cmd6502rolZeropage() __attribute__((always_inline));
   inline void plp();
-  void cmd6502plp();
-  void cmd6502andImmediate();
-  void cmd6502rolA();
-  void cmd6502bitAbsolute();
-  void cmd6502andAbsolute();
-  void cmd6502rolAbsolute();
-  void cmd6502bmi();
-  void cmd6502andIndirectY();
-  void cmd6502andZeropageX();
-  void cmd6502rolZeropageX();
-  void cmd6502sec();
-  void cmd6502andAbsoluteY();
-  void cmd6502andAbsoluteX();
-  void cmd6502rolAbsoluteX();
-  void cmd6502rti();
-  void cmd6502eorIndirectX();
-  void cmd6502eorZeropage();
-  void cmd6502lsrZeropage();
-  void cmd6502pha();
-  void cmd6502eorImmediate();
-  void cmd6502lsrA();
-  void cmd6502jmpAbsolute();
-  void cmd6502eorAbsolute();
-  void cmd6502lsrAbsolute();
-  void cmd6502bvc();
-  void cmd6502eorIndirectY();
-  void cmd6502eorZeropageX();
-  void cmd6502lsrZeropageX();
-  void cmd6502cli();
-  void cmd6502eorAbsoluteY();
-  void cmd6502eorAbsoluteX();
-  void cmd6502lsrAbsoluteX();
-  void cmd6502rts();
-  void cmd6502adcIndirectX();
-  void cmd6502adcZeropage();
-  void cmd6502rorZeropage();
-  void cmd6502pla();
-  void cmd6502adcImmediate();
-  void cmd6502rorA();
-  void cmd6502jmpIndirect();
-  void cmd6502adcAbsolute();
-  void cmd6502rorAbsolute();
-  void cmd6502bvs();
-  void cmd6502adcIndirectY();
-  void cmd6502adcZeropageX();
-  void cmd6502rorZeropageX();
-  void cmd6502sei();
-  void cmd6502adcAbsoluteY();
-  void cmd6502adcAbsoluteX();
-  void cmd6502rorAbsoluteX();
-  void cmd6502staIndirectX();
-  void cmd6502styZeropage();
-  void cmd6502staZeropage();
-  void cmd6502stxZeropage();
-  void cmd6502dey();
-  void cmd6502txa();
-  void cmd6502styAbsolute();
-  void cmd6502staAbsolute();
-  void cmd6502stxAbsolute();
-  void cmd6502bcc();
-  void cmd6502staIndirectY();
-  void cmd6502styZeropageX();
-  void cmd6502staZeropageX();
-  void cmd6502stxZeropageY();
-  void cmd6502tya();
-  void cmd6502staAbsoluteY();
-  void cmd6502txs();
-  void cmd6502staAbsoluteX();
-  void cmd6502ldyImmediate();
-  void cmd6502ldaIndirectX();
-  void cmd6502ldxImmediate();
-  void cmd6502ldyZeropage();
-  void cmd6502ldaZeropage();
-  void cmd6502ldxZeropage();
-  void cmd6502tay();
-  void cmd6502ldaImmediate();
-  void cmd6502tax();
-  void cmd6502ldyAbsolute();
-  void cmd6502ldaAbsolute();
-  void cmd6502ldxAbsolute();
-  void cmd6502bcs();
-  void cmd6502ldaIndirectY();
-  void cmd6502ldyZeropageX();
-  void cmd6502ldaZeropageX();
-  void cmd6502ldxZeropageY();
-  void cmd6502clv();
-  void cmd6502ldaAbsoluteY();
-  void cmd6502tsx();
-  void cmd6502ldyAbsoluteX();
-  void cmd6502ldaAbsoluteX();
-  void cmd6502ldxAbsoluteY();
-  void cmd6502cpyImmediate();
-  void cmd6502cmpIndirectX();
-  void cmd6502cpyZeropage();
-  void cmd6502cmpZeropage();
-  void cmd6502decZeropage();
-  void cmd6502iny();
-  void cmd6502cmpImmediate();
-  void cmd6502dex();
-  void cmd6502cpyAbsolute();
-  void cmd6502cmpAbsolute();
-  void cmd6502decAbsolute();
-  void cmd6502bne();
-  void cmd6502cmpIndirectY();
-  void cmd6502cmpZeropageX();
-  void cmd6502decZeropageX();
-  void cmd6502cld();
-  void cmd6502cmpAbsoluteY();
-  void cmd6502cmpAbsoluteX();
-  void cmd6502decAbsoluteX();
-  void cmd6502cpxImmediate();
-  void cmd6502sbcIndirectX();
-  void cmd6502cpxZeropage();
-  void cmd6502sbcZeropage();
-  void cmd6502incZeropage();
-  void cmd6502inx();
-  void cmd6502sbcImmediate();
-  void cmd6502nop();
-  void cmd6502cpxAbsolute();
-  void cmd6502sbcAbsolute();
-  void cmd6502incAbsolute();
-  void cmd6502beq();
-  void cmd6502sbcIndirectY();
-  void cmd6502sbcZeropageX();
-  void cmd6502incZeropageX();
-  void cmd6502sed();
-  void cmd6502sbcAbsoluteY();
-  void cmd6502sbcAbsoluteX();
-  void cmd6502incAbsoluteX();
-  void cmd6502nopImmediate();
-  void cmd6502nopZeropage();
-  void cmd6502nopZeropageX();
-  void cmd6502laxIndirectX();
-  void cmd6502laxZeropage();
-  void cmd6502laxAbsolute();
-  void cmd6502laxIndirectY();
-  void cmd6502laxZeropageY();
-  void cmd6502laxAbsoluteY();
-  void cmd6502lxaImmediate();
-  void cmd6502alrImmediate();
-  void cmd6502ancImmediate();
-  void cmd6502saxZeropage();
-  void cmd6502saxZeropageY();
-  void cmd6502saxAbsolute();
-  void cmd6502saxIndirectX();
+  inline void cmd6502plp() __attribute__((always_inline));
+  inline void cmd6502andImmediate() __attribute__((always_inline));
+  inline void cmd6502rolA() __attribute__((always_inline));
+  inline void cmd6502bitAbsolute() __attribute__((always_inline));
+  inline void cmd6502andAbsolute() __attribute__((always_inline));
+  inline void cmd6502rolAbsolute() __attribute__((always_inline));
+  inline void cmd6502bmi() __attribute__((always_inline));
+  inline void cmd6502andIndirectY() __attribute__((always_inline));
+  inline void cmd6502andZeropageX() __attribute__((always_inline));
+  inline void cmd6502rolZeropageX() __attribute__((always_inline));
+  inline void cmd6502sec() __attribute__((always_inline));
+  inline void cmd6502andAbsoluteY() __attribute__((always_inline));
+  inline void cmd6502andAbsoluteX() __attribute__((always_inline));
+  inline void cmd6502rolAbsoluteX() __attribute__((always_inline));
+  inline void cmd6502rti() __attribute__((always_inline));
+  inline void cmd6502eorIndirectX() __attribute__((always_inline));
+  inline void cmd6502eorZeropage() __attribute__((always_inline));
+  inline void cmd6502lsrZeropage() __attribute__((always_inline));
+  inline void cmd6502pha() __attribute__((always_inline));
+  inline void cmd6502eorImmediate() __attribute__((always_inline));
+  inline void cmd6502lsrA() __attribute__((always_inline));
+  inline void cmd6502jmpAbsolute() __attribute__((always_inline));
+  inline void cmd6502eorAbsolute() __attribute__((always_inline));
+  inline void cmd6502lsrAbsolute() __attribute__((always_inline));
+  inline void cmd6502bvc() __attribute__((always_inline));
+  inline void cmd6502eorIndirectY() __attribute__((always_inline));
+  inline void cmd6502eorZeropageX() __attribute__((always_inline));
+  inline void cmd6502lsrZeropageX() __attribute__((always_inline));
+  inline void cmd6502cli() __attribute__((always_inline));
+  inline void cmd6502eorAbsoluteY() __attribute__((always_inline));
+  inline void cmd6502eorAbsoluteX() __attribute__((always_inline));
+  inline void cmd6502lsrAbsoluteX() __attribute__((always_inline));
+  inline void cmd6502rts() __attribute__((always_inline));
+  inline void cmd6502adcIndirectX() __attribute__((always_inline));
+  inline void cmd6502adcZeropage() __attribute__((always_inline));
+  inline void cmd6502rorZeropage() __attribute__((always_inline));
+  inline void cmd6502pla() __attribute__((always_inline));
+  inline void cmd6502adcImmediate() __attribute__((always_inline));
+  inline void cmd6502rorA() __attribute__((always_inline));
+  inline void cmd6502jmpIndirect() __attribute__((always_inline));
+  inline void cmd6502adcAbsolute() __attribute__((always_inline));
+  inline void cmd6502rorAbsolute() __attribute__((always_inline));
+  inline void cmd6502bvs() __attribute__((always_inline));
+  inline void cmd6502adcIndirectY() __attribute__((always_inline));
+  inline void cmd6502adcZeropageX() __attribute__((always_inline));
+  inline void cmd6502rorZeropageX() __attribute__((always_inline));
+  inline void cmd6502sei() __attribute__((always_inline));
+  inline void cmd6502adcAbsoluteY() __attribute__((always_inline));
+  inline void cmd6502adcAbsoluteX() __attribute__((always_inline));
+  inline void cmd6502rorAbsoluteX() __attribute__((always_inline));
+  inline void cmd6502staIndirectX() __attribute__((always_inline));
+  inline void cmd6502styZeropage() __attribute__((always_inline));
+  inline void cmd6502staZeropage() __attribute__((always_inline));
+  inline void cmd6502stxZeropage() __attribute__((always_inline));
+  inline void cmd6502dey() __attribute__((always_inline));
+  inline void cmd6502txa() __attribute__((always_inline));
+  inline void cmd6502styAbsolute() __attribute__((always_inline));
+  inline void cmd6502staAbsolute() __attribute__((always_inline));
+  inline void cmd6502stxAbsolute() __attribute__((always_inline));
+  inline void cmd6502bcc() __attribute__((always_inline));
+  inline void cmd6502staIndirectY() __attribute__((always_inline));
+  inline void cmd6502styZeropageX() __attribute__((always_inline));
+  inline void cmd6502staZeropageX() __attribute__((always_inline));
+  inline void cmd6502stxZeropageY() __attribute__((always_inline));
+  inline void cmd6502tya() __attribute__((always_inline));
+  inline void cmd6502staAbsoluteY() __attribute__((always_inline));
+  inline void cmd6502txs() __attribute__((always_inline));
+  inline void cmd6502staAbsoluteX() __attribute__((always_inline));
+  inline void cmd6502ldyImmediate() __attribute__((always_inline));
+  inline void cmd6502ldaIndirectX() __attribute__((always_inline));
+  inline void cmd6502ldxImmediate() __attribute__((always_inline));
+  inline void cmd6502ldyZeropage() __attribute__((always_inline));
+  inline void cmd6502ldaZeropage() __attribute__((always_inline));
+  inline void cmd6502ldxZeropage() __attribute__((always_inline));
+  inline void cmd6502tay() __attribute__((always_inline));
+  inline void cmd6502ldaImmediate() __attribute__((always_inline));
+  inline void cmd6502tax() __attribute__((always_inline));
+  inline void cmd6502ldyAbsolute() __attribute__((always_inline));
+  inline void cmd6502ldaAbsolute() __attribute__((always_inline));
+  inline void cmd6502ldxAbsolute() __attribute__((always_inline));
+  inline void cmd6502bcs() __attribute__((always_inline));
+  inline void cmd6502ldaIndirectY() __attribute__((always_inline));
+  inline void cmd6502ldyZeropageX() __attribute__((always_inline));
+  inline void cmd6502ldaZeropageX() __attribute__((always_inline));
+  inline void cmd6502ldxZeropageY() __attribute__((always_inline));
+  inline void cmd6502clv() __attribute__((always_inline));
+  inline void cmd6502ldaAbsoluteY() __attribute__((always_inline));
+  inline void cmd6502tsx() __attribute__((always_inline));
+  inline void cmd6502ldyAbsoluteX() __attribute__((always_inline));
+  inline void cmd6502ldaAbsoluteX() __attribute__((always_inline));
+  inline void cmd6502ldxAbsoluteY() __attribute__((always_inline));
+  inline void cmd6502cpyImmediate() __attribute__((always_inline));
+  inline void cmd6502cmpIndirectX() __attribute__((always_inline));
+  inline void cmd6502cpyZeropage() __attribute__((always_inline));
+  inline void cmd6502cmpZeropage() __attribute__((always_inline));
+  inline void cmd6502decZeropage() __attribute__((always_inline));
+  inline void cmd6502iny() __attribute__((always_inline));
+  inline void cmd6502cmpImmediate() __attribute__((always_inline));
+  inline void cmd6502dex() __attribute__((always_inline));
+  inline void cmd6502cpyAbsolute() __attribute__((always_inline));
+  inline void cmd6502cmpAbsolute() __attribute__((always_inline));
+  inline void cmd6502decAbsolute() __attribute__((always_inline));
+  inline void cmd6502bne() __attribute__((always_inline));
+  inline void cmd6502cmpIndirectY() __attribute__((always_inline));
+  inline void cmd6502cmpZeropageX() __attribute__((always_inline));
+  inline void cmd6502decZeropageX() __attribute__((always_inline));
+  inline void cmd6502cld() __attribute__((always_inline));
+  inline void cmd6502cmpAbsoluteY() __attribute__((always_inline));
+  inline void cmd6502cmpAbsoluteX() __attribute__((always_inline));
+  inline void cmd6502decAbsoluteX() __attribute__((always_inline));
+  inline void cmd6502cpxImmediate() __attribute__((always_inline));
+  inline void cmd6502sbcIndirectX() __attribute__((always_inline));
+  inline void cmd6502cpxZeropage() __attribute__((always_inline));
+  inline void cmd6502sbcZeropage() __attribute__((always_inline));
+  inline void cmd6502incZeropage() __attribute__((always_inline));
+  inline void cmd6502inx() __attribute__((always_inline));
+  inline void cmd6502sbcImmediate() __attribute__((always_inline));
+  inline void cmd6502nop() __attribute__((always_inline));
+  inline void cmd6502cpxAbsolute() __attribute__((always_inline));
+  inline void cmd6502sbcAbsolute() __attribute__((always_inline));
+  inline void cmd6502incAbsolute() __attribute__((always_inline));
+  inline void cmd6502beq() __attribute__((always_inline));
+  inline void cmd6502sbcIndirectY() __attribute__((always_inline));
+  inline void cmd6502sbcZeropageX() __attribute__((always_inline));
+  inline void cmd6502incZeropageX() __attribute__((always_inline));
+  inline void cmd6502sed() __attribute__((always_inline));
+  inline void cmd6502sbcAbsoluteY() __attribute__((always_inline));
+  inline void cmd6502sbcAbsoluteX() __attribute__((always_inline));
+  inline void cmd6502incAbsoluteX() __attribute__((always_inline));
+  inline void cmd6502nopImmediate() __attribute__((always_inline));
+  inline void cmd6502nopZeropage() __attribute__((always_inline));
+  inline void cmd6502nopZeropageX() __attribute__((always_inline));
+  inline void cmd6502laxIndirectX() __attribute__((always_inline));
+  inline void cmd6502laxZeropage() __attribute__((always_inline));
+  inline void cmd6502laxAbsolute() __attribute__((always_inline));
+  inline void cmd6502laxIndirectY() __attribute__((always_inline));
+  inline void cmd6502laxZeropageY() __attribute__((always_inline));
+  inline void cmd6502laxAbsoluteY() __attribute__((always_inline));
+  inline void cmd6502lxaImmediate() __attribute__((always_inline));
+  inline void cmd6502alrImmediate() __attribute__((always_inline));
+  inline void cmd6502ancImmediate() __attribute__((always_inline));
+  inline void cmd6502saxZeropage() __attribute__((always_inline));
+  inline void cmd6502saxZeropageY() __attribute__((always_inline));
+  inline void cmd6502saxAbsolute() __attribute__((always_inline));
+  inline void cmd6502saxIndirectX() __attribute__((always_inline));
   inline uint8_t isbincbase();
-  void cmd6502isbZeropage();
-  void cmd6502isbZeropageX();
-  void cmd6502isbIndirectX();
-  void cmd6502isbIndirectY();
-  void cmd6502isbAbsolute();
-  void cmd6502isbAbsoluteX();
-  void cmd6502isbAbsoluteY();
-  void cmd6502skwAbsolute();
-  void cmd6502skwAbsoluteX();
-  void cmd6502shaIndirectY();
+  inline void cmd6502isbZeropage() __attribute__((always_inline));
+  inline void cmd6502isbZeropageX() __attribute__((always_inline));
+  inline void cmd6502isbIndirectX() __attribute__((always_inline));
+  inline void cmd6502isbIndirectY() __attribute__((always_inline));
+  inline void cmd6502isbAbsolute() __attribute__((always_inline));
+  inline void cmd6502isbAbsoluteX() __attribute__((always_inline));
+  inline void cmd6502isbAbsoluteY() __attribute__((always_inline));
+  inline void cmd6502skwAbsolute() __attribute__((always_inline));
+  inline void cmd6502skwAbsoluteX() __attribute__((always_inline));
+  inline void cmd6502shaIndirectY() __attribute__((always_inline));
   void shStore(uint8_t index, uint8_t reg);
-  void cmd6502shaAbsoluteY();
-  void cmd6502shxAbsoluteY();
-  void cmd6502rraZeropage();
-  void cmd6502rraZeropageX();
-  void cmd6502rraIndirectX();
-  void cmd6502rraIndirectY();
-  void cmd6502rraAbsolute();
-  void cmd6502rraAbsoluteX();
-  void cmd6502rraAbsoluteY();
-  void cmd6502asoZeropage();
-  void cmd6502asoZeropageX();
-  void cmd6502asoIndirectX();
-  void cmd6502asoIndirectY();
-  void cmd6502asoAbsolute();
-  void cmd6502asoAbsoluteX();
-  void cmd6502asoAbsoluteY();
-  void cmd6502sreZeropage();
-  void cmd6502sreZeropageX();
-  void cmd6502sreIndirectX();
-  void cmd6502sreIndirectY();
-  void cmd6502sreAbsolute();
-  void cmd6502sreAbsoluteX();
-  void cmd6502sreAbsoluteY();
-  void cmd6502dcpZeropage();
-  void cmd6502dcpZeropageX();
-  void cmd6502dcpIndirectX();
-  void cmd6502dcpIndirectY();
-  void cmd6502dcpAbsolute();
-  void cmd6502dcpAbsoluteX();
-  void cmd6502dcpAbsoluteY();
-  void cmd6502xaaImmediate();
-  void cmd6502sbxImmediate();
-  void cmd6502lasAbsolute();
-  void cmd6502rlaZeropage();
-  void cmd6502rlaZeropageX();
-  void cmd6502rlaIndirectX();
-  void cmd6502rlaIndirectY();
-  void cmd6502rlaAbsolute();
-  void cmd6502rlaAbsoluteX();
-  void cmd6502rlaAbsoluteY();
-  void cmd6502tas();
-  void cmd6502arr();
-  void cmd6502shy();
+  inline void cmd6502shaAbsoluteY() __attribute__((always_inline));
+  inline void cmd6502shxAbsoluteY() __attribute__((always_inline));
+  inline void cmd6502rraZeropage() __attribute__((always_inline));
+  inline void cmd6502rraZeropageX() __attribute__((always_inline));
+  inline void cmd6502rraIndirectX() __attribute__((always_inline));
+  inline void cmd6502rraIndirectY() __attribute__((always_inline));
+  inline void cmd6502rraAbsolute() __attribute__((always_inline));
+  inline void cmd6502rraAbsoluteX() __attribute__((always_inline));
+  inline void cmd6502rraAbsoluteY() __attribute__((always_inline));
+  inline void cmd6502asoZeropage() __attribute__((always_inline));
+  inline void cmd6502asoZeropageX() __attribute__((always_inline));
+  inline void cmd6502asoIndirectX() __attribute__((always_inline));
+  inline void cmd6502asoIndirectY() __attribute__((always_inline));
+  inline void cmd6502asoAbsolute() __attribute__((always_inline));
+  inline void cmd6502asoAbsoluteX() __attribute__((always_inline));
+  inline void cmd6502asoAbsoluteY() __attribute__((always_inline));
+  inline void cmd6502sreZeropage() __attribute__((always_inline));
+  inline void cmd6502sreZeropageX() __attribute__((always_inline));
+  inline void cmd6502sreIndirectX() __attribute__((always_inline));
+  inline void cmd6502sreIndirectY() __attribute__((always_inline));
+  inline void cmd6502sreAbsolute() __attribute__((always_inline));
+  inline void cmd6502sreAbsoluteX() __attribute__((always_inline));
+  inline void cmd6502sreAbsoluteY() __attribute__((always_inline));
+  inline void cmd6502dcpZeropage() __attribute__((always_inline));
+  inline void cmd6502dcpZeropageX() __attribute__((always_inline));
+  inline void cmd6502dcpIndirectX() __attribute__((always_inline));
+  inline void cmd6502dcpIndirectY() __attribute__((always_inline));
+  inline void cmd6502dcpAbsolute() __attribute__((always_inline));
+  inline void cmd6502dcpAbsoluteX() __attribute__((always_inline));
+  inline void cmd6502dcpAbsoluteY() __attribute__((always_inline));
+  inline void cmd6502xaaImmediate() __attribute__((always_inline));
+  inline void cmd6502sbxImmediate() __attribute__((always_inline));
+  inline void cmd6502lasAbsolute() __attribute__((always_inline));
+  inline void cmd6502rlaZeropage() __attribute__((always_inline));
+  inline void cmd6502rlaZeropageX() __attribute__((always_inline));
+  inline void cmd6502rlaIndirectX() __attribute__((always_inline));
+  inline void cmd6502rlaIndirectY() __attribute__((always_inline));
+  inline void cmd6502rlaAbsolute() __attribute__((always_inline));
+  inline void cmd6502rlaAbsoluteX() __attribute__((always_inline));
+  inline void cmd6502rlaAbsoluteY() __attribute__((always_inline));
+  inline void cmd6502tas() __attribute__((always_inline));
+  inline void cmd6502arr() __attribute__((always_inline));
+  inline void cmd6502shy() __attribute__((always_inline));
 
   // undocumented implied nop commands are defined virtual so them may be used
   // for logging, profiling etc.
@@ -293,150 +293,6 @@ private:
 
   virtual void cmd6502halt();
 
-  void (CPU6502::*cmdarr6502[256])() = {
-      // 0x00
-      &CPU6502::cmd6502brk, &CPU6502::cmd6502oraIndirectX,
-      &CPU6502::cmd6502halt, &CPU6502::cmd6502asoIndirectX,
-      &CPU6502::cmd6502nopZeropage, &CPU6502::cmd6502oraZeropage,
-      &CPU6502::cmd6502aslZeropage, &CPU6502::cmd6502asoZeropage,
-      &CPU6502::cmd6502php, &CPU6502::cmd6502oraImmediate,
-      &CPU6502::cmd6502aslA, &CPU6502::cmd6502ancImmediate,
-      &CPU6502::cmd6502skwAbsolute, &CPU6502::cmd6502oraAbsolute,
-      &CPU6502::cmd6502aslAbsolute, &CPU6502::cmd6502asoAbsolute,
-      // 0x10
-      &CPU6502::cmd6502bpl, &CPU6502::cmd6502oraIndirectY,
-      &CPU6502::cmd6502halt, &CPU6502::cmd6502asoIndirectY,
-      &CPU6502::cmd6502nopZeropageX, &CPU6502::cmd6502oraZeropageX,
-      &CPU6502::cmd6502aslZeropageX, &CPU6502::cmd6502asoZeropageX,
-      &CPU6502::cmd6502clc, &CPU6502::cmd6502oraAbsoluteY,
-      &CPU6502::cmd6502nop1a, &CPU6502::cmd6502asoAbsoluteY,
-      &CPU6502::cmd6502skwAbsoluteX, &CPU6502::cmd6502oraAbsoluteX,
-      &CPU6502::cmd6502aslAbsoluteX, &CPU6502::cmd6502asoAbsoluteX,
-      // 0x20
-      &CPU6502::cmd6502jsr, &CPU6502::cmd6502andIndirectX,
-      &CPU6502::cmd6502halt, &CPU6502::cmd6502rlaIndirectX,
-      &CPU6502::cmd6502bitZeropage, &CPU6502::cmd6502andZeropage,
-      &CPU6502::cmd6502rolZeropage, &CPU6502::cmd6502rlaZeropage,
-      &CPU6502::cmd6502plp, &CPU6502::cmd6502andImmediate,
-      &CPU6502::cmd6502rolA, &CPU6502::cmd6502ancImmediate,
-      &CPU6502::cmd6502bitAbsolute, &CPU6502::cmd6502andAbsolute,
-      &CPU6502::cmd6502rolAbsolute, &CPU6502::cmd6502rlaAbsolute,
-      // 0x30
-      &CPU6502::cmd6502bmi, &CPU6502::cmd6502andIndirectY,
-      &CPU6502::cmd6502halt, &CPU6502::cmd6502rlaIndirectY,
-      &CPU6502::cmd6502nopZeropageX, &CPU6502::cmd6502andZeropageX,
-      &CPU6502::cmd6502rolZeropageX, &CPU6502::cmd6502rlaZeropageX,
-      &CPU6502::cmd6502sec, &CPU6502::cmd6502andAbsoluteY,
-      &CPU6502::cmd6502nop3a, &CPU6502::cmd6502rlaAbsoluteY,
-      &CPU6502::cmd6502skwAbsoluteX, &CPU6502::cmd6502andAbsoluteX,
-      &CPU6502::cmd6502rolAbsoluteX, &CPU6502::cmd6502rlaAbsoluteX,
-      // 0x40
-      &CPU6502::cmd6502rti, &CPU6502::cmd6502eorIndirectX,
-      &CPU6502::cmd6502halt, &CPU6502::cmd6502sreIndirectX,
-      &CPU6502::cmd6502nopZeropage, &CPU6502::cmd6502eorZeropage,
-      &CPU6502::cmd6502lsrZeropage, &CPU6502::cmd6502sreZeropage,
-      &CPU6502::cmd6502pha, &CPU6502::cmd6502eorImmediate,
-      &CPU6502::cmd6502lsrA, &CPU6502::cmd6502alrImmediate,
-      &CPU6502::cmd6502jmpAbsolute, &CPU6502::cmd6502eorAbsolute,
-      &CPU6502::cmd6502lsrAbsolute, &CPU6502::cmd6502sreAbsolute,
-      // 0x50
-      &CPU6502::cmd6502bvc, &CPU6502::cmd6502eorIndirectY,
-      &CPU6502::cmd6502halt, &CPU6502::cmd6502sreIndirectY,
-      &CPU6502::cmd6502nopZeropageX, &CPU6502::cmd6502eorZeropageX,
-      &CPU6502::cmd6502lsrZeropageX, &CPU6502::cmd6502sreZeropageX,
-      &CPU6502::cmd6502cli, &CPU6502::cmd6502eorAbsoluteY,
-      &CPU6502::cmd6502nop5a, &CPU6502::cmd6502sreAbsoluteY,
-      &CPU6502::cmd6502skwAbsoluteX, &CPU6502::cmd6502eorAbsoluteX,
-      &CPU6502::cmd6502lsrAbsoluteX, &CPU6502::cmd6502sreAbsoluteX,
-      // 0x60
-      &CPU6502::cmd6502rts, &CPU6502::cmd6502adcIndirectX,
-      &CPU6502::cmd6502halt, &CPU6502::cmd6502rraIndirectX,
-      &CPU6502::cmd6502nopZeropage, &CPU6502::cmd6502adcZeropage,
-      &CPU6502::cmd6502rorZeropage, &CPU6502::cmd6502rraZeropage,
-      &CPU6502::cmd6502pla, &CPU6502::cmd6502adcImmediate,
-      &CPU6502::cmd6502rorA, &CPU6502::cmd6502arr, &CPU6502::cmd6502jmpIndirect,
-      &CPU6502::cmd6502adcAbsolute, &CPU6502::cmd6502rorAbsolute,
-      &CPU6502::cmd6502rraAbsolute,
-      // 0x70
-      &CPU6502::cmd6502bvs, &CPU6502::cmd6502adcIndirectY,
-      &CPU6502::cmd6502halt, &CPU6502::cmd6502rraIndirectY,
-      &CPU6502::cmd6502nopZeropageX, &CPU6502::cmd6502adcZeropageX,
-      &CPU6502::cmd6502rorZeropageX, &CPU6502::cmd6502rraZeropageX,
-      &CPU6502::cmd6502sei, &CPU6502::cmd6502adcAbsoluteY,
-      &CPU6502::cmd6502nop7a, &CPU6502::cmd6502rraAbsoluteY,
-      &CPU6502::cmd6502skwAbsoluteX, &CPU6502::cmd6502adcAbsoluteX,
-      &CPU6502::cmd6502rorAbsoluteX, &CPU6502::cmd6502rraAbsoluteX,
-      // 0x80
-      &CPU6502::cmd6502nopImmediate, &CPU6502::cmd6502staIndirectX,
-      &CPU6502::cmd6502nopImmediate, &CPU6502::cmd6502saxIndirectX,
-      &CPU6502::cmd6502styZeropage, &CPU6502::cmd6502staZeropage,
-      &CPU6502::cmd6502stxZeropage, &CPU6502::cmd6502saxZeropage,
-      &CPU6502::cmd6502dey, &CPU6502::cmd6502nopImmediate, &CPU6502::cmd6502txa,
-      &CPU6502::cmd6502xaaImmediate, &CPU6502::cmd6502styAbsolute,
-      &CPU6502::cmd6502staAbsolute, &CPU6502::cmd6502stxAbsolute,
-      &CPU6502::cmd6502saxAbsolute,
-      // 0x90
-      &CPU6502::cmd6502bcc, &CPU6502::cmd6502staIndirectY,
-      &CPU6502::cmd6502halt, &CPU6502::cmd6502shaIndirectY,
-      &CPU6502::cmd6502styZeropageX, &CPU6502::cmd6502staZeropageX,
-      &CPU6502::cmd6502stxZeropageY, &CPU6502::cmd6502saxZeropageY,
-      &CPU6502::cmd6502tya, &CPU6502::cmd6502staAbsoluteY, &CPU6502::cmd6502txs,
-      &CPU6502::cmd6502tas, &CPU6502::cmd6502shy, &CPU6502::cmd6502staAbsoluteX,
-      &CPU6502::cmd6502shxAbsoluteY, &CPU6502::cmd6502shaAbsoluteY,
-      // 0xa0
-      &CPU6502::cmd6502ldyImmediate, &CPU6502::cmd6502ldaIndirectX,
-      &CPU6502::cmd6502ldxImmediate, &CPU6502::cmd6502laxIndirectX,
-      &CPU6502::cmd6502ldyZeropage, &CPU6502::cmd6502ldaZeropage,
-      &CPU6502::cmd6502ldxZeropage, &CPU6502::cmd6502laxZeropage,
-      &CPU6502::cmd6502tay, &CPU6502::cmd6502ldaImmediate, &CPU6502::cmd6502tax,
-      &CPU6502::cmd6502lxaImmediate, &CPU6502::cmd6502ldyAbsolute,
-      &CPU6502::cmd6502ldaAbsolute, &CPU6502::cmd6502ldxAbsolute,
-      &CPU6502::cmd6502laxAbsolute,
-      // 0xb0
-      &CPU6502::cmd6502bcs, &CPU6502::cmd6502ldaIndirectY,
-      &CPU6502::cmd6502halt, &CPU6502::cmd6502laxIndirectY,
-      &CPU6502::cmd6502ldyZeropageX, &CPU6502::cmd6502ldaZeropageX,
-      &CPU6502::cmd6502ldxZeropageY, &CPU6502::cmd6502laxZeropageY,
-      &CPU6502::cmd6502clv, &CPU6502::cmd6502ldaAbsoluteY, &CPU6502::cmd6502tsx,
-      &CPU6502::cmd6502lasAbsolute, &CPU6502::cmd6502ldyAbsoluteX,
-      &CPU6502::cmd6502ldaAbsoluteX, &CPU6502::cmd6502ldxAbsoluteY,
-      &CPU6502::cmd6502laxAbsoluteY,
-      // 0xc0
-      &CPU6502::cmd6502cpyImmediate, &CPU6502::cmd6502cmpIndirectX,
-      &CPU6502::cmd6502nopImmediate, &CPU6502::cmd6502dcpIndirectX,
-      &CPU6502::cmd6502cpyZeropage, &CPU6502::cmd6502cmpZeropage,
-      &CPU6502::cmd6502decZeropage, &CPU6502::cmd6502dcpZeropage,
-      &CPU6502::cmd6502iny, &CPU6502::cmd6502cmpImmediate, &CPU6502::cmd6502dex,
-      &CPU6502::cmd6502sbxImmediate, &CPU6502::cmd6502cpyAbsolute,
-      &CPU6502::cmd6502cmpAbsolute, &CPU6502::cmd6502decAbsolute,
-      &CPU6502::cmd6502dcpAbsolute,
-      // 0xd0
-      &CPU6502::cmd6502bne, &CPU6502::cmd6502cmpIndirectY,
-      &CPU6502::cmd6502halt, &CPU6502::cmd6502dcpIndirectY,
-      &CPU6502::cmd6502nopZeropageX, &CPU6502::cmd6502cmpZeropageX,
-      &CPU6502::cmd6502decZeropageX, &CPU6502::cmd6502dcpZeropageX,
-      &CPU6502::cmd6502cld, &CPU6502::cmd6502cmpAbsoluteY,
-      &CPU6502::cmd6502nopda, &CPU6502::cmd6502dcpAbsoluteY,
-      &CPU6502::cmd6502skwAbsoluteX, &CPU6502::cmd6502cmpAbsoluteX,
-      &CPU6502::cmd6502decAbsoluteX, &CPU6502::cmd6502dcpAbsoluteX,
-      // 0xe0
-      &CPU6502::cmd6502cpxImmediate, &CPU6502::cmd6502sbcIndirectX,
-      &CPU6502::cmd6502nopImmediate, &CPU6502::cmd6502isbIndirectX,
-      &CPU6502::cmd6502cpxZeropage, &CPU6502::cmd6502sbcZeropage,
-      &CPU6502::cmd6502incZeropage, &CPU6502::cmd6502isbZeropage,
-      &CPU6502::cmd6502inx, &CPU6502::cmd6502sbcImmediate, &CPU6502::cmd6502nop,
-      &CPU6502::cmd6502sbcImmediate, &CPU6502::cmd6502cpxAbsolute,
-      &CPU6502::cmd6502sbcAbsolute, &CPU6502::cmd6502incAbsolute,
-      &CPU6502::cmd6502isbAbsolute,
-      // 0xf0
-      &CPU6502::cmd6502beq, &CPU6502::cmd6502sbcIndirectY,
-      &CPU6502::cmd6502halt, &CPU6502::cmd6502isbIndirectY,
-      &CPU6502::cmd6502nopZeropageX, &CPU6502::cmd6502sbcZeropageX,
-      &CPU6502::cmd6502incZeropageX, &CPU6502::cmd6502isbZeropageX,
-      &CPU6502::cmd6502sed, &CPU6502::cmd6502sbcAbsoluteY,
-      &CPU6502::cmd6502nopfa, &CPU6502::cmd6502isbAbsoluteY,
-      &CPU6502::cmd6502skwAbsoluteX, &CPU6502::cmd6502sbcAbsoluteX,
-      &CPU6502::cmd6502incAbsoluteX, &CPU6502::cmd6502isbAbsoluteX};
 
 protected:
   // 1 when the last indexed address mode carried the index into the high
