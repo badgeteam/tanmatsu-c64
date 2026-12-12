@@ -21,6 +21,7 @@ class C64Emu;
 
 #include <cstdint>
 #include <string>
+#include "Cartridge.hpp"
 #include "SDCard.hpp"
 #include "drive/CbmDos.hpp"
 #include "drive/D64Disk.hpp"
@@ -166,6 +167,18 @@ class ExternalCmds {
     const std::string& mountedDiskName() const {
         return mountedName;
     }
+    // The cartridge in the expansion port. Attaching one resets the C64 so
+    // it starts from it, as plugging one in and switching on does; a reset
+    // leaves it where it is, and detaching takes it out and resets again.
+    // Types the badge cannot emulate are refused, and the old cartridge, if
+    // any, stays in.
+    Cartridge cartridge;
+    bool    attachCartridgeFromPath(const char* fullpath);
+    void    detachCartridge();
+    bool    cartridgeAttached() const {
+        return cartridge.loaded();
+    }
+
     void    reset();
     // After reset(): waits until BASIC sits at READY, or timeoutMs at most.
     bool    waitForReady(int timeoutMs);
