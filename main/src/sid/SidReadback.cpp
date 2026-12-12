@@ -113,8 +113,10 @@ float distanceWeight(const CombinedWaveformConfig& cfg, float distance, int i)
     return std::pow(distance, -i);
 }
 
-int16_t calculatePulldown(const float* distancetable, float topbit, float pulsestrength, float threshold,
-                          unsigned int wave)
+// weightSum[sb] is the sum of the weights of every bit but sb, which does not
+// depend on the wave, so it is summed once per table rather than per entry.
+int16_t calculatePulldown(const float* distancetable, const float* weightSum, float topbit, float pulsestrength,
+                          float threshold, unsigned int wave)
 {
     float bit[12];
     for (unsigned int i = 0; i < 12; i++) {
@@ -122,41 +124,46 @@ int16_t calculatePulldown(const float* distancetable, float topbit, float pulses
     }
     bit[11] *= topbit;
 
-    float pulldown[12];
+    // A bit that is set adds (1 - 1) * weight = +0, which leaves the sum as
+    // it was (the sum starts at +0 and is never -0), so it is skipped. Bit 11
+    // is scaled by topbit and is always counted. Only the set bits use their
+    // pulldown, because a clear bit's value is 0 and every threshold is above.
+    int16_t value = 0;
     for (int sb = 0; sb < 12; sb++) {
+        if (!(bit[sb] > 0.f)) {
+            continue;
+        }
         float avg = 0.f;
-        float n   = 0.f;
         for (int cb = 0; cb < 12; cb++) {
-            if (cb == sb) {
+            if (cb == sb || (cb != 11 && (wave & (1u << cb)) != 0)) {
                 continue;
             }
             const float weight = distancetable[sb - cb + 12];
             avg += (1.f - bit[cb]) * weight;
-            n += weight;
         }
         avg -= pulsestrength;
-        pulldown[sb] = avg / n;
-    }
-
-    int16_t value = 0;
-    for (unsigned int i = 0; i < 12; i++) {
-        const float bitValue = bit[i] > 0.f ? 1.f - pulldown[i] : 0.f;
+        const float pulldown = avg / weightSum[sb];
+        const float bitValue = 1.f - pulldown;
         if (bitValue > threshold) {
-            value |= 1u << i;
+            value |= 1u << sb;
         }
     }
     return value;
 }
 
-// Built for a model the first time a program combines waveforms on it. At
-// 40K each they come from the heap, which on the badge puts them in PSRAM.
+// Built for a model when it is set, or failing that the first time a program
+// combines waveforms on it. Building one takes long enough to cost frames if
+// it happens mid-demo. At 40K each they come from the heap, which on the badge
+// puts them in PSRAM.
 int16_t (*pulldownTables[2])[4096] = {nullptr, nullptr};
 
 const int16_t (*pulldownTable(bool mos6581))[4096]
 {
     int model = mos6581 ? 0 : 1;
     if (pulldownTables[model] == nullptr) {
-        pulldownTables[model] = new int16_t[5][4096];
+        // Filled before it is published: the menu sets the model from another
+        // task while the emulation may be reading the table.
+        int16_t(*table)[4096] = new int16_t[5][4096];
         for (int wav = 0; wav < 5; wav++) {
             const CombinedWaveformConfig& cfg = CONFIG_AVERAGE[model][wav];
             float                         distancetable[12 * 2 + 1];
@@ -165,11 +172,23 @@ const int16_t (*pulldownTable(bool mos6581))[4096]
                 distancetable[12 - i] = distanceWeight(cfg, cfg.distance1, i);
                 distancetable[12 + i] = distanceWeight(cfg, cfg.distance2, i);
             }
+            float weightSum[12];
+            for (int sb = 0; sb < 12; sb++) {
+                float n = 0.f;
+                for (int cb = 0; cb < 12; cb++) {
+                    if (cb == sb) {
+                        continue;
+                    }
+                    n += distancetable[sb - cb + 12];
+                }
+                weightSum[sb] = n;
+            }
             for (unsigned int idx = 0; idx < 4096; idx++) {
-                pulldownTables[model][wav][idx] =
-                    calculatePulldown(distancetable, cfg.topbit, cfg.pulsestrength, cfg.threshold, idx);
+                table[wav][idx] =
+                    calculatePulldown(distancetable, weightSum, cfg.topbit, cfg.pulsestrength, cfg.threshold, idx);
             }
         }
+        pulldownTables[model] = table;
     }
     return pulldownTables[model];
 }
@@ -227,12 +246,21 @@ uint32_t cyclesToBit19Rise(uint32_t acc, uint32_t freq)
 
 SidReadback::SidReadback()
 {
-    setModel(false);
+    // An 8580 until told otherwise, without building its table: the emulator
+    // sets the model it wants before it runs, and that builds the one needed.
+    is6581   = false;
+    modelTtl = BUS_TTL_8580;
     reset();
 }
 
 void SidReadback::setModel(bool mos6581)
 {
+    // Build the model's combined waveform table now, at startup or from the
+    // menu, rather than in the middle of the frame that first needs it. It is
+    // built before the model changes, so that the emulation, which the menu
+    // does not stop, does not find the new model without its table and build
+    // a second one.
+    pulldownTable(mos6581);
     is6581   = mos6581;
     modelTtl = mos6581 ? BUS_TTL_6581 : BUS_TTL_8580;
 }
