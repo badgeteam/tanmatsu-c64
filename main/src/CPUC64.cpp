@@ -443,7 +443,7 @@ void CPUC64::cartridgeChanged() {
     mapConfig      = config;
     remapMemory(full);
     // Ultimax changes what the VIC sees, and its ROMH bank may have moved.
-    vic->ultimaxRom = ultimax ? cart->romh() + 0x1000 : nullptr;
+    vic->setUltimaxRom(ultimax ? cart->romh() + 0x1000 : nullptr);
     if (ultimax || wasUltimax) {
         adaptVICBaseAddrs(true);
     }

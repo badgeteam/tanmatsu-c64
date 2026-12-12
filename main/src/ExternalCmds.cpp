@@ -511,8 +511,10 @@ bool ExternalCmds::attachCartridgeFromPath(const char* fullpath) {
         ESP_LOGE(TAG, "%s: the chips do not fit a %s cartridge, or there is no memory for it", fullpath,
                  Cartridge::typeName(image.hardwareType()));
     }
-    c64emu->cpu.initMemAndRegs();
+    // The VIC first, so the CPU's reset points it at what an Ultimax
+    // cartridge shows it.
     c64emu->cpu.vic->initVarsAndRegs();
+    c64emu->cpu.initMemAndRegs();
     c64emu->cpu.cia1.init(true);
     c64emu->cpu.cia2.init(false);
     c64emu->cpu.cpuhalted = false;
@@ -524,8 +526,8 @@ void ExternalCmds::detachCartridge() {
     vTaskDelay(20 / portTICK_PERIOD_MS);
     c64emu->cpu.attachCartridge(nullptr);
     cartridge.unload();
-    c64emu->cpu.initMemAndRegs();
     c64emu->cpu.vic->initVarsAndRegs();
+    c64emu->cpu.initMemAndRegs();
     c64emu->cpu.cia1.init(true);
     c64emu->cpu.cia2.init(false);
     c64emu->cpu.cpuhalted = false;

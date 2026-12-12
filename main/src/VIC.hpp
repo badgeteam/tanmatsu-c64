@@ -259,6 +259,14 @@ class VIC {
     void        borderFromEvents();
     void        paintBorder(uint16_t* full, uint16_t from, uint16_t n, uint16_t border);
     inline uint8_t vicRead(uint16_t bank, uint16_t addr) __attribute__((always_inline));
+    // The 4K of ROM the VIC sees instead of RAM, and where: an address
+    // (bank included) with (address & romMask) == romMatch reads
+    // romBase[address & $fff]. That is the character ROM at $1000 and $9000,
+    // or with an Ultimax cartridge ROMH at $3000 of every bank. One compare,
+    // as the character ROM alone took.
+    const uint8_t* romBase  = nullptr;
+    uint16_t       romMask  = 0x7000;
+    uint16_t       romMatch = 0x1000;
     static const uint8_t SRC_COLOUR = 0x10;
     void        fetchMatrixLine();
     bool        lpLow  = false;  // the light pen line is held low
@@ -368,8 +376,9 @@ class VIC {
     uint8_t* chrom;
     // With an Ultimax cartridge, the 4K the VIC sees at $3000-$3fff of every
     // bank: the upper half of ROMH. It then sees no character ROM either.
-    // nullptr otherwise. Set by CPUC64.
+    // nullptr otherwise. Set with setUltimaxRom().
     uint8_t* ultimaxRom = nullptr;
+    void     setUltimaxRom(uint8_t* rom);
 
     uint8_t   vicreg[0x40];
     // The 8565 of a C64C rather than the 6569: a colour register written

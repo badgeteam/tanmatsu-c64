@@ -803,11 +803,8 @@ void VIC::advanceSprites()
         // The three bytes are in the same 64 byte block, so vicRead() for
         // the first says where all three are.
         uint16_t       ptr = ptrs[i] << 6;
-        const uint8_t* blk = (((vicmem & 0x4000) == 0) && ((ptr & 0x3000) == 0x1000)) ? chrom + (ptr & 0x0fc0)
-                                                                                      : ram + vicmem + ptr;
-        if (__builtin_expect(ultimaxRom != nullptr, 0)) {
-            blk = ((ptr & 0x3000) == 0x3000) ? ultimaxRom + (ptr & 0x0fc0) : ram + vicmem + ptr;
-        }
+        uint16_t       at  = vicmem + ptr;
+        const uint8_t* blk = ((at & romMask) == romMatch) ? romBase + (ptr & 0x0fc0) : ram + at;
         uint8_t        n   = mc[i];
         spData[i][0]       = blk[n];
         spData[i][1]       = blk[(n + 1) & 0x3f];
@@ -1394,6 +1391,7 @@ void VIC::init(uint8_t* ram, uint8_t* charrom, SID* sid)
     }
     this->ram   = ram;
     this->chrom = charrom;
+    setUltimaxRom(nullptr);
     this->sid   = sid;
 
     // allocate bitmap memory to be transfered to LCD
@@ -2246,16 +2244,28 @@ void IRAM_ATTR VIC::drawRasterline()
 // character ROM showing through at $1000-$1fff of banks 0 and 2.
 uint8_t VIC::vicRead(uint16_t bank, uint16_t addr)
 {
-    uint16_t a = addr & 0x3fff;
-    if (__builtin_expect(ultimaxRom != nullptr, 0)) {
-        // Ultimax: ROMH at $3000-$3fff, RAM everywhere else (VICE's
-        // fetch_phi1(), vicii-fetch.c).
-        return ((a & 0x3000) == 0x3000) ? ultimaxRom[a & 0x0fff] : ram[bank + a];
+    uint16_t a = bank + (addr & 0x3fff);
+    if ((a & romMask) == romMatch) {
+        return romBase[a & 0x0fff];
     }
-    if (((bank & 0x4000) == 0) && ((a & 0x3000) == 0x1000)) {
-        return chrom[a & 0x0fff];
+    return ram[a];
+}
+
+// The character ROM shows through at $1000-$1fff of banks 0 and 2. In
+// Ultimax mode it does not, and ROMH's upper half is at $3000-$3fff of every
+// bank instead (VICE's fetch_phi1(), vicii-fetch.c).
+void VIC::setUltimaxRom(uint8_t* rom)
+{
+    ultimaxRom = rom;
+    if (rom != nullptr) {
+        romBase  = rom;
+        romMask  = 0x3000;
+        romMatch = 0x3000;
+    } else {
+        romBase  = chrom;
+        romMask  = 0x7000;
+        romMatch = 0x1000;
     }
-    return ram[bank + a];
 }
 
 // The fetch in the first half of a cycle, worked out when it is asked for:
