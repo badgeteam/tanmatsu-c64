@@ -76,6 +76,10 @@ public:
   // change nothing but itself, so a skip may cross them.
   bool     taFree;
   bool     tbFree;
+  // Timer A held where it stands, a latch of 0 reloading every cycle: a skip
+  // only turns its toggle over, every cycle if taFlips.
+  bool     taHeld;
+  bool     taFlips;
 
   // The interrupt output: IRQ for CIA 1, NMI for CIA 2. riseAt is the cycle
   // it went active, and edge stays set until the CPU takes an NMI from it.
@@ -129,6 +133,7 @@ private:
   void tick();
   void emulateTimer(Timer& t, uint8_t& cr, bool input);
   void setQuietUntil();
+  bool held(const Timer& t, uint8_t cr, bool input, bool& flips);
   void skip(uint32_t cycles);
   void raise();
   void sdrTick();

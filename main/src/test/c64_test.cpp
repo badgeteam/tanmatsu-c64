@@ -403,6 +403,37 @@ static void testShiftRegister()
     CHECK(!any, "the serial port flagged a byte in input mode");
 }
 
+// A timer with a latch of 0 underflows every cycle, so its PB6 toggle flips
+// every cycle. Mojo leaves CIA 1 timer A running so, with the interrupt
+// already pending, and the skip has to count across it as a tick would.
+static void testTimerLatchZero()
+{
+    printf("a CIA timer with a latch of 0 toggles PB6 every cycle\n");
+    for (uint32_t step : {1u, 2u, 3u, 7u, 64u, 1001u, 20000u}) {
+        CIA      c(true);
+        uint32_t now = 1000;
+        c.runTo(now);
+        c.setCommonCIAReg(0x04, 0);
+        c.setCommonCIAReg(0x05, 0);
+        c.setCommonCIAReg(0x0d, 0x81);  // timer A interrupts
+        c.setCommonCIAReg(0x0e, 0x17);  // start, force load, PB6 toggles
+        now += 20;
+        c.runTo(now);
+        uint8_t  first = c.timerOnPB(0) & 0x40;
+        uint32_t from  = now;
+        bool     ok    = true;
+        for (int i = 0; ok && (i < 40); i++) {
+            now += step;
+            c.runTo(now);
+            uint8_t want = ((now - from) & 1) ? (first ^ 0x40) : first;
+            ok = ((c.timerOnPB(0) & 0x40) == want) && c.activeBy(now);
+        }
+        CHECK(ok, "steps of %u: PB6 or the interrupt line went wrong at cycle %u", step, now - from);
+        CHECK(c.getCommonCIAReg(0x04) == 0, "steps of %u: the timer reads $%02x, want 0", step,
+              c.getCommonCIAReg(0x04));
+    }
+}
+
 // An indexed read whose index carries into the high byte spends a cycle
 // fixing the address, and reads in the cycle after. SID/env_test reads ENV3
 // with LDA $D41C-255,Y to wait one cycle more, and was a cycle out.
@@ -954,6 +985,7 @@ int main()
     testCpuPort();
     testTimeOfDay();
     testShiftRegister();
+    testTimerLatchZero();
     testIndexedReadCrossingPage();
     testBranchHoldsInterrupt();
     testSeiAfterPoll();
