@@ -319,27 +319,53 @@ void CPUC64::decodeRegister1(uint8_t val) {
             break;
     }
     if (val != mapConfig) {
+        bool full = (mapConfig == 0xff);
         mapConfig = val;
-        remapMemory();
+        remapMemory(full);
     }
 }
 
-void CPUC64::remapMemory() {
-    for (unsigned page = 0; page < 0x100; page++) {
-        const uint8_t* p = ram + (page << 8);
-        if ((page >= 0xa0) && (page <= 0xbf) && !bankARAM) {
-            p = basic_rom + ((page - 0xa0) << 8);
-        } else if ((page >= 0xe0) && !bankERAM) {
-            p = kernal_rom + ((page - 0xe0) << 8);
-        } else if ((page >= 0xd0) && (page <= 0xdf)) {
-            if (bankDIO) {
-                p = nullptr;
-            } else if (!bankDRAM) {
-                p = charrom + ((page - 0xd0) << 8);
-            }
+// Only $a000-$bfff, $d000-$dfff and $e000-$ffff ever change with the port, so
+// after the first build only the regions whose banking changed are rewritten.
+// A decruncher can flip $01 hundreds of times a frame.
+void CPUC64::remapMemory(bool full) {
+    if (full) {
+        for (unsigned page = 0; page < 0x100; page++) {
+            readPage[page]     = ram + (page << 8);
+            writeRamPage[page] = true;
         }
-        readPage[page]     = p;
-        writeRamPage[page] = !(bankDIO && (page >= 0xd0) && (page <= 0xdf));
+        mapA = mapD = mapE = 0xff;
+    }
+    uint8_t a = bankARAM ? 0 : 1;
+    if (a != mapA) {
+        mapA                = a;
+        const uint8_t* base = a ? basic_rom : ram + 0xa000;
+        for (unsigned i = 0; i < 0x20; i++) {
+            readPage[0xa0 + i] = base + (i << 8);
+        }
+    }
+    uint8_t e = bankERAM ? 0 : 1;
+    if (e != mapE) {
+        mapE                = e;
+        const uint8_t* base = e ? kernal_rom : ram + 0xe000;
+        for (unsigned i = 0; i < 0x20; i++) {
+            readPage[0xe0 + i] = base + (i << 8);
+        }
+    }
+    // 0 RAM, 1 character ROM, 2 I/O
+    uint8_t d = bankDIO ? 2 : (bankDRAM ? 0 : 1);
+    if (d != mapD) {
+        mapD = d;
+        for (unsigned i = 0; i < 0x10; i++) {
+            const uint8_t* p = nullptr;
+            if (d == 0) {
+                p = ram + 0xd000 + (i << 8);
+            } else if (d == 1) {
+                p = charrom + (i << 8);
+            }
+            readPage[0xd0 + i]     = p;
+            writeRamPage[0xd0 + i] = (d != 2);
+        }
     }
 }
 

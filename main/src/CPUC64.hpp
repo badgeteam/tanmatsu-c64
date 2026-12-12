@@ -191,7 +191,12 @@ private:
   bool writeRamPage[256] = {};
   // The banking readPage and writeRamPage were built for, 0xff for none yet.
   uint8_t mapConfig = 0xff;
-  void remapMemory();
+  // What each port-dependent region of readPage holds: for $a000 and $e000
+  // 0 RAM and 1 ROM, for $d000 0 RAM, 1 character ROM and 2 I/O.
+  uint8_t mapA = 0xff;
+  uint8_t mapD = 0xff;
+  uint8_t mapE = 0xff;
+  void remapMemory(bool full);
   uint8_t getMemSlow(uint16_t addr);
   // The 6510's port; see readPort().
   uint8_t  portDir       = 0;
