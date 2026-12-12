@@ -6,6 +6,7 @@
 #include "MenuDataStore.hpp"
 #include "UsbLoadMenu.hpp"
 #include "esp_log.h"
+#include "nvs.h"
 #include "menuoverlay/MenuController.hpp"
 #include "menuoverlay/MenuDataStore.hpp"
 #include "menuoverlay/MenuTypes.hpp"
@@ -23,6 +24,37 @@ static const char* JOYSTICK_PORT_VALUE_NAME = "kb_joystick_port";
 static const int JOYSTICK_PORT_DEFAULT = 2;
 
 static const char* const SID_MODEL_VALUE_NAME = "sid_model";
+
+// The SID model is kept in NVS so the choice survives a reboot. Nothing else
+// in the menu is remembered yet; this namespace is where more would go.
+static const char* const SETTINGS_NVS_NAMESPACE = "c64";
+
+static int loadSidModel()
+{
+    nvs_handle_t handle;
+    int32_t      model = DEFAULT_SIDMODEL;
+    if (nvs_open(SETTINGS_NVS_NAMESPACE, NVS_READONLY, &handle) == ESP_OK) {
+        nvs_get_i32(handle, SID_MODEL_VALUE_NAME, &model);
+        nvs_close(handle);
+    }
+    return model == SIDMODEL_6581 ? SIDMODEL_6581 : SIDMODEL_8580;
+}
+
+static void saveSidModel(int model)
+{
+    nvs_handle_t handle;
+    esp_err_t    err = nvs_open(SETTINGS_NVS_NAMESPACE, NVS_READWRITE, &handle);
+    if (err == ESP_OK) {
+        err = nvs_set_i32(handle, SID_MODEL_VALUE_NAME, model);
+        if (err == ESP_OK) {
+            err = nvs_commit(handle);
+        }
+        nvs_close(handle);
+    }
+    if (err != ESP_OK) {
+        ESP_LOGW("MainMenu", "Could not store the SID model: %s", esp_err_to_name(err));
+    }
+}
 
 static const char* const DIGI_BOOST_VALUE_NAME = "digi_boost";
 
@@ -241,8 +273,12 @@ bool MainMenu::init()
     sid_model->id         = id_count++;
     sid_model->type       = MenuItemType::ACTION;
     sid_model->value_name = SID_MODEL_VALUE_NAME;
-    sid_model->title      = sidModelTitle(DEFAULT_SIDMODEL);
-    menuDataStore->set(SID_MODEL_VALUE_NAME, DEFAULT_SIDMODEL);
+    // The menu is built before the CPU task starts, so the stored model can be
+    // applied here, to the audio and to the OSC3/ENV3 readback alike.
+    int stored_model      = loadSidModel();
+    sid_model->title      = sidModelTitle(stored_model);
+    menuDataStore->set(SID_MODEL_VALUE_NAME, stored_model);
+    c64emu->setSidModel(stored_model);
     sid_model->action = [this](MenuItem* item) {
         (void)item;
         MenuDataStore* menuDataStore = MenuDataStore::getInstance();
@@ -250,6 +286,7 @@ bool MainMenu::init()
                                                                                                    : SIDMODEL_8580;
         menuDataStore->set(SID_MODEL_VALUE_NAME, model);
         c64emu->setSidModel(model);
+        saveSidModel(model);
     };
     items.push_back(*sid_model);
 
