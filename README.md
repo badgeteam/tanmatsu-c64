@@ -45,7 +45,7 @@ Since the menu structure is still being developed, I'm going to not document mor
 | **.PRG** | Full. Loaded straight into memory.                               |
 | **.T64** | Full. Pick a program from the tape container.                    |
 | **.D64** | Mountable as drive 8, with loading and saving, or a real 1541.   |
-| .TAP     | Not supported, needs datasette emulation.                        |
+| **.TAP** | Played on an emulated datasette. ROM loader and turbo loaders.   |
 | .CRT     | Not supported, needs cartridge ROM banking.                      |
 
 ### Loading files
@@ -63,6 +63,12 @@ Since the menu structure is still being developed, I'm going to not document mor
   the root of the disk rather than a `c64prg` directory.
 
 - When the C64 screen shows again, type the command 'run' and press enter.
+
+- A .tap is played rather than copied in: the C64 is reset, the tape goes in
+  the datasette with PLAY down, and LOAD is typed for you. Once the load is
+  done and BASIC is back at READY, RUN is typed too; a tape with its own
+  turbo loader takes over before that and starts itself. Loading takes as long
+  as the tape does, which for the ROM loader is minutes.
 
 ### Two ways to use a .d64
 
@@ -322,7 +328,7 @@ calls, so they can be built and run on a normal machine without ESP-IDF:
 
 ```bash
 make test                           # all of the suites below
-make -C main/src/images/test run    # .t64 and .d64 parsing
+make -C main/src/images/test run    # .t64, .d64 and .tap parsing
 make -C main/src/drive/test run     # CBM DOS, GCR and the 1541 hardware
 make -C main/src/test run           # the 6502 itself
 make -C components/hidhost/test_native test   # what a gamepad becomes as a joystick
@@ -415,6 +421,7 @@ based on. Ranzbak ported it to the Konsool and Tanmatsu for Badge.Team in 2025.
 | 1541: track sizes, stepper, disk swap timing | VICE, `src/drive/rotation.c` and friends |
 | Directory layout, status messages, CBM DOS error texts | VICE, `vdrive-dir.c`, `vdrive-command.c` |
 | 1351 mouse and KoalaPad | VICE, `src/joyport/mouse.c`, `mouse_1351.c` |
+| Datasette: motor, pulse timing, .tap long gaps | VICE, `src/datasette/datasette.c`, `src/c64/c64pla.c` |
 | Keyboard map | The PETSCIIBOARD keymap for VICE by Perifractic's Retro Recipes |
 | Malformed .t64 handling | [t64fix](https://github.com/Compyx/t64fix) |
 | USB gamepad report parser | [konsool-HID](https://github.com/annejan/konsool-HID), MIT |

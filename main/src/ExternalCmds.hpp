@@ -24,6 +24,7 @@ class C64Emu;
 #include "SDCard.hpp"
 #include "drive/CbmDos.hpp"
 #include "drive/D64Disk.hpp"
+#include "images/TapImage.hpp"
 
 // notifications may be not larger than 20 bytes
 
@@ -92,6 +93,11 @@ class ExternalCmds {
     uint8_t* driveRom = nullptr;
     bool loadDriveRom();
 
+    // What is in the datasette. The emulation reads it until it has taken
+    // an eject, so it is only ever replaced after one.
+    TapImage tape;
+    bool     sendTapeRequest(uint8_t cmd, const TapImage* image);
+
     void setVarTab(uint16_t addr);
 
     // Types RUN for a BASIC program the menu has just loaded.
@@ -146,6 +152,11 @@ class ExternalCmds {
     // drive announces it. Only useful with 1541 emulation on; with the kernal
     // traps it just swaps the image.
     bool    swapDisk(const char* fullpath);
+
+    // Puts a .tap in the datasette with PLAY down, types LOAD, and RUN once
+    // BASIC is back at READY. The C64 is not reset: the menu does that
+    // first, as for a .prg.
+    bool    insertTapeFromPath(const char* fullpath);
 
     // Attaches a .d64 as drive 8 so the C64 can LOAD from it itself, rather
     // than having a program injected into memory. Returns false if the image

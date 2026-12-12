@@ -78,6 +78,10 @@ path = [
     "main/src/drive/IecDevice.hpp",
     "main/src/C64Mouse.cpp",
     "main/src/C64Mouse.hpp",
+    "main/src/Datasette.cpp",
+    "main/src/Datasette.hpp",
+    "main/src/images/TapImage.cpp",
+    "main/src/images/TapImage.hpp",
     "main/src/kbmatrix.hpp",
     "tools/gen_kbmatrix.py",
 ]

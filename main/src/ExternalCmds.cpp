@@ -300,6 +300,45 @@ bool ExternalCmds::mountDisk(const char* filename) {
     return mountDiskFromPath(SDCard::fullPath(filename).c_str());
 }
 
+// Hands the emulation a tapeRequest() and waits until it has been taken, a
+// rasterline later. False if the emulation is not running to take it.
+bool ExternalCmds::sendTapeRequest(uint8_t cmd, const TapImage* image) {
+    CPUC64& cpu = c64emu->cpu;
+    for (int waited = 0; !cpu.tapeRequestTaken(); waited += 10) {
+        if (waited >= 1000) {
+            return false;
+        }
+        vTaskDelay(10 / portTICK_PERIOD_MS);
+    }
+    cpu.tapeRequest(static_cast<CPUC64::TapeCmd>(cmd), image);
+    for (int waited = 0; !cpu.tapeRequestTaken(); waited += 10) {
+        if (waited >= 1000) {
+            ESP_LOGE(TAG, "the emulation did not take the tape request");
+            return false;
+        }
+        vTaskDelay(10 / portTICK_PERIOD_MS);
+    }
+    return true;
+}
+
+bool ExternalCmds::insertTapeFromPath(const char* fullpath) {
+    ESP_LOGI(TAG, "tape %s", fullpath);
+    // Out with the old one before its pulses are freed.
+    if (!sendTapeRequest(CPUC64::TAPE_EJECT, nullptr)) {
+        return false;
+    }
+    if (!tape.open(fullpath)) {
+        ESP_LOGE(TAG, "%s is not a C64 .tap", fullpath);
+        return false;
+    }
+    if (!sendTapeRequest(CPUC64::TAPE_INSERT_PLAY, &tape)) {
+        return false;
+    }
+    ESP_LOGI(TAG, "tape in, version %u, %u bytes, PLAY down", tape.version(), static_cast<unsigned>(tape.size()));
+    c64emu->cpu.typeThenRun("LOAD\r");
+    return true;
+}
+
 bool ExternalCmds::mountDiskFromPath(const char* fullpath) {
     unmountDisk();
 
