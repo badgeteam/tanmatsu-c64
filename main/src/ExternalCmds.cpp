@@ -325,6 +325,34 @@ bool ExternalCmds::sendTapeRequest(uint8_t cmd, const TapImage* image) {
     return true;
 }
 
+bool ExternalCmds::tapeInserted() const {
+    return c64emu->cpu.datasette.inserted();
+}
+
+bool ExternalCmds::tapePlaying() const {
+    return c64emu->cpu.datasette.playing();
+}
+
+// Read from the menu task while the tape moves, so only ever a rough figure.
+unsigned ExternalCmds::tapePercent() const {
+    const Datasette& ds  = c64emu->cpu.datasette;
+    size_t           len = ds.length();
+    size_t           pos = ds.position();
+    return (len == 0) ? 0 : static_cast<unsigned>((pos >= len) ? 100 : (pos * 100) / len);
+}
+
+void ExternalCmds::tapePlay() {
+    sendTapeRequest(CPUC64::TAPE_PLAY, nullptr);
+}
+
+void ExternalCmds::tapeStop() {
+    sendTapeRequest(CPUC64::TAPE_STOP, nullptr);
+}
+
+void ExternalCmds::tapeRewind() {
+    sendTapeRequest(CPUC64::TAPE_REWIND, nullptr);
+}
+
 bool ExternalCmds::insertTapeFromPath(const char* fullpath) {
     ESP_LOGI(TAG, "tape %s", fullpath);
     // Out with the old one before its pulses are freed.

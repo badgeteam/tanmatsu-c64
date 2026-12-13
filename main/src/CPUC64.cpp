@@ -1920,6 +1920,9 @@ void CPUC64::takeTapeRequest() {
         case TAPE_EJECT:
             datasette.eject();
             break;
+        case TAPE_REWIND:
+            datasette.rewind();
+            break;
         default:
             break;
     }

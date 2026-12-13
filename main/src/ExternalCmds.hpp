@@ -158,6 +158,15 @@ class ExternalCmds {
     // BASIC is back at READY. The C64 is not reset: the menu does that
     // first, as for a .prg.
     bool    insertTapeFromPath(const char* fullpath);
+    // The datasette's buttons, for the menu. PLAY carries on from where the
+    // tape stopped; REWIND puts STOP up and winds back to the start, ready
+    // for PLAY again, as a multi-load tape asks.
+    bool     tapeInserted() const;
+    bool     tapePlaying() const;
+    unsigned tapePercent() const;
+    void     tapePlay();
+    void     tapeStop();
+    void     tapeRewind();
 
     // Attaches a .d64 as drive 8 so the C64 can LOAD from it itself, rather
     // than having a program injected into memory. Returns false if the image

@@ -57,6 +57,13 @@ void Datasette::stop()
     }
 }
 
+void Datasette::rewind()
+{
+    stop();
+    pos     = 0;
+    gapLeft = 0;
+}
+
 // The first edge comes once the motor is up to speed (VICE's
 // datasette_start_motor()). A motor still running on from a stop is already
 // there, and keeps the edge it has.

@@ -105,6 +105,18 @@ static std::string cartridgeTitle(bool attached)
     return attached ? "Remove cartridge and reset" : "Cartridge: none";
 }
 
+// Not data store keys either: the datasette's state, and its rewind button.
+static const char* const TAPE_VALUE_NAME   = "tape";
+static const char* const REWIND_VALUE_NAME = "tape_rewind";
+
+static std::string tapeTitle(bool inserted, bool playing, unsigned percent)
+{
+    if (!inserted) {
+        return "Tape: none";
+    }
+    return std::string(playing ? "Tape: PLAY " : "Tape: STOP ") + std::to_string(percent) + "%";
+}
+
 MainMenu::MainMenu(std::string title, MenuBaseClass* previousMenu, MenuController* menuController)
     : MenuBaseClass(title, previousMenu, menuController)
 {
@@ -130,6 +142,9 @@ void MainMenu::update()
             item.title = mousePortTitle(menuDataStore->getInt(MOUSE_PORT_VALUE_NAME, MOUSE_PORT_DEFAULT));
         } else if (item.value_name == CARTRIDGE_VALUE_NAME) {
             item.title = cartridgeTitle(c64emu->externalCmds.cartridgeAttached());
+        } else if (item.value_name == TAPE_VALUE_NAME) {
+            ExternalCmds& ext = c64emu->externalCmds;
+            item.title        = tapeTitle(ext.tapeInserted(), ext.tapePlaying(), ext.tapePercent());
         }
     }
 }
@@ -339,6 +354,40 @@ bool MainMenu::init()
         }
     };
     items.push_back(*cartridge_item);
+
+    // The datasette's buttons: this row shows where the tape is and toggles
+    // PLAY and STOP, the next rewinds it for a tape that asks to be rewound.
+    MenuItem* tape_item   = new MenuItem();
+    tape_item->id         = id_count++;
+    tape_item->type       = MenuItemType::ACTION;
+    tape_item->value_name = TAPE_VALUE_NAME;
+    tape_item->title      = tapeTitle(false, false, 0);
+    tape_item->action     = [this](MenuItem* item) {
+        (void)item;
+        ExternalCmds& ext = this->c64emu->externalCmds;
+        if (!ext.tapeInserted()) {
+            return;
+        }
+        if (ext.tapePlaying()) {
+            ext.tapeStop();
+        } else {
+            ext.tapePlay();
+        }
+    };
+    items.push_back(*tape_item);
+
+    MenuItem* rewind_item   = new MenuItem();
+    rewind_item->id         = id_count++;
+    rewind_item->type       = MenuItemType::ACTION;
+    rewind_item->value_name = REWIND_VALUE_NAME;
+    rewind_item->title      = "Rewind tape";
+    rewind_item->action     = [this](MenuItem* item) {
+        (void)item;
+        if (this->c64emu->externalCmds.tapeInserted()) {
+            this->c64emu->externalCmds.tapeRewind();
+        }
+    };
+    items.push_back(*rewind_item);
 
     MenuItem* launcher_item = new MenuItem();
     launcher_item->id       = id_count++;

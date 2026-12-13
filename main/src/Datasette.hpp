@@ -61,6 +61,9 @@ class Datasette : public CiaFlagSource {
     void play();
     void stop();
     bool playing() const { return playDown; }
+    // Back to the start of the tape. STOP goes up first: a datasette cannot
+    // rewind with PLAY down.
+    void rewind();
 
     // The sense line: true while PLAY holds the switch closed.
     bool senseDown() const { return playDown; }
@@ -74,8 +77,9 @@ class Datasette : public CiaFlagSource {
     void followMotor(bool on);
     bool motorOn() const { return motorRunning; }
 
-    // Where the tape is, in bytes of pulse data, for the tests.
+    // Where the tape is, in bytes of pulse data, for the tests and the menu.
     size_t position() const { return pos; }
+    size_t length() const { return (image != nullptr) ? image->size() : 0; }
 
     bool flagTime(uint32_t& at) override;
 
