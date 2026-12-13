@@ -495,6 +495,41 @@ static void testD64CircularChain()
     CHECK(true, "returned from a circular chain");
 }
 
+static void testD64ReadFromMemory()
+{
+    printf("D64: sectors come from the copy read at open, not the file\n");
+    std::vector<D64File> files;
+    D64File              a = {"KEPT", makePrg(0x0801, 600, 5), true};
+    files.push_back(a);
+
+    std::vector<uint8_t> img  = buildD64(files, 35, false);
+    std::string          path = tmpPath("cached.d64");
+    writeFile(path, img);
+
+    D64Disk disk;
+    CHECK(disk.open(path.c_str()), "open failed");
+
+    // Overwrite the file behind the open image. A read that went to the file
+    // would now see zeroes; the badge must not touch the card per sector.
+    writeFile(path, std::vector<uint8_t>(img.size(), 0));
+
+    uint8_t buf[CBM_SECTOR_SIZE];
+    bool    same = true;
+    for (unsigned int t = 1; t <= 35; t++) {
+        for (unsigned int s = 0; s < D64Disk::sectorsOnTrack(t); s++) {
+            if (!disk.readSector(t, s, buf) || memcmp(buf, img.data() + d64Offset(t, s), CBM_SECTOR_SIZE) != 0) {
+                same = false;
+            }
+        }
+    }
+    CHECK(same, "a sector did not match the image as it was at open");
+    CHECK(!disk.readSector(36, 0, buf), "read past the last track");
+    CHECK(!disk.readSector(1, 21, buf), "read past the last sector of track 1");
+
+    disk.close();
+    CHECK(!disk.readSector(18, 0, buf), "read after close");
+}
+
 /* ------------------------------------------------------------------ TAP -- */
 
 // A .tap header for `data`, with `stated` as the length it claims.
@@ -911,6 +946,7 @@ int main()
     testD64SplatAndRejects();
     testD64Overflow();
     testD64CircularChain();
+    testD64ReadFromMemory();
     testTapPulses();
     testTapZeroV0();
     testTapZeroV1();
