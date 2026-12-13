@@ -300,6 +300,33 @@ code requires is faster than another round of probes of what the hardware does.
 The probe build and a disassembler with the undocumented opcodes are in
 `~/Projects/c64-konsool-harness/lab_probe/`.
 
+## Colors by Lethargy, side 1: the jam is the demo's own race
+
+`illegal code, cpu halted, pc = 807b` (or `2002`, `c78a`: it moves with
+timing) is not a CPU, VIC or loader bug. The chain was traced on the host and
+checked in VICE, so do not hunt it again:
+
+- Part 2's frame interrupt is entered at `$8B6D` by an `RTI` from the last
+  raster interrupt, with I clear, so raster interrupts nest inside it. It
+  saves A, X and Y to `$8BE8`-`$8BEA` *before* its re-entry guard at `$8B7C`
+  (`LDA $8BE7 : BNE`).
+- On a frame where the music (`JSR $0906`, up to 2027 cycles) and the effect
+  (`JSR $8000`, about 16700) both run long, the work overruns the frame. The
+  next entry overwrites the saved registers, and the outer one then restores
+  its own registers into the main program.
+- The main program is in a sensitive place only while it precomputes part 3
+  (`JSR $C400`). There it lost A and X in the middle of a fill loop. The
+  linked lists it builds then have cycles, and the speedcode generator ran on
+  over `$8000`, the effect that was still running.
+
+Whether an overrun meets that window depends on the frame in which part 2's
+load finishes, so on drive timing. VICE at 300 rpm plays it (music tick 2706
+at part 2's start, no overrun after `$C400`). VICE at 299 rpm (`Drive8RPM`
+29900) failed the same way in one run of two. The host gets to part 2 at tick
+2712, or at tick 2723 with the 1 MHz drive clock, and both jam. Making it
+play would mean fitting the drive's rotation phase to VICE's, which is luck,
+not accuracy.
+
 ## VICE as an oracle, through the MCP build
 
 The plain `x64sc` on this machine renders nothing headless: `-exitscreenshot`
