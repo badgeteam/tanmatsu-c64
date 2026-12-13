@@ -325,16 +325,21 @@ bool ExternalCmds::sendTapeRequest(uint8_t cmd, const TapImage* image) {
     return true;
 }
 
+// The menu is built before init() runs (C64Emu::setup()), and draws the tape
+// row then too, so these three answer "no tape" until there is a c64emu.
 bool ExternalCmds::tapeInserted() const {
-    return c64emu->cpu.datasette.inserted();
+    return c64emu && c64emu->cpu.datasette.inserted();
 }
 
 bool ExternalCmds::tapePlaying() const {
-    return c64emu->cpu.datasette.playing();
+    return c64emu && c64emu->cpu.datasette.playing();
 }
 
 // Read from the menu task while the tape moves, so only ever a rough figure.
 unsigned ExternalCmds::tapePercent() const {
+    if (!c64emu) {
+        return 0;
+    }
     const Datasette& ds  = c64emu->cpu.datasette;
     size_t           len = ds.length();
     size_t           pos = ds.position();

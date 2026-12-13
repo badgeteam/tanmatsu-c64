@@ -79,7 +79,7 @@ struct BLENotificationStruct5 {
 
 class ExternalCmds {
    private:
-    C64Emu*  c64emu;
+    C64Emu*  c64emu = nullptr;
     uint8_t* ram;
     bool     sendrawkeycodes;
     uint16_t actaddrreceivecmd;
