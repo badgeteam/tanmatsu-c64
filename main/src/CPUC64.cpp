@@ -938,7 +938,7 @@ void CPUC64::setMem(uint16_t addr, uint8_t val) {
             }
         }
         portDir = val;
-        ram[0]  = val;
+        writePortRam(addr);
         updatePort();
     } else if (addr == 0x0001) {
         for (uint8_t bit = 0x40; bit != 0; bit <<= 1) {
@@ -947,6 +947,7 @@ void CPUC64::setMem(uint16_t addr, uint8_t val) {
             }
         }
         portData = val;
+        writePortRam(addr);
         updatePort();
     }
     // ** ram **
@@ -955,6 +956,16 @@ void CPUC64::setMem(uint16_t addr, uint8_t val) {
     else if (!ultimax) {
         ram[addr] = val;
     }
+}
+
+// A write to $00 or $01 goes to the port, but the RAM under it is still
+// written: with whatever the VIC left on the bus in that cycle's first half,
+// since the 6510 does not drive its value onto it. Only the VIC sees that RAM.
+// VICE: zero_store() in c64mem.c, with vicii_read_phi1(). The testprogs'
+// general/ram0001 checks it through sprite collisions.
+void CPUC64::writePortRam(uint16_t addr) {
+    uint8_t pos = ioCycle(addr, true) - lineStart;
+    ram[addr]   = vic->phi1Byte((pos % 63) + 1);
 }
 
 uint8_t *CPUC64::getSidRegs() {

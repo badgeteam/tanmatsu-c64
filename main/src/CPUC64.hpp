@@ -252,6 +252,8 @@ private:
   uint32_t lineStart = 0;
   uint16_t instrPC   = 0;
   uint32_t ioCycle(uint16_t addr, bool write) const;
+  // Stores the VIC's bus byte in the RAM under the port, at $00 or $01.
+  void writePortRam(uint16_t addr);
   // Takes an NMI or IRQ that was raised two cycles before now, as the 6510
   // does. True if one was taken.
   bool takeInterruptSlow();

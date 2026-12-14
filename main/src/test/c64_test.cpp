@@ -306,6 +306,29 @@ static void testCpuPort()
     cpu.setMem(0x0001, 0x37);
 }
 
+// A write to $00 or $01 still writes the RAM under the port, but with the
+// byte the VIC left on the bus, not the value: in the idle part of a line
+// that is its fetch from $3fff. general/ram0001 in the testprogs checks this.
+static void testPortWritesBusToRam()
+{
+    printf("a write to the 6510 port puts the VIC's bus byte in the RAM under it\n");
+    bool display = vic.displaystate;
+    setLine(0, 0x100);
+    vic.displaystate = false;
+    ram[0x3fff]      = 0x5a;
+    ram[0x0000]      = 0x00;
+    ram[0x0001]      = 0x00;
+    // LDA #$2f / STA $00 / LDA #$37 / STA $01
+    const uint8_t prog[] = {0xa9, 0x2f, 0x85, 0x00, 0xa9, 0x37, 0x85, 0x01};
+    memcpy(&ram[PROG], prog, sizeof(prog));
+    runFrom(20, 4);
+    CHECK(ram[0x0000] == 0x5a, "RAM at $00 holds $%02x, want the bus byte $5a", ram[0x0000]);
+    CHECK(ram[0x0001] == 0x5a, "RAM at $01 holds $%02x, want the bus byte $5a", ram[0x0001]);
+    CHECK(cpu.getMem(0x0000) == 0x2f, "$00 reads $%02x, want the port's $2f", cpu.getMem(0x0000));
+    CHECK((cpu.getMem(0x0001) & 0x3f) == 0x37, "$01 reads $%02x, want the port's $37", cpu.getMem(0x0001));
+    vic.displaystate = display;
+}
+
 // The time of day clock counts the mains, in emulated cycles. It used to be
 // ticked by a timer on the badge's other core, and on the host not at all.
 static void testTimeOfDay()
@@ -1285,6 +1308,7 @@ int main()
     testShiftRegister();
     testTimerLatchZero();
     testIndexedReadCrossingPage();
+    testPortWritesBusToRam();
     testBranchHoldsInterrupt();
     testSeiAfterPoll();
     testReadAcknowledgeAfterPoll();
