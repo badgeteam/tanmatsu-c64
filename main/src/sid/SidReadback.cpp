@@ -443,7 +443,7 @@ void SidReadback::shiftPhase2(Wave& w, uint8_t waveform_old, uint8_t waveform_ne
     setNoiseOutput(w);
 }
 
-void SidReadback::writeShiftRegister(Wave& w)
+void SidReadback::writeShiftRegister(Wave& w) const
 {
     if (w.waveform > 0x8) {
         if (w.shift_pipeline != 1 && !w.test) {
@@ -497,7 +497,7 @@ void SidReadback::waveClock(Wave& w)
     }
 }
 
-void SidReadback::waveOutput(Wave& w, const Wave& prev)
+void SidReadback::waveOutput(Wave& w, const Wave& prev) const
 {
     if (w.waveform != 0) {
         const uint32_t ix   = (w.accumulator ^ (~prev.accumulator & w.ring_msb_mask)) >> 12;
@@ -653,6 +653,7 @@ void SidReadback::voiceSync(bool sync)
 
 void SidReadback::wavesStep()
 {
+    cyclesStepped++;
     for (Wave& w : voice) {
         waveClock(w);
     }
@@ -669,15 +670,18 @@ void SidReadback::wavesStep()
 uint32_t SidReadback::wavesQuietFor() const
 {
     uint32_t quiet = nextVoiceSync - 1;
-    for (const Wave& w : voice) {
-        if (w.msb_pulldown && w.waveform != 2) {
+    for (int i = 0; i < 3; i++) {
+        const Wave& w = voice[i];
+        if (w.msb_pulldown && w.waveform != 2 && !heldSteady(w, voice[(i + 2) % 3])) {
             return 0;
         }
         // Noise combined with another waveform writes back into the noise
         // register, except once it has locked at zero: then the output is
         // zero, so is what it writes back, and so is the feedback.
-        if (w.waveform > 8 && !(w.shift_register == 0 && w.noise_output == 0 && w.waveform_output == 0 &&
-                                w.shift_pipeline == 0 && !w.test)) {
+        if (w.waveform > 8 &&
+            !(w.shift_register == 0 && w.noise_output == 0 && w.waveform_output == 0 && w.shift_pipeline == 0 &&
+              !w.test) &&
+            !heldSteady(w, voice[(i + 2) % 3])) {
             return 0;
         }
         if (w.test && w.shift_register_reset != 0) {
@@ -688,6 +692,30 @@ uint32_t SidReadback::wavesQuietFor() const
         }
     }
     return quiet;
+}
+
+// A voice held by the test bit, its accumulator standing still: after a cycle
+// or two its output, and what that writes into the noise register, stop
+// changing. From then on clocking it changes nothing but the count to the
+// register's refill, which wavesQuietFor() already stops at. Whether it has
+// got there is checked the direct way, by clocking a copy once and comparing.
+// Ring modulation brings in the previous voice's top bit, which does move, so
+// a ringed voice never counts as held.
+//
+// Next Round 3 keeps voice 3 like this, noise and sawtooth under the test bit,
+// for most of a scene. Clocking it every cycle took the badge from 50 to 23
+// emulated fps there.
+bool SidReadback::heldSteady(const Wave& w, const Wave& prev) const
+{
+    if (!w.test || w.ring_msb_mask != 0) {
+        return false;
+    }
+    Wave next = w;
+    // What waveClock() does under the test bit, short of the refill count.
+    next.test_or_reset = true;
+    next.pulse_output  = 0xfff;
+    waveOutput(next, prev);
+    return next == w;
 }
 
 // Runs quiet cycles by arithmetic, leaving everything a following wavesStep()
