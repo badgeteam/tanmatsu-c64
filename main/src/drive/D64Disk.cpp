@@ -1,5 +1,7 @@
 #include "D64Disk.hpp"
 #include <fcntl.h>
+#include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 
 static const unsigned int MIN_TRACKS = 35;
@@ -54,6 +56,8 @@ void D64Disk::close()
         ::close(fd);
         fd = -1;
     }
+    free(data);
+    data       = nullptr;
     trackCount = MIN_TRACKS;
     readOnly   = true;
 }
@@ -98,25 +102,36 @@ bool D64Disk::open(const char* path)
         return false;
     }
 
+    // The sectors only; the error info bytes after them are not used.
+    size_t bytes = static_cast<size_t>(blocks) * CBM_SECTOR_SIZE;
+    data         = static_cast<uint8_t*>(malloc(bytes));
+    if (data == nullptr || lseek(fd, 0, SEEK_SET) != 0 || !readFully(fd, data, bytes)) {
+        close();
+        return false;
+    }
+
     trackCount = candidate;
     return true;
 }
 
+size_t D64Disk::sectorOffset(unsigned int track, unsigned int sector)
+{
+    // Sum the sectors on every track before this one to find the offset.
+    size_t offset = 0;
+    for (unsigned int t = 1; t < track; t++) {
+        offset += static_cast<size_t>(sectorsOnTrack(t)) * CBM_SECTOR_SIZE;
+    }
+    return offset + static_cast<size_t>(sector) * CBM_SECTOR_SIZE;
+}
+
 bool D64Disk::readSector(unsigned int track, unsigned int sector, uint8_t* buf)
 {
-    if (fd < 0) return false;
+    if (data == nullptr) return false;
     unsigned int perTrack = sectorsOnTrack(track);
     if (perTrack == 0 || track > trackCount || sector >= perTrack) return false;
 
-    // Sum the sectors on every track before this one to find the offset.
-    off_t offset = 0;
-    for (unsigned int t = 1; t < track; t++) {
-        offset += static_cast<off_t>(sectorsOnTrack(t)) * CBM_SECTOR_SIZE;
-    }
-    offset += static_cast<off_t>(sector) * CBM_SECTOR_SIZE;
-
-    if (lseek(fd, offset, SEEK_SET) < 0) return false;
-    return readFully(fd, buf, CBM_SECTOR_SIZE);
+    memcpy(buf, data + sectorOffset(track, sector), CBM_SECTOR_SIZE);
+    return true;
 }
 
 bool D64Disk::writeSector(unsigned int track, unsigned int sector, const uint8_t* buf)
@@ -125,12 +140,10 @@ bool D64Disk::writeSector(unsigned int track, unsigned int sector, const uint8_t
     unsigned int perTrack = sectorsOnTrack(track);
     if (perTrack == 0 || track > trackCount || sector >= perTrack) return false;
 
-    off_t offset = 0;
-    for (unsigned int t = 1; t < track; t++) {
-        offset += static_cast<off_t>(sectorsOnTrack(t)) * CBM_SECTOR_SIZE;
-    }
-    offset += static_cast<off_t>(sector) * CBM_SECTOR_SIZE;
-
-    if (lseek(fd, offset, SEEK_SET) < 0) return false;
-    return writeFully(fd, buf, CBM_SECTOR_SIZE);
+    size_t offset = sectorOffset(track, sector);
+    if (lseek(fd, static_cast<off_t>(offset), SEEK_SET) < 0) return false;
+    if (!writeFully(fd, buf, CBM_SECTOR_SIZE)) return false;
+    // Keep the copy in step, or the sector would read back as it was.
+    memcpy(data + offset, buf, CBM_SECTOR_SIZE);
+    return true;
 }

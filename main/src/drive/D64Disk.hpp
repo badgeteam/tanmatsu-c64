@@ -16,6 +16,7 @@
  http://www.gnu.org/licenses/.
 */
 
+#include <cstddef>
 #include <cstdint>
 #include "DiskImage.hpp"
 
@@ -30,11 +31,26 @@ class D64Disk : public DiskImage {
     unsigned int trackCount = 35;
     bool         readOnly   = true;
 
+    // Every sector of the image, read once by open(). readSector() used to
+    // seek and read the card for each sector as the head reached it, on the
+    // emulation core. A loader moving the head from track 18 down to track 1
+    // re-reads every track it passes, about 800 sectors in two seconds, and on
+    // the badge that cost about a fifth of a second: a stutter at the start of
+    // most demos. 171K for a 35 track disk; on the badge malloc puts it in
+    // PSRAM.
+    uint8_t* data = nullptr;
+
+    // Where a sector starts, counted in bytes from the start of the image.
+    static size_t sectorOffset(unsigned int track, unsigned int sector);
+
    public:
     D64Disk()
     {
     }
     ~D64Disk() override;
+    // It owns the file and the copy of the sectors.
+    D64Disk(const D64Disk&)            = delete;
+    D64Disk& operator=(const D64Disk&) = delete;
 
     // Opens for reading and writing when the card allows it, falling back to
     // read only. writable() says which happened.
