@@ -1213,6 +1213,79 @@ static void testDriveClock()
     cpu.disableTrueDrive();
 }
 
+// The drive sees a write to $dd00 only from the cycle after it: the lines
+// take time to change, so a drive read in the same cycle still gets the old
+// level. VICE's drive/selftest depends on it: the drive polls ATN in a 7
+// cycle loop and then sends four bit pairs 8 cycles apart, timed from the
+// read that saw ATN, while the C64 reads them 8 cycles apart, timed from its
+// write. A read that saw the write in its own cycle sent every pair a cycle
+// early; with the drive's extra cycle at a line end on top, the C64 read the
+// next pair. This is that exchange, with the C64 starting at each of 69
+// cycles: every cycle of the drive's loop, at every place in the line.
+static void testDriveSeesWriteAfterItsCycle()
+{
+    printf("the drive sees a $dd00 write from the cycle after it\n");
+    // C000  lda #$1a / sta $1802    ; DATA, CLK and ATNA out
+    // C005  lda #$00 / sta $1800    ; all released
+    // C00A  lda #$02                ; the first pair
+    // C00C  bit $1800 / bpl $c00c   ; 7 a pass, until ATN
+    // C011  sta $1800 / lda #$08 / nop / sta $1800 / lda #$0a / nop
+    //       sta $1800 / lda #$00 / nop / sta $1800 / jmp *
+    static uint8_t rom[16384];
+    memset(rom, 0xea, sizeof(rom));
+    const uint8_t code[] = {0xa9, 0x1a, 0x8d, 0x02, 0x18, 0xa9, 0x00, 0x8d, 0x00, 0x18, 0xa9, 0x02,
+                            0x2c, 0x00, 0x18, 0x10, 0xfb, 0x8d, 0x00, 0x18, 0xa9, 0x08, 0xea, 0x8d,
+                            0x00, 0x18, 0xa9, 0x0a, 0xea, 0x8d, 0x00, 0x18, 0xa9, 0x00, 0xea, 0x8d,
+                            0x00, 0x18, 0x4c, 0x26, 0xc0};
+    memcpy(rom, code, sizeof(code));
+    rom[0x3ffc] = 0x00;
+    rom[0x3ffd] = 0xc0;
+    int bad = 0;
+    for (int delay = 2; delay <= 70; delay++) {
+        // SEI / LDA #$3f / STA $DD02 / LDA #$03 / STA $DD00 / LDX #12 / DEX / BNE
+        std::vector<uint8_t> c64 = {0x78, 0xa9, 0x3f, 0x8d, 0x02, 0xdd, 0xa9, 0x03,
+                                    0x8d, 0x00, 0xdd, 0xa2, 0x0c, 0xca, 0xd0, 0xfd};
+        int d = delay;
+        if (d & 1) {
+            c64.insert(c64.end(), {0x24, 0xea});  // BIT $EA, 3 cycles
+            d -= 3;
+        }
+        for (; d > 0; d -= 2) c64.push_back(0xea);
+        // LDA #$0b / STA $DD00 (ATN) / NOP / LDA #$03 / STA $DD00 / NOP, then
+        // four times LDA $DD00 / STA $11xx, and JAM.
+        c64.insert(c64.end(), {0xa9, 0x0b, 0x8d, 0x00, 0xdd, 0xea, 0xa9, 0x03, 0x8d, 0x00, 0xdd, 0xea});
+        for (uint8_t i = 0; i < 4; i++) {
+            c64.insert(c64.end(), {0xad, 0x00, 0xdd, 0x8d, i, 0x11});
+        }
+        c64.push_back(0x02);
+        memcpy(ram + PROG, c64.data(), c64.size());
+        memset(ram + 0x1100, 0, 4);
+        CHECK(cpu.enableTrueDrive(rom, nullptr), "the drive would not start");
+        setLine(0x10, 0x100);
+        cpu.numofcycles = 0;
+        for (int line = 0; line < 4; line++) {
+            // A line with no bad line and no sprites: BA stays high, which
+            // the write to $d011 makes sure of, whatever the tests before
+            // left marked.
+            cpu.setMem(0xd011, 0x0b);
+            if (line == 0) cpu.setPC(PROG);
+            cpu.executeUntilCycle(63);
+            cpu.emulateDriveCycles(63);
+            cpu.numofcycles = (cpu.numofcycles > 63) ? cpu.numofcycles - 63 : 0;
+        }
+        cpu.disableTrueDrive();
+        const uint8_t want[4] = {0x40, 0x80, 0x00, 0xc0};
+        for (int i = 0; i < 4; i++) {
+            if ((ram[0x1100 + i] & 0xc0) != want[i]) {
+                bad++;
+                printf("  start %d: pair %d read $%02x, want $%02x\n", delay, i, ram[0x1100 + i] & 0xc0, want[i]);
+                break;
+            }
+        }
+    }
+    CHECK(bad == 0, "%d of 69 exchanges went wrong", bad);
+}
+
 static void testBankSwitching()
 {
     printf("cartridge banks switched through I/O 1\n");
@@ -1301,6 +1374,7 @@ int main()
     testPla();
     testBankSwitching();
     testDriveClock();
+    testDriveSeesWriteAfterItsCycle();
 
     printf("\n%d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
