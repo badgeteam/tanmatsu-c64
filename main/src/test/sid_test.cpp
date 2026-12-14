@@ -157,6 +157,74 @@ static void testNoiseLockup(bool mos6581, uint8_t control)
     }
 }
 
+// A voice held by the test bit with noise combined with another waveform:
+// its output settles after a cycle or two and then nothing moves but the count
+// to the noise register's refill. The shortcuts must treat that as quiet, as
+// Next Round 3 needs (voice 3 held at $a8 for most of a scene), and must still
+// agree with clocking every cycle, through the refill and after the test bit
+// is let go. With ring modulation the voice is not held, and is checked too.
+static void testHeldByTestBit(bool mos6581, uint8_t control)
+{
+    SidReadback fast;
+    SidReadback slow;
+    fast.setModel(mos6581);
+    slow.setModel(mos6581);
+    fast.reset();
+    slow.reset();
+    char what[80];
+    snprintf(what, sizeof(what), "%s voice 3 held by the test bit at $%02x", mos6581 ? "6581" : "8580", control);
+    printf("SID: %s\n", what);
+    for (SidReadback* s : {&fast, &slow}) {
+        s->write(0x07, 0x00);  // voice 2, the ring source, running
+        s->write(0x08, 0x31);
+        s->write(0x0b, 0x21);
+        s->write(0x0e, 0x00);
+        s->write(0x0f, 0x40);
+        s->write(0x10, 0x00);
+        s->write(0x11, 0x08);
+        s->write(0x12, 0x81);
+    }
+    fast.runTo(fast.now + 3000);
+    slow.stepCycles(3000);
+    for (SidReadback* s : {&fast, &slow}) {
+        s->write(0x12, control);
+    }
+    uint32_t     before = fast.cyclesStepped;
+    std::mt19937 rng(control);
+    for (int i = 0; i < 300; i++) {
+        uint32_t gap = 1 + rng() % 20000;
+        fast.runTo(fast.now + gap);
+        slow.stepCycles(gap);
+        if (!fast.sameState(slow)) {
+            printf("FAIL %s: the shortcuts part from clocking every cycle after %u cycles\n", what, slow.now);
+            failures++;
+            return;
+        }
+    }
+    bool ringed = (control & 0x24) == 0x04;
+    if (!ringed) {
+        uint32_t stepped = fast.cyclesStepped - before;
+        check(what, stepped < 20000 ? 1 : 0, 1);
+        if (stepped >= 20000) {
+            printf("  %u of %u cycles clocked one at a time\n", stepped, slow.now - 3000);
+        }
+    }
+    // Let go of the test bit: the voice runs again from what it held.
+    for (SidReadback* s : {&fast, &slow}) {
+        s->write(0x12, control & ~0x08);
+    }
+    for (int i = 0; i < 100; i++) {
+        uint32_t gap = 1 + rng() % 400;
+        fast.runTo(fast.now + gap);
+        slow.stepCycles(gap);
+        if (!fast.sameState(slow)) {
+            printf("FAIL %s: the shortcuts part after the test bit is let go, at %u cycles\n", what, slow.now);
+            failures++;
+            return;
+        }
+    }
+}
+
 // The cycles between envelope steps for each rate, as reSID measured them on
 // a chip (its rate_counter_period table plus the cycle the counter takes to
 // reset). Counted here from ENV3 during an attack.
@@ -398,6 +466,11 @@ int main()
     for (bool mos6581 : {false, true}) {
         for (uint8_t control : {0x91, 0xc1, 0xd1, 0xf1}) {
             testNoiseLockup(mos6581, control);
+        }
+    }
+    for (bool mos6581 : {false, true}) {
+        for (uint8_t control : {0xa8, 0x98, 0xc8, 0xd8, 0xe8, 0xf8, 0x9c, 0xaa}) {
+            testHeldByTestBit(mos6581, control);
         }
     }
     if (failures) {

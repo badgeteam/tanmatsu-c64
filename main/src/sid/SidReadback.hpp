@@ -45,6 +45,9 @@ class SidReadback {
     bool sameState(const SidReadback& other) const;
 
     uint32_t now = 0;
+    // How many cycles were clocked one at a time, for the tests: a shortcut
+    // that stops applying shows up here and nowhere else.
+    uint32_t cyclesStepped = 0;
 
    private:
     struct Wave {
@@ -118,18 +121,19 @@ class SidReadback {
     // The waveform generators.
     uint32_t waveTable(const Wave& w, uint32_t ix) const;
     void     waveClock(Wave& w);
-    void     waveOutput(Wave& w, const Wave& prev);
+    void     waveOutput(Wave& w, const Wave& prev) const;
     void     waveSynchronize(const Wave& w, Wave& next, const Wave& prev);
     void     waveWriteControl(Wave& w, uint8_t control);
     void     waveReset(Wave& w);
     void     shiftPhase2(Wave& w, uint8_t waveform_old, uint8_t waveform_new);
-    void     writeShiftRegister(Wave& w);
+    void     writeShiftRegister(Wave& w) const;
     void     setWaveSelection(Wave& w);
     static void setNoiseOutput(Wave& w);
     static void lfsrShift(Wave& w);
     void     voiceSync(bool sync);
     void     wavesStep();
     uint32_t wavesQuietFor() const;
+    bool     heldSteady(const Wave& w, const Wave& prev) const;
     void     wavesSkip(uint32_t cycles);
     void     wavesAdvance(uint32_t cycles);
 
