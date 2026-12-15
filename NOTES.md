@@ -193,11 +193,17 @@ Drive tests still failing, on purpose:
 - `interrupts/timera`: 3 cycles short per interrupt; its readme says the
   result depends on the drive mechanism.
 
+Badge: `via-timers` (87e6fc5, with `iec-tie` under it) ran The Lab side 1
+unattended for 150 s at 01:31: emulated fps 49/50/51 (min/avg/max), SID
+21799/22051 Hz (min/avg), no crash. The 12-12 run (lab-r3) had a mean of
+48.9 and one second at 39. That build is now in AppFS and in
+/sd/apps/nl.ranzbak.c64, as version 17, in place of the 0.0.17 release.
+
 Questions for the human:
-1. None of the three branches has been on the badge. Can they be badge
-   checked (The Lab, EoD, Mojo, a .prg) and then go up as pull requests?
-   `iec-tie` and `via-timers` belong in one pull request, `port-ram` in
-   another.
+1. Only The Lab has been run on the badge, and only `via-timers`. Can EoD,
+   Mojo and a .prg be checked by eye, and `port-ram` too, before these go
+   up as pull requests? `iec-tie` and `via-timers` belong in one pull
+   request, `port-ram` in another.
 2. Is the +2.2% host cost of `via-timers` acceptable? It is the price of
    reading the timers and taking timer interrupts at the right cycle.
 
