@@ -33,7 +33,7 @@
 // the SD card at start up and the drive stays disabled when it is missing.
 class Drive1541 : public CPU6502 {
    public:
-    static const unsigned int RAM_SIZE = 0x0800;  // 2K, mirrored up to $17FF
+    static const unsigned int RAM_SIZE = 0x0800;  // 2K, repeated every 8K below $8000
     static const unsigned int ROM_SIZE = 0x4000;  // 16K at $C000
 
    private:
@@ -180,8 +180,8 @@ class Drive1541 : public CPU6502 {
     // time, so those two are read here directly, without the virtual call.
     uint8_t fetchOpcode(uint16_t addr)
     {
-        if (addr >= 0xc000) return rom[addr - 0xc000];  // romLoaded, so rom is set
-        if (addr < 0x1800) return ram[addr & (RAM_SIZE - 1)];
+        if (addr >= 0x8000) return rom[addr & 0x3fff];  // romLoaded, so rom is set
+        if (addr < 0x0800) return ram[addr];
         return Drive1541::getMem(addr);
     }
 

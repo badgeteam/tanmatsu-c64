@@ -16,6 +16,8 @@ void Via6522::reset()
     ifr     = 0;
     ier     = 0;
     t1Fired = false;
+    t2Fired = false;
+    t1Pb7   = 0x80;
     ca1     = false;
 }
 
@@ -45,18 +47,20 @@ void Via6522::countTimers(unsigned int cycles)
         // Cycles from showing $FFFF; 0 is $FFFF itself, 1 the latch.
         uint32_t past   = cycles - static_cast<uint32_t>(t1c + 1);
         uint32_t period = static_cast<uint32_t>(t1l) + 2;
-        bool     wrap   = t1c >= 0;  // it reaches $FFFF in these cycles
-        if (past == 0) {
-            t1c = -1;
-        } else {
-            wrap = wrap || (past >= period);
-            t1c  = static_cast<int32_t>(t1l) - static_cast<int32_t>((past - 1) % period);
-        }
+        // How often it reaches $FFFF in these cycles.
+        uint32_t wraps = ((t1c >= 0) ? 1 : 0) + past / period;
+        t1c            = (past == 0) ? -1 : static_cast<int32_t>(t1l) - static_cast<int32_t>((past - 1) % period);
         // A load arms it; one shot mode disarms it as it fires, and setting
         // free running mode afterwards does not arm it again. VICE's t1zero.
-        if (wrap && !t1Fired) {
-            t1Fired  = (acr & 0x40) == 0;
-            ifr     |= IRQ_T1;
+        // Each time it fires, PB7 turns over.
+        if ((wraps != 0) && !t1Fired) {
+            if ((acr & 0x40) == 0) {
+                t1Fired  = true;
+                t1Pb7   ^= 0x80;
+            } else if (wraps & 1) {
+                t1Pb7 ^= 0x80;
+            }
+            ifr |= IRQ_T1;
         }
     }
     // Timer 2 counts down without reloading, and only flags the first time
@@ -159,6 +163,7 @@ void Via6522::write(uint8_t reg, uint8_t value)
             t1l     = static_cast<uint16_t>((t1l & 0x00ff) | (value << 8));
             t1c     = static_cast<int32_t>(t1l) + 1;
             t1Fired = false;
+            t1Pb7   = 0;
             ifr     = static_cast<uint8_t>(ifr & ~IRQ_T1);
             updateIrqFlag();
             break;
@@ -185,6 +190,8 @@ void Via6522::write(uint8_t reg, uint8_t value)
             sr = value;
             break;
         case REG_ACR:
+            // Handing PB7 to timer 1 starts it high.
+            if ((value & ~acr) & 0x80) t1Pb7 = 0x80;
             // Starting or stopping timer 2 takes a cycle: started, it shows
             // its value once more; stopped, it counts once more.
             if ((acr ^ value) & 0x20) {

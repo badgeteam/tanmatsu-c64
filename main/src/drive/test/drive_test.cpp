@@ -206,6 +206,18 @@ static void testViaTimerCounts()
     via.countTimers(4);
     CHECK((via.ifr & Via6522::IRQ_T1) != 0, "a load did not arm timer 1");
 
+    // PB7 as timer 1's output: a load takes it low, handing it to the timer
+    // takes it high, and each time the timer fires it turns over.
+    via.write(Via6522::REG_ACR, 0x00);
+    via.write(Via6522::REG_T1CL, 10);
+    via.write(Via6522::REG_T1CH, 0);
+    via.write(Via6522::REG_ACR, 0x80);  // one shot, PB7 out
+    CHECK((via.readPrb(0x00) & 0x80) != 0, "PB7 not high once timer 1 had it");
+    via.countTimers(13);
+    CHECK((via.readPrb(0x00) & 0x80) == 0, "PB7 did not turn over when timer 1 fired");
+    via.countTimers(40);
+    CHECK((via.readPrb(0x00) & 0x80) == 0, "PB7 turned over again in one shot mode");
+
     // Timer 2, counting pulses: loaded but standing.
     via.write(Via6522::REG_ACR, 0x20);
     via.write(Via6522::REG_T2CL, 0x34);
@@ -349,8 +361,8 @@ static void testDriveReadsBusState()
     lines.reset();
     drive.setLines(&lines);
 
-    // All of port B as inputs, so the pins show through.
-    drive.setMem(0x1802, 0x00);
+    // The drive's own outputs released, the rest of port B inputs.
+    setVia1PortB(drive, 0x1a, 0x00);
 
     uint8_t idle = drive.getMem(0x1800);
     CHECK((idle & 0x01) == 0, "DATA read as low on an idle bus");
@@ -364,6 +376,17 @@ static void testDriveReadsBusState()
     CHECK((busy & 0x01) != 0, "DATA low did not read as a one");
     CHECK((busy & 0x04) != 0, "CLK low did not read as a one");
     CHECK((busy & 0x80) != 0, "ATN low did not read as a one");
+
+    // Left as inputs, the output pins float high and read as ones, and the
+    // inverting drivers behind them pull DATA and CLK low: a drive whose
+    // DDRB is clear, as after a reset, holds the bus.
+    lines.c64Data = false;
+    lines.c64Clk  = false;
+    lines.c64Atn  = false;
+    drive.setMem(0x1802, 0x00);
+    uint8_t loose = drive.getMem(0x1800);
+    CHECK((loose & 0x1a) == 0x1a, "output pins read as inputs gave $%02x", loose & 0x1a);
+    CHECK(lines.dataLow() && lines.clkLow(), "a drive with DDRB clear left DATA or CLK released");
 }
 
 /* ------------------------------------------------------------ head/disk -- */
@@ -656,29 +679,35 @@ static void testStepperPhaseIsAbsolute()
     CHECK(drive.disk().currentHalfTrack() == 34, "stepping out from phase 2 did not reach track 17");
 }
 
+// The 1541 decodes only A15 and the bottom 13 address lines: below $8000
+// each 8K holds the RAM, VIA 1 and VIA 2, and $0800-$17FF holds nothing.
+// VICE, src/drive/iec/memiec.c; VICE testprogs drive/openbus.
 static void testDriveMemoryMap()
 {
-    printf("Drive: RAM mirrors, and the VIAs sit where the ROM expects\n");
+    printf("Drive: RAM and VIAs repeat every 8K, $0800-$17FF is empty\n");
     Drive1541 drive;
     IecLines  lines;
     drive.setLines(&lines);
 
     drive.setMem(0x0000, 0x42);
     CHECK(drive.getMem(0x0000) == 0x42, "RAM did not hold a byte");
-    // 2K of RAM appears again every 2K up to the VIAs.
-    CHECK(drive.getMem(0x0800) == 0x42, "RAM did not mirror at $0800");
-    CHECK(drive.getMem(0x1000) == 0x42, "RAM did not mirror at $1000");
+    CHECK(drive.getMem(0x2000) == 0x42, "RAM did not appear again at $2000");
+    CHECK(drive.getMem(0x6000) == 0x42, "RAM did not appear again at $6000");
+    drive.setMem(0x47ff, 0x99);
+    CHECK(drive.getMem(0x07ff) == 0x99, "a write to $47ff did not reach the top of RAM");
 
-    drive.setMem(0x07ff, 0x99);
-    CHECK(drive.getMem(0x0fff) == 0x99, "the top of RAM did not mirror");
+    // Nothing at $0800-$17FF: a write there changes no RAM.
+    drive.setMem(0x0800, 0x11);
+    drive.setMem(0x1000, 0x22);
+    CHECK(drive.getMem(0x0000) == 0x42, "a write to $0800 or $1000 reached the RAM");
 
-    // VIA 1 answers across its whole quarter, VIA 2 across the next.
+    // VIA 1 answers across its whole quarter, VIA 2 across the next, and
+    // both again in every 8K.
     drive.setMem(0x1803, 0x5a);  // DDRA
-    CHECK(drive.getMem(0x1803) == 0x5a, "VIA 1 DDRA did not read back");
     CHECK(drive.getMem(0x1903) == 0x5a, "VIA 1 did not mirror at $1903");
-
-    drive.setMem(0x1c03, 0x3c);
-    CHECK(drive.getMem(0x1c03) == 0x3c, "VIA 2 DDRA did not read back");
+    CHECK(drive.getMem(0x3803) == 0x5a, "VIA 1 did not appear again at $3803");
+    drive.setMem(0x5c03, 0x3c);
+    CHECK(drive.getMem(0x1c03) == 0x3c, "a write to $5c03 did not reach VIA 2");
     CHECK(drive.getMem(0x1d03) == 0x3c, "VIA 2 did not mirror at $1d03");
 
     // With no ROM the drive reports itself unusable rather than running wild.

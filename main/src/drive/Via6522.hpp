@@ -80,6 +80,8 @@ class Via6522 {
     // it came round.
     bool t1Fired = false;
     bool t2Fired = false;
+    // Timer 1's output on PB7, which port B reads back with ACR bit 7 set.
+    uint8_t t1Pb7 = 0x80;
 
     // Last level seen on CA1, so only an edge raises the flag.
     bool ca1 = false;
@@ -127,7 +129,9 @@ class Via6522 {
         // Output bits read back what was written, input bits read the pins.
         ifr = static_cast<uint8_t>(ifr & ~IRQ_CB1);
         updateIrqFlag();
-        return static_cast<uint8_t>((prb & ddrb) | (portBInput & ~ddrb));
+        uint8_t value = static_cast<uint8_t>((prb & ddrb) | (portBInput & ~ddrb));
+        if (acr & 0x80) value = static_cast<uint8_t>((value & 0x7f) | t1Pb7);
+        return value;
     }
 
    private:

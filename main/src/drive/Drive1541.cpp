@@ -73,8 +73,11 @@ void Drive1541::updateIecOutputs()
 {
     if (lines == nullptr) return;
 
-    // Only bits configured as outputs drive the bus.
-    uint8_t out = static_cast<uint8_t>(via1.prb & via1.ddrb);
+    // A pin left as an input floats high, as a one would, and the inverting
+    // driver after it pulls the line low: a drive with DDRB clear holds
+    // DATA and CLK down. VICE, src/drive/iec/via1d1541.c, which the VIA
+    // calls with PRB | ~DDRB; VICE testprogs drive/viavarious via10-14.
+    uint8_t out = static_cast<uint8_t>(via1.prb | ~via1.ddrb);
 
     bool clkOut  = (out & VIA1_CLK_OUT) != 0;
     bool dataOut = (out & VIA1_DATA_OUT) != 0;
@@ -135,7 +138,8 @@ void Drive1541::updateStepper(uint8_t portB)
 
 uint8_t Drive1541::readVia1(uint8_t reg)
 {
-    uint8_t input = 0;
+    // Read as inputs, the three output pins float high.
+    uint8_t input = VIA1_DATA_OUT | VIA1_CLK_OUT | VIA1_ATNA;
     if (lines != nullptr) {
         if (lines->dataLow()) input |= VIA1_DATA_IN;
         if (lines->clkLow()) input |= VIA1_CLK_IN;
@@ -144,7 +148,10 @@ uint8_t Drive1541::readVia1(uint8_t reg)
     // Port B bits 5 and 6 are the device address jumpers; both low is
     // device 8. Port B is also the serial bus, which the drive polls far
     // more than anything else, so it skips the register switch.
-    if ((reg & 0x0f) == Via6522::REG_PRB) return via1.readPrb(input);
+    if ((reg & 0x0f) == Via6522::REG_PRB) {
+        if (via1.acr & 0x80) syncTimers();  // PB7 is timer 1's
+        return via1.readPrb(input);
+    }
     // The flags only change at a line end, where countTimers() watches them;
     // anything else read might move between two trips round a spin.
     if ((spinState != SPIN_NONE) && ((reg & 0x0f) != Via6522::REG_IFR)) spinImpure();
@@ -175,8 +182,11 @@ uint8_t Drive1541::readVia2(uint8_t reg)
 
         case Via6522::REG_PRB: {
             // Sync is active low, and the write protect sense sits alongside.
-            uint8_t input = static_cast<uint8_t>(controller.writeProtectBit());
+            // The output pins, stepper, motor, LED and density, read as ones
+            // when left as inputs. VICE, src/drive/iecieee/via2d.c.
+            uint8_t input = static_cast<uint8_t>(controller.writeProtectBit() | 0x6f);
             if (!controller.syncFound()) input |= VIA2_SYNC;
+            if (via2.acr & 0x80) syncTimers();  // PB7 is timer 1's
             return via2.read(reg, 0xff, input);
         }
 
@@ -227,42 +237,57 @@ void Drive1541::writeVia2(uint8_t reg, uint8_t value)
     }
 }
 
+// The 1541 decodes A15 and the bottom 13 address lines only. The ROM fills
+// $8000-$FFFF, 16K twice. Below that each 8K holds the 2K of RAM at $0000,
+// VIA 1 at $1800 and VIA 2 at $1C00, and nothing at $0800-$17FF. VICE,
+// src/drive/iec/memiec.c; VICE testprogs drive/openbus checks it.
 uint8_t Drive1541::getMem(uint16_t addr)
 {
-    if (addr < 0x1800) {
-        // 2K of RAM, mirrored through the bottom of the map.
-        return ram[addr & (RAM_SIZE - 1)];
+    if (addr >= 0x8000) {
+        return (rom != nullptr) ? rom[addr & 0x3fff] : 0;
     }
-    if (addr < 0x1c00) {
-        return readVia1(static_cast<uint8_t>(addr & 0x0f));
+    uint16_t at = addr & 0x1fff;
+    if (at < 0x0800) {
+        return ram[at];
     }
-    if (addr < 0x2000) {
-        return readVia2(static_cast<uint8_t>(addr & 0x0f));
+    if (at >= 0x1c00) {
+        return readVia2(static_cast<uint8_t>(at & 0x0f));
     }
-    if (addr >= 0xc000 && rom != nullptr) {
-        return rom[addr - 0xc000];
+    if (at >= 0x1800) {
+        return readVia1(static_cast<uint8_t>(at & 0x0f));
     }
-    // Nothing is mapped in the middle of the drive's address space.
-    return 0;
+    // A read of nothing gets what was last on the bus: the high byte of the
+    // operand, read the cycle before; or, for an indexed read that crossed a
+    // page, the byte its dummy read one page lower fetched.
+    uint8_t col     = curopcode & 0x1f;
+    bool    indexed = (col == 0x11) || (col == 0x13) || (col == 0x19) || (col == 0x1b) || (col >= 0x1c);
+    if (indexed && pagecrossed) {
+        uint16_t first = static_cast<uint16_t>(at - 0x100);
+        if (first < 0x0800) return ram[first];
+    }
+    return operandHigh();
 }
 
 void Drive1541::setMem(uint16_t addr, uint8_t val)
 {
+    uint16_t at = addr & 0x1fff;
+    bool     inRam = (addr < 0x8000) && (at < 0x0800);
     // A spin may store, as long as what it stores is there already.
-    if ((spinState != SPIN_NONE) && ((addr >= 0x1800) || (ram[addr & (RAM_SIZE - 1)] != val))) spinImpure();
-    if (addr < 0x1800) {
-        ram[addr & (RAM_SIZE - 1)] = val;
+    if ((spinState != SPIN_NONE) && (!inRam || (ram[at] != val))) spinImpure();
+    if (addr >= 0x8000) return;  // ROM
+    if (inRam) {
+        ram[at] = val;
         return;
     }
-    if (addr < 0x1c00) {
-        writeVia1(static_cast<uint8_t>(addr & 0x0f), val);
+    if (at >= 0x1c00) {
+        writeVia2(static_cast<uint8_t>(at & 0x0f), val);
         return;
     }
-    if (addr < 0x2000) {
-        writeVia2(static_cast<uint8_t>(addr & 0x0f), val);
+    if (at >= 0x1800) {
+        writeVia1(static_cast<uint8_t>(at & 0x0f), val);
         return;
     }
-    // ROM and unmapped space ignore writes.
+    // Nothing else takes a write.
 }
 
 // A timer read or written part way through a line sees the cycles the drive
