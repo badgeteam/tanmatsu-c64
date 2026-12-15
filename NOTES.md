@@ -160,6 +160,47 @@ into the Tanmatsu skills.
   Source: `CLAUDE.md`, "Colors by Lethargy". Badge: yes, the same jam.
   Belongs: port-game `diagnostics.md` (reference emulators).
 
+## Overnight 2026-12-15: accuracy work, all local, nothing pushed
+
+The human was away; the rule for the night was to commit locally and leave
+pushes, releases and deletes for them. Three local branches, from
+origin/main 456261a:
+
+- `port-ram` (01d157d): a write to $00 or $01 stores the VIC's bus byte in
+  the RAM under the 6510 port. Fixes VICE testprogs `ram0001/test1` and
+  `fuxxortest/ef2-inst4a`. The gates change only in RAM $0000; the
+  screenshots are identical. New gate hashes are in
+  `~/Projects/c64-konsool-harness/gates/expected.txt`.
+- `iec-tie` (0cc2e0f): the drive sees a C64 write to $dd00 only from the
+  cycle after it. Fixes `drive/selftest`. kloten and The Lab end on the
+  same scenes a little later; their hashes are noted in expected.txt.
+- `via-timers` (on top of `iec-tie`): the drive's VIA timers counted to the
+  cycle, the drive's memory map and port pins as the 1541 wires them, PB7
+  as timer 1's output. The drive testprogs go from 2 to 16 of 24 passing.
+  Callgrind over 1500 frames of kloten loading: 3.826G host instructions on
+  `iec-tie`, 3.912G here, +2.2%.
+
+The testprogs runner now runs the `drive/` tests with the true drive and a
+blank .d64 (`testprogs/run.py`). A new baseline for main is
+`testprogs/baseline-456261a.tsv`.
+
+Drive tests still failing, on purpose:
+- `viavarious/via10-2` to `via14-2`: only the write protect bit differs. A
+  .d64 is mounted read-only (`D64Disk::writable()` returns false), so the
+  drive senses a protected disk. Disk writing is a separate feature.
+- `via20`, `via21`: timer 2 as an 8-bit counter under the shift register.
+  No 1541 software is known to use it.
+- `interrupts/timera`: 3 cycles short per interrupt; its readme says the
+  result depends on the drive mechanism.
+
+Questions for the human:
+1. None of the three branches has been on the badge. Can they be badge
+   checked (The Lab, EoD, Mojo, a .prg) and then go up as pull requests?
+   `iec-tie` and `via-timers` belong in one pull request, `port-ram` in
+   another.
+2. Is the +2.2% host cost of `via-timers` acceptable? It is the price of
+   reading the timers and taking timer interrupts at the right cycle.
+
 ## Where we are (2026-12-12, end of day)
 
 - Released v0.0.12 (PR #21: SID sound, no tearing or flicker, auto-RUN, Fn+F1,
