@@ -901,7 +901,7 @@ void CPUC64::setMem(uint16_t addr, uint8_t val) {
         else if (addr <= 0xddff) {
             uint8_t ciaidx = (addr - 0xdd00) % 0x10;
             if ((ciaidx == 0x00) || (ciaidx == 0x02)) {
-                syncDrive(writeCycleOffset());
+                syncDrive(writeCycleOffset() + 1);
             }
             if (ciaidx == 0x00) {
                 cia2.ciaReg[ciaidx] = val;

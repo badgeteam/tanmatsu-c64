@@ -61,9 +61,13 @@ class Via6522 {
     uint8_t  ddra = 0;
     uint8_t  prb  = 0;
     uint8_t  ddrb = 0;
-    uint16_t t1c  = 0;
+    // The counters, as the chip shows them. Timer 1 goes N, N-1, ... 0, then
+    // shows $FFFF for a cycle, which t1c holds as -1, and then N again from
+    // the latch. A write is seen from the next cycle, so a load sets the
+    // counter one above what is written. Timer 2 can then be $10000.
+    int32_t  t1c  = 0;
     uint16_t t1l  = 0;
-    uint16_t t2c  = 0;
+    uint32_t t2c  = 0;
     uint8_t  t2ll = 0;
     uint8_t  sr   = 0;
     uint8_t  acr  = 0;
@@ -75,6 +79,9 @@ class Via6522 {
     // keeps running and wraps, so without this it would flag again every time
     // it came round.
     bool t1Fired = false;
+    bool t2Fired = false;
+    // Timer 1's output on PB7, which port B reads back with ACR bit 7 set.
+    uint8_t t1Pb7 = 0x80;
 
     // Last level seen on CA1, so only an edge raises the flag.
     bool ca1 = false;
@@ -90,6 +97,17 @@ class Via6522 {
     // Runs both timers for `cycles`, raising their interrupt flags. Timer 1
     // reloads by itself in free running mode.
     void countTimers(unsigned int cycles);
+
+    // Cycles until a timer next raises its flag, or 0xffffffff if none will.
+    uint32_t cyclesToFlag() const
+    {
+        uint32_t next = 0xffffffffu;
+        if (!t1Fired) {
+            next = (t1c >= 0) ? static_cast<uint32_t>(t1c) + 1 : static_cast<uint32_t>(t1l) + 2;
+        }
+        if (((acr & 0x20) == 0) && !t2Fired && (t2c + 1 < next)) next = t2c + 1;
+        return next;
+    }
 
     // True when an enabled interrupt source is asserted.
     bool irqAsserted() const
@@ -111,7 +129,9 @@ class Via6522 {
         // Output bits read back what was written, input bits read the pins.
         ifr = static_cast<uint8_t>(ifr & ~IRQ_CB1);
         updateIrqFlag();
-        return static_cast<uint8_t>((prb & ddrb) | (portBInput & ~ddrb));
+        uint8_t value = static_cast<uint8_t>((prb & ddrb) | (portBInput & ~ddrb));
+        if (acr & 0x80) value = static_cast<uint8_t>((value & 0x7f) | t1Pb7);
+        return value;
     }
 
    private:

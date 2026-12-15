@@ -295,6 +295,9 @@ private:
 
 
 protected:
+  // The high byte of the last operand address read, which is what a read
+  // of nothing finds still on the bus.
+  uint8_t operandHigh() const { return zh; }
   // 1 when the last indexed address mode carried the index into the high
   // byte. Read instructions in those modes spend an extra cycle when it does,
   // because the chip has to redo the read with the corrected high byte.

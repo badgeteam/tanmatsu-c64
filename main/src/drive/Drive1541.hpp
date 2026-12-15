@@ -33,7 +33,7 @@
 // the SD card at start up and the drive stays disabled when it is missing.
 class Drive1541 : public CPU6502 {
    public:
-    static const unsigned int RAM_SIZE = 0x0800;  // 2K, mirrored up to $17FF
+    static const unsigned int RAM_SIZE = 0x0800;  // 2K, repeated every 8K below $8000
     static const unsigned int ROM_SIZE = 0x4000;  // 16K at $C000
 
    private:
@@ -153,7 +153,7 @@ class Drive1541 : public CPU6502 {
     }
     void spinBegin();
     void spinTrack(unsigned int used);
-    int  spinSkip(int debt);
+    int  spinSkip(int owed);
 
     void updateIecOutputs();
     void updateStepper(uint8_t portB);
@@ -180,12 +180,44 @@ class Drive1541 : public CPU6502 {
     // time, so those two are read here directly, without the virtual call.
     uint8_t fetchOpcode(uint16_t addr)
     {
-        if (addr >= 0xc000) return rom[addr - 0xc000];  // romLoaded, so rom is set
-        if (addr < 0x1800) return ram[addr & (RAM_SIZE - 1)];
+        if (addr >= 0x8000) return rom[addr & 0x3fff];  // romLoaded, so rom is set
+        if (addr < 0x0800) return ram[addr];
         return Drive1541::getMem(addr);
     }
 
     uint8_t readVia1(uint8_t reg);
+    // The drive's own clock, in cycles it has run: `clk` up to the end of the
+    // last instruction, `opStart` where the one running began. The timers
+    // have been counted up to `viaClk`, and are due up to `dueClk` by the
+    // last line end. Wrapping does no harm, only differences are used.
+    uint32_t clk = 0, opStart = 0, viaClk = 0, dueClk = 0;
+    // The drive cycle at which a timer next raises a flag. Each instruction
+    // brings the timers up to date once it is reached, so an interrupt comes
+    // on time and not at the next line end.
+    uint32_t flagClk = 0;
+    // Brings both VIAs' timers up to drive cycle `t`, if they are behind it.
+    void syncTimersTo(uint32_t t);
+    void updateFlagClk()
+    {
+        uint32_t next = via1.cyclesToFlag();
+        uint32_t two  = via2.cyclesToFlag();
+        if (two < next) next = two;
+        flagClk = viaClk + ((next > 0x40000000u) ? 0x40000000u : next);
+    }
+    // Before a timer register is read or written: up to the cycle of the
+    // access, the last of the instruction's.
+    void syncTimers()
+    {
+        syncTimersTo(opStart + baseCycles(curopcode) - 1);
+    }
+    // The timer registers; the ACR, which starts and stops timer 2 and sets
+    // how timer 1 runs; and the flags the timers raise.
+    static bool isTimerReg(uint8_t reg)
+    {
+        reg &= 0x0f;
+        return ((reg >= Via6522::REG_T1CL) && (reg <= Via6522::REG_T2CH)) || (reg == Via6522::REG_ACR) ||
+               (reg == Via6522::REG_IFR);
+    }
     uint8_t readVia2(uint8_t reg);
     void    writeVia1(uint8_t reg, uint8_t value);
     void    writeVia2(uint8_t reg, uint8_t value);
@@ -231,7 +263,9 @@ class Drive1541 : public CPU6502 {
     void reset();
 
     // Runs timers even while the drive is parked, so a pending interrupt
-    // still arrives on time.
+    // still arrives on time. Called at each line end with the cycles the
+    // drive was due in it; what an access in the line counted already
+    // (syncTimers()) is not counted again.
     void countTimers(unsigned int cycles);
 
     // Executes instructions until `cycles` is used up. Returns the number of
