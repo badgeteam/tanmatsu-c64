@@ -160,7 +160,7 @@ into the Tanmatsu skills.
   Source: `CLAUDE.md`, "Colors by Lethargy". Badge: yes, the same jam.
   Belongs: port-game `diagnostics.md` (reference emulators).
 
-## Overnight 2026-12-15: accuracy work, all local, nothing pushed
+## 2026-12-15: drive and port accuracy (overnight work)
 
 The human was away; the rule for the night was to commit locally and leave
 pushes, releases and deletes for them. Three local branches, from
@@ -199,13 +199,14 @@ unattended for 150 s at 01:31: emulated fps 49/50/51 (min/avg/max), SID
 48.9 and one second at 39. That build is now in AppFS and in
 /sd/apps/nl.ranzbak.c64, as version 17, in place of the 0.0.17 release.
 
-Questions for the human:
-1. Only The Lab has been run on the badge, and only `via-timers`. Can EoD,
-   Mojo and a .prg be checked by eye, and `port-ram` too, before these go
-   up as pull requests? `iec-tie` and `via-timers` belong in one pull
-   request, `port-ram` in another.
-2. Is the +2.2% host cost of `via-timers` acceptable? It is the price of
-   reading the timers and taking timer interrupts at the right cycle.
+In the morning the human checked the same build on the badge: Edge of
+Disgrace loads, Paperboy (.prg) plays, Mojo loads from the SD card. Mojo
+from the USB stick gave `?FILE NOT FOUND`; on the host all three builds load
+it, so that is the USB path, as on 12-12 when EoD needed the stick
+re-inserted. Not investigated yet. The human agreed to the pull requests:
+`iec-tie` and `via-timers` in one, `port-ram` in another, which was not run
+on the badge (it changes only RAM $00/$01; the gate screenshots are
+identical).
 
 ## Where we are (2026-12-12, end of day)
 
