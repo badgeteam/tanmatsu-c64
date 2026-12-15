@@ -34,35 +34,41 @@ void Via6522::setCa1(bool level)
 
 void Via6522::countTimers(unsigned int cycles)
 {
-    // Timer 1. In free running mode it reloads from the latch and keeps
-    // going; in one shot mode it only raises its flag the first time.
-    if (t1c <= cycles) {
-        bool freeRunning = (acr & 0x40) != 0;
-        if (freeRunning) {
-            uint16_t period = static_cast<uint16_t>(t1l + 1);
-            if (period == 0) period = 1;
-            unsigned int overshoot  = cycles - t1c;
-            t1c                     = static_cast<uint16_t>(period - (overshoot % period));
-            ifr                    |= IRQ_T1;
-        } else {
-            t1c = static_cast<uint16_t>(t1c - cycles);
-            // One shot: the counter carries on wrapping, but the flag is only
-            // raised the first time round.
-            if (!t1Fired) {
-                t1Fired  = true;
-                ifr     |= IRQ_T1;
-            }
-        }
+    // Timer 1 reloads from the latch after it has shown $FFFF, in one shot
+    // mode as well as free running: a full turn is the latch plus 2 cycles.
+    // The flag goes up as it reaches $FFFF; in one shot mode only the first
+    // time after a load. VICE, src/core/viacore.c, viacore_t1(); Copyright
+    // (C) the VICE team, GPL v2 or later.
+    if (static_cast<int64_t>(t1c) - static_cast<int64_t>(cycles) >= 0) {
+        t1c -= static_cast<int32_t>(cycles);
     } else {
-        t1c = static_cast<uint16_t>(t1c - cycles);
+        // Cycles from showing $FFFF; 0 is $FFFF itself, 1 the latch.
+        uint32_t past   = cycles - static_cast<uint32_t>(t1c + 1);
+        uint32_t period = static_cast<uint32_t>(t1l) + 2;
+        bool     wrap   = t1c >= 0;  // it reaches $FFFF in these cycles
+        if (past == 0) {
+            t1c = -1;
+        } else {
+            wrap = wrap || (past >= period);
+            t1c  = static_cast<int32_t>(t1l) - static_cast<int32_t>((past - 1) % period);
+        }
+        // A load arms it; one shot mode disarms it as it fires, and setting
+        // free running mode afterwards does not arm it again. VICE's t1zero.
+        if (wrap && !t1Fired) {
+            t1Fired  = (acr & 0x40) == 0;
+            ifr     |= IRQ_T1;
+        }
     }
-
-    // Timer 2 always counts down and only flags once per load.
-    if (t2c <= cycles) {
-        ifr |= IRQ_T2;
+    // Timer 2 counts down without reloading, and only flags the first time
+    // it reaches $FFFF after a load. With ACR bit 5 set it counts pulses on
+    // PB6 instead, which nothing in the 1541 drives, so it stands still.
+    if ((acr & 0x20) == 0) {
+        if ((t2c < cycles) && !t2Fired) {
+            t2Fired  = true;
+            ifr     |= IRQ_T2;
+        }
+        t2c = (t2c - cycles) & 0xffff;
     }
-    t2c = static_cast<uint16_t>(t2c - cycles);
-
     updateIrqFlag();
 }
 
@@ -91,7 +97,7 @@ uint8_t Via6522::read(uint8_t reg, uint8_t portAInput, uint8_t portBInput)
             updateIrqFlag();
             return static_cast<uint8_t>(t1c & 0xff);
         case REG_T1CH:
-            return static_cast<uint8_t>(t1c >> 8);
+            return static_cast<uint8_t>((t1c >> 8) & 0xff);
         case REG_T1LL:
             return static_cast<uint8_t>(t1l & 0xff);
         case REG_T1LH:
@@ -102,7 +108,7 @@ uint8_t Via6522::read(uint8_t reg, uint8_t portAInput, uint8_t portBInput)
             updateIrqFlag();
             return static_cast<uint8_t>(t2c & 0xff);
         case REG_T2CH:
-            return static_cast<uint8_t>(t2c >> 8);
+            return static_cast<uint8_t>((t2c >> 8) & 0xff);
 
         case REG_SR:
             return sr;
@@ -151,7 +157,7 @@ void Via6522::write(uint8_t reg, uint8_t value)
             // Writing the high byte loads the counter from the latch and
             // clears the pending interrupt.
             t1l     = static_cast<uint16_t>((t1l & 0x00ff) | (value << 8));
-            t1c     = t1l;
+            t1c     = static_cast<int32_t>(t1l) + 1;
             t1Fired = false;
             ifr     = static_cast<uint8_t>(ifr & ~IRQ_T1);
             updateIrqFlag();
@@ -168,8 +174,10 @@ void Via6522::write(uint8_t reg, uint8_t value)
             break;
 
         case REG_T2CH:
-            t2c = static_cast<uint16_t>((value << 8) | t2ll);
-            ifr = static_cast<uint8_t>(ifr & ~IRQ_T2);
+            // In pulse counting mode the counter is loaded but stands.
+            t2c     = static_cast<uint32_t>((value << 8) | t2ll) + (((acr & 0x20) == 0) ? 1 : 0);
+            t2Fired = false;
+            ifr     = static_cast<uint8_t>(ifr & ~IRQ_T2);
             updateIrqFlag();
             break;
 
@@ -177,6 +185,12 @@ void Via6522::write(uint8_t reg, uint8_t value)
             sr = value;
             break;
         case REG_ACR:
+            // Starting or stopping timer 2 takes a cycle: started, it shows
+            // its value once more; stopped, it counts once more.
+            if ((acr ^ value) & 0x20) {
+                uint32_t now = t2c & 0xffff;
+                t2c          = (value & 0x20) ? ((now - 1) & 0xffff) : (now + 1);
+            }
             acr = value;
             break;
         case REG_PCR:

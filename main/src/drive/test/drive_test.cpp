@@ -171,6 +171,71 @@ static void testViaTimer1OneShotFiresOnce()
     CHECK((via.ifr & Via6522::IRQ_T1) != 0, "reloading did not re-arm the timer");
 }
 
+// What the counters show cycle by cycle, as VICE has it (src/core/viacore.c)
+// and VICE testprogs drive/viavarious check: a load is seen from the next
+// cycle; timer 1 goes on through 0 to $FFFF and then reloads from the latch,
+// in one shot mode too; timer 2 stands still while ACR bit 5 has it counting
+// PB6 pulses, and starting it again takes a cycle.
+static void testViaTimerCounts()
+{
+    printf("VIA: the timers count the way the chip does, cycle by cycle\n");
+    Via6522 via;
+    via.reset();
+    // The counters as the registers show them; reading T1CL or T2CL would
+    // clear the flags this also checks.
+    auto t1 = [&]() { return static_cast<int>(via.t1c & 0xffff); };
+    auto t2 = [&]() { return static_cast<int>(via.t2c & 0xffff); };
+
+    via.write(Via6522::REG_ACR, 0x00);  // one shot
+    via.write(Via6522::REG_T1CL, 2);
+    via.write(Via6522::REG_T1CH, 0);
+    const int want[] = {2, 1, 0, 0xffff, 2, 1, 0, 0xffff, 2};
+    for (int i = 0; i < 9; i++) {
+        via.countTimers(1);
+        CHECK(t1() == want[i], "timer 1, cycle %d after the load, showed $%04x, not $%04x", i + 1, t1(), want[i]);
+    }
+    CHECK((via.ifr & Via6522::IRQ_T1) != 0, "timer 1 did not flag on reaching $ffff");
+
+    // Acknowledged, then switched to free running: it stays quiet until a
+    // write to the high byte arms it again.
+    via.read(Via6522::REG_T1CL, 0, 0);
+    via.write(Via6522::REG_ACR, 0x40);
+    via.countTimers(20);
+    CHECK((via.ifr & Via6522::IRQ_T1) == 0, "free running mode re-armed a one shot timer that had fired");
+    via.write(Via6522::REG_T1CH, 0);
+    via.countTimers(4);
+    CHECK((via.ifr & Via6522::IRQ_T1) != 0, "a load did not arm timer 1");
+
+    // Timer 2, counting pulses: loaded but standing.
+    via.write(Via6522::REG_ACR, 0x20);
+    via.write(Via6522::REG_T2CL, 0x34);
+    via.write(Via6522::REG_T2CH, 0x12);
+    via.countTimers(100);
+    CHECK(t2() == 0x1234, "timer 2 counted while counting pulses: $%04x", t2());
+    // Started: it shows the same value for one more cycle, then counts.
+    via.write(Via6522::REG_ACR, 0x00);
+    via.countTimers(1);
+    CHECK(t2() == 0x1234, "timer 2 counted in the cycle it was started: $%04x", t2());
+    via.countTimers(1);
+    CHECK(t2() == 0x1233, "timer 2 did not count once started: $%04x", t2());
+    // Stopped: it counts once more, then stands.
+    via.write(Via6522::REG_ACR, 0x20);
+    via.countTimers(10);
+    CHECK(t2() == 0x1232, "timer 2 did not stop a cycle after: $%04x", t2());
+
+    // In timer mode it flags once, on reaching $FFFF, and not on wrapping.
+    via.write(Via6522::REG_ACR, 0x00);
+    via.write(Via6522::REG_T2CL, 3);
+    via.write(Via6522::REG_T2CH, 0);
+    via.countTimers(4);
+    CHECK((via.ifr & Via6522::IRQ_T2) == 0, "timer 2 flagged at 0");
+    via.countTimers(1);
+    CHECK((via.ifr & Via6522::IRQ_T2) != 0, "timer 2 did not flag at $ffff");
+    via.read(Via6522::REG_T2CL, 0, 0);
+    via.countTimers(70000);
+    CHECK((via.ifr & Via6522::IRQ_T2) == 0, "timer 2 flagged again on wrapping");
+}
+
 static void testViaInterruptGating()
 {
     printf("VIA: an interrupt only asserts once it is enabled\n");
@@ -1148,6 +1213,7 @@ int main()
     testViaPorts();
     testViaTimer1();
     testViaTimer1OneShotFiresOnce();
+    testViaTimerCounts();
     testViaInterruptGating();
     testLinesAreWiredAnd();
     testAtnAcknowledgeGate();

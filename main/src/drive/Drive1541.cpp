@@ -49,6 +49,11 @@ void Drive1541::reset()
     cpuhalted        = false;
     spinState        = SPIN_NONE;
     spinCooldown     = 0;
+    clk              = 0;
+    opStart          = 0;
+    viaClk           = 0;
+    dueClk           = 0;
+    updateFlagClk();
 
     if (lines != nullptr) {
         lines->driveClk  = false;
@@ -143,6 +148,7 @@ uint8_t Drive1541::readVia1(uint8_t reg)
     // The flags only change at a line end, where countTimers() watches them;
     // anything else read might move between two trips round a spin.
     if ((spinState != SPIN_NONE) && ((reg & 0x0f) != Via6522::REG_IFR)) spinImpure();
+    if (isTimerReg(reg)) syncTimers();
     return via1.read(reg, 0xff, input);
 }
 
@@ -175,13 +181,17 @@ uint8_t Drive1541::readVia2(uint8_t reg)
         }
 
         default:
+            if (isTimerReg(reg)) syncTimers();
             return via2.read(reg, 0xff, 0xff);
     }
 }
 
 void Drive1541::writeVia1(uint8_t reg, uint8_t value)
 {
+    bool timer = isTimerReg(reg);
+    if (timer) syncTimers();
     via1.write(reg, value);
+    if (timer) updateFlagClk();
     uint8_t r = reg & 0x0f;
     if (r == Via6522::REG_PRB || r == Via6522::REG_DDRB) {
         updateIecOutputs();
@@ -199,7 +209,10 @@ void Drive1541::writeVia2(uint8_t reg, uint8_t value)
         controller.writeGcrByte(value);
     }
 
+    bool timer = isTimerReg(reg);
+    if (timer) syncTimers();
     via2.write(reg, value);
+    if (timer) updateFlagClk();
 
     if (r == Via6522::REG_PRB || r == Via6522::REG_DDRB) {
         updateStepper(static_cast<uint8_t>(via2.prb | ~via2.ddrb));
@@ -252,12 +265,29 @@ void Drive1541::setMem(uint16_t addr, uint8_t val)
     // ROM and unmapped space ignore writes.
 }
 
+// A timer read or written part way through a line sees the cycles the drive
+// has run so far in it, not the count at the line's start; and a write there
+// does not have the whole line counted off the value it loads at the end of
+// it. VICE testprogs drive/viavarious read the timers in tight loops.
+void Drive1541::syncTimersTo(uint32_t t)
+{
+    int32_t behind = static_cast<int32_t>(t - viaClk);
+    if (behind <= 0) return;
+    viaClk = t;
+    via1.countTimers(static_cast<unsigned int>(behind));
+    via2.countTimers(static_cast<unsigned int>(behind));
+    updateFlagClk();
+}
+
 void Drive1541::countTimers(unsigned int cycles)
 {
     uint8_t ifr1 = via1.ifr;
     uint8_t ifr2 = via2.ifr;
-    via1.countTimers(cycles);
-    via2.countTimers(cycles);
+    // Up to where the drive has run, which may be an instruction short of or
+    // past the line end; its next access, or the next line end, counts the
+    // rest. Only a drive with nothing to run follows the line.
+    dueClk += cycles;
+    syncTimersTo((romLoaded && !cpuhalted) ? clk : dueClk);
     // A spin reads the flags, and may be waiting for this very one.
     if ((via1.ifr != ifr1) || (via2.ifr != ifr2)) spinBreak();
 }
@@ -275,6 +305,14 @@ unsigned int Drive1541::stepInstruction()
     // seven cycles of its own and the head has to turn for those too.
     uint8_t before = numofcycles;
 
+    // A timer raising its flag now, not at the line end.
+    if (static_cast<int32_t>(clk - flagClk) >= 0) {
+        uint8_t ifr1 = via1.ifr;
+        uint8_t ifr2 = via2.ifr;
+        syncTimersTo(clk);
+        if ((via1.ifr != ifr1) || (via2.ifr != ifr2)) spinBreak();
+    }
+
     // An interrupt from either VIA wakes the drive.
     if (!iflag && (via1.irqAsserted() || via2.irqAsserted())) {
         spinImpure();
@@ -282,6 +320,7 @@ unsigned int Drive1541::stepInstruction()
     }
 
     uint16_t at = pc;
+    opStart     = clk + static_cast<uint8_t>(numofcycles - before);
     uint8_t  op = fetchOpcode(pc++);
     execute(op);
     if (spinState == SPIN_PROBE) {
@@ -292,6 +331,7 @@ unsigned int Drive1541::stepInstruction()
     }
     uint8_t used = static_cast<uint8_t>(numofcycles - before);
     if (used == 0) used = 1;
+    clk += used;
 
     countByteReady(used);
 
@@ -389,14 +429,21 @@ bool Drive1541::spinVSafe() const
 // with the registers it had there. Returns what is left, zero or below; or,
 // if the drive is not as the probe saw it there, ends the spin and returns
 // the debt unchanged.
-int Drive1541::spinSkip(int debt)
+int Drive1541::spinSkip(int owed)
 {
     unsigned int from = 0;
     while ((from < spinSteps) && (spinPoints[from].pc != pc)) from++;
     if ((from == spinSteps) || !spinSame(spinPoints[from])) {
         spinState = SPIN_NONE;
-        return debt;
+        return owed;
     }
+
+    // Not past a timer raising its flag: the trip may read it, or take the
+    // interrupt. Short of it by the longest instruction, the rest is stepped.
+    int room = static_cast<int32_t>(flagClk - clk) - 8;
+    if (room <= 0) return owed;
+    int debt  = (owed < room) ? owed : room;
+    int extra = owed - debt;
 
     // Counted from the top of the trip, the drive stops at the first
     // instruction boundary at or past `target`.
@@ -427,9 +474,10 @@ int Drive1541::spinSkip(int debt)
 
     // Only the difference is used, so wrapping does no harm.
     numofcycles = static_cast<uint8_t>(numofcycles + cycles);
+    clk += cycles;
     if (spinFlagMask == 0xff) {
         countByteReady(cycles);
-        return debt - static_cast<int>(cycles);
+        return debt - static_cast<int>(cycles) + extra;
     }
 
     // The SO gate is open. V is what the last BIT or CLV before `to` left,
@@ -452,7 +500,7 @@ int Drive1541::spinSkip(int debt)
         vflag = vBefore;
         countByteReady(cycles);
     }
-    return debt - static_cast<int>(cycles);
+    return debt - static_cast<int>(cycles) + extra;
 }
 
 // The head shifts a bit at a time and the controller pulses BYTE READY on

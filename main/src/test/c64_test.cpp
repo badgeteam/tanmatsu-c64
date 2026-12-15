@@ -1204,11 +1204,11 @@ static void testDriveClock()
     unsigned passes = cpu.drive.getMem(0x00) | (cpu.drive.getMem(0x01) << 8);
     unsigned ran    = 8 + passes * 8 + (passes / 256) * 7;
     CHECK((ran > 19950 - 24) && (ran < 19950 + 16), "the drive ran %u cycles in a frame, not 19950", ran);
-    // Timer 1 started from $ffff. The timers are brought up to date at the
-    // end of each line, so it counted the whole of the first one.
+    // Timer 1 started from $ffff when the store loaded it, 8 cycles in, and
+    // counts the drive's cycles from there.
     unsigned left    = cpu.drive.getMem(0x1804) | (cpu.drive.getMem(0x1805) << 8);
     unsigned counted = 0xffff - left;
-    CHECK((counted > 19950 - 8) && (counted < 19950 + 8), "the drive's timer counted %u cycles in a frame, not 19950",
+    CHECK((counted > 19942 - 8) && (counted < 19942 + 8), "the drive's timer counted %u cycles in a frame, not 19942",
           counted);
     cpu.disableTrueDrive();
 }
