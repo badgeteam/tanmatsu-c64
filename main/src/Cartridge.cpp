@@ -37,6 +37,7 @@ bool Cartridge::supported(uint16_t type)
 {
     switch (type) {
         case CrtImage::TYPE_NORMAL:
+        case CrtImage::TYPE_KCS_POWER:
         case CrtImage::TYPE_SIMONS_BASIC:
         case CrtImage::TYPE_OCEAN:
         case CrtImage::TYPE_FUNPLAY:
@@ -55,6 +56,8 @@ const char* Cartridge::typeName(uint16_t type)
     switch (type) {
         case CrtImage::TYPE_NORMAL:
             return "Normal cartridge";
+        case CrtImage::TYPE_KCS_POWER:
+            return "KCS Power Cartridge";
         case CrtImage::TYPE_SIMONS_BASIC:
             return "Simons' BASIC";
         case CrtImage::TYPE_OCEAN:
@@ -104,7 +107,13 @@ bool Cartridge::load(const CrtImage& image)
         return false;
     }
     cartName = image.name();
-    memset(efRam, 0, sizeof(efRam));
+    memset(ram, 0, sizeof(ram));
+    if (hwType == CrtImage::TYPE_KCS_POWER) {
+        // Static RAM at power on, in VICE's pattern for it: $ff $00 $00 $ff.
+        for (unsigned i = 0; i < sizeof(ram); i++) {
+            ram[i] = ((i + 1) & 2) ? 0x00 : 0xff;
+        }
+    }
     reset();
     return true;
 }
@@ -132,6 +141,7 @@ bool Cartridge::place(const CrtImage& image)
                 bank = 0;
                 ok   = (low && (c.size <= 2 * BANK_SIZE)) || ((c.loadAddr == 0xa000) && at8k) || (c.loadAddr >= 0xe000);
                 break;
+            case CrtImage::TYPE_KCS_POWER:
             case CrtImage::TYPE_SIMONS_BASIC:
                 bank = 0;
                 ok   = (low || (c.loadAddr == 0xa000)) && at8k;
@@ -169,6 +179,7 @@ bool Cartridge::place(const CrtImage& image)
     romlBanks = lastBank + 1;
     switch (hwType) {
         case CrtImage::TYPE_NORMAL:
+        case CrtImage::TYPE_KCS_POWER:
         case CrtImage::TYPE_SIMONS_BASIC:
             romhBanks = 1;
             break;
@@ -202,6 +213,7 @@ bool Cartridge::place(const CrtImage& image)
         size_t   lowLen = (c.size < BANK_SIZE) ? c.size : BANK_SIZE;
         switch (hwType) {
             case CrtImage::TYPE_NORMAL:
+            case CrtImage::TYPE_KCS_POWER:
             case CrtImage::TYPE_SIMONS_BASIC:
             case CrtImage::TYPE_EASYFLASH:
                 if (hwType != CrtImage::TYPE_EASYFLASH) {
@@ -273,9 +285,10 @@ void Cartridge::setBanks(unsigned roml, unsigned romh)
     // $a000 by selecting them.
     uint8_t* h = (hwType == CrtImage::TYPE_OCEAN) ? l : romhBank(romh);
     if ((l != romlNow) || (h != romhNow)) {
-        romlNow = l;
-        romhNow = h;
-        changed = true;
+        romlNow   = l;
+        romhNow   = h;
+        changed   = true;
+        bankMoved = true;
     }
 }
 
@@ -306,6 +319,12 @@ void Cartridge::reset()
             setMode(MODE_16K);
             setBanks(0, 0);
             break;
+        case CrtImage::TYPE_KCS_POWER:
+            // The reset line clears the latch. The RAM keeps what it holds.
+            setMode(MODE_16K);
+            kcsBefore = 0;
+            setBanks(0, 0);
+            break;
         case CrtImage::TYPE_OCEAN:
             setMode(oceanMode);
             ioWrite(0xde00, 0);
@@ -328,6 +347,23 @@ void Cartridge::reset()
             break;
     }
     changed = true;
+}
+
+// The KCS Power Cartridge has no register but a latch, which takes a new mode
+// from the access itself at every access to I/O 1: GAME from whether it is a
+// write, EXROM from address bit 1. The latch keeps the mode it had before as
+// well, and shows it in bits 7 and 6 of $df80 (see ioRead()).
+void Cartridge::kcsSwitch(Mode mode)
+{
+    kcsBefore = static_cast<uint8_t>((gameLow ? 0 : 0x80) | (exromLow ? 0 : 0x40));
+    setMode(mode);
+}
+
+void Cartridge::freeze()
+{
+    if (hwType == CrtImage::TYPE_KCS_POWER) {
+        kcsSwitch(MODE_ULTIMAX);
+    }
 }
 
 // EasyFlash's $de02 picks the mode from its low three bits: GAME, EXROM and
@@ -382,7 +418,14 @@ void Cartridge::ioWrite(uint16_t addr, uint8_t value)
                     setBanks(bank, bank);
                 }
             } else {
-                efRam[addr & 0xff] = value;
+                ram[addr & 0xff] = value;
+            }
+            break;
+        case CrtImage::TYPE_KCS_POWER:
+            if (io1) {
+                kcsSwitch((addr & 2) ? MODE_ULTIMAX : MODE_16K);
+            } else if (!(addr & 0x80)) {
+                ram[addr & 0x7f] = value;
             }
             break;
         default:
@@ -390,7 +433,7 @@ void Cartridge::ioWrite(uint16_t addr, uint8_t value)
     }
 }
 
-bool Cartridge::ioRead(uint16_t addr, uint8_t* value)
+uint8_t Cartridge::ioRead(uint16_t addr, uint8_t* value)
 {
     bool io1 = (addr < 0xdf00);
     switch (hwType) {
@@ -398,26 +441,50 @@ bool Cartridge::ioRead(uint16_t addr, uint8_t* value)
             if (io1) {
                 setBanks(addr & 0x3f, 0);
             }
-            return false;
+            return 0;
         case CrtImage::TYPE_DINAMIC:
             // A read of $de00-$de0f selects that bank.
             if (io1 && ((addr & 0xff) < 0x10)) {
                 setBanks(addr & 0x0f, 0);
             }
-            return false;
+            return 0;
         case CrtImage::TYPE_SIMONS_BASIC:
             // A read takes the $a000 half away again, leaving BASIC there.
             if (io1) {
                 setMode(MODE_8K);
             }
-            return false;
+            return 0;
         case CrtImage::TYPE_EASYFLASH:
             if (!io1) {
-                *value = efRam[addr & 0xff];
-                return true;
+                *value = ram[addr & 0xff];
+                return 0xff;
             }
-            return false;
+            return 0;
+        case CrtImage::TYPE_KCS_POWER:
+            if (io1) {
+                // The last page but one of ROML shows here in every mode, and
+                // the cartridge runs code in it to get in and out of the map.
+                kcsSwitch((addr & 2) ? MODE_OFF : MODE_8K);
+                *value = romlNow[0x1e00 | (addr & 0xff)];
+                return 0xff;
+            }
+            if (addr & 0x80) {
+                // GAME in bit 7 and EXROM in bit 6, as they were before the
+                // last switch: after the button, what CONTINUE has to put
+                // back. VICE's kcs.c shows the mode as it is now, with the
+                // bits the other way round. That is always Ultimax in the
+                // freezer, which CONTINUE takes for 8K, so a program that ran
+                // with the cartridge switched off gets ROM at $8000 instead
+                // of its RAM. The freezer's own code settles it: it answers
+                // %00 with STA $de00, %01 with STA $de02, %10 with BIT $de00
+                // and %11 with a jump to $ded6, which is GAME and EXROM of
+                // the mode each one sets.
+                *value = kcsBefore;
+                return 0xc0;
+            }
+            *value = ram[addr & 0x7f];
+            return 0xff;
         default:
-            return false;
+            return 0;
     }
 }

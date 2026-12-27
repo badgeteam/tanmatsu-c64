@@ -217,13 +217,17 @@ uint8_t CPUC64::getMemSlow(uint16_t addr) {
         // cartridges leave it that way too, but a read can switch a bank.
         else {
             if (cart != nullptr) {
-                uint8_t value;
-                bool    driven = cart->ioRead(addr, &value);
+                uint8_t value  = 0;
+                uint8_t driven = cart->ioRead(addr, &value);
                 if (cart->changed) {
                     cartridgeChanged();
                 }
-                if (driven) {
+                if (driven == 0xff) {
                     return value;
+                }
+                if (driven != 0) {
+                    uint8_t pos = ioCycle(addr, false) - lineStart;
+                    return (value & driven) | (vic->phi1Byte((pos % 63) + 1) & ~driven);
                 }
             }
             uint8_t pos = ioCycle(addr, false) - lineStart;
@@ -445,14 +449,22 @@ void CPUC64::remapMemory(bool full) {
 
 void CPUC64::cartridgeChanged() {
     bool wasUltimax = ultimax;
+    bool moved      = true;
     cartLines       = 0;
     if (cart != nullptr) {
-        cart->changed = false;
-        cartLines     = (cart->exrom() ? 0x08 : 0) | (cart->game() ? 0x10 : 0);
+        moved           = cart->bankMoved;
+        cart->changed   = false;
+        cart->bankMoved = false;
+        cartLines       = (cart->exrom() ? 0x08 : 0) | (cart->game() ? 0x10 : 0);
     }
-    // A bank can move under an unchanged configuration, so the regions that
-    // show cartridge ROM are always rebuilt.
-    mapL = mapA = mapE = 0xff;
+    // A bank can move under an unchanged configuration, and ROML takes writes
+    // only outside Ultimax mode, so then the regions that show cartridge ROM
+    // are rebuilt. When only the lines moved, remapMemory() sees for itself
+    // what is different: the KCS Power Cartridge moves them every few
+    // instructions.
+    if (moved || (wasUltimax != (cartLines == 0x10))) {
+        mapL = mapA = mapE = 0xff;
+    }
     uint8_t config = ((portData | ~portDir) & 7) | cartLines;
     bool    full   = (mapConfig == 0xff);
     mapConfig      = config;
@@ -468,6 +480,7 @@ void CPUC64::attachCartridge(Cartridge* cartridge) {
     cart = cartridge;
     if (cart != nullptr) {
         cart->reset();
+        cart->bankMoved = true;
     }
     cartridgeChanged();
 }
@@ -1653,6 +1666,47 @@ bool CPUC64::nmiHijacks() {
     return false;
 }
 
+bool CPUC64::pressFreeze() {
+    if ((cart == nullptr) || !cart->hasFreezer()) {
+        return false;
+    }
+    freezePressed.store(true, std::memory_order_release);
+    return true;
+}
+
+// The freeze button, between two instructions at the start of a line. The
+// button pulls the NMI line low, and the cartridge changes the memory map only
+// once the CPU has answered: in the interrupt sequence, after its three
+// pushes, which nothing but an interrupt does three of in a row (the 1541
+// Ultimate's freezer.vhd and Sidekick64's kernel_kcs.cpp wait for the same).
+// So no instruction of the program runs with the freezer's memory map, and the
+// CPU gets the vector from the cartridge. The pushes go to the stack, which is
+// RAM in either map, so changing it just before the sequence is the same.
+//
+// The NMI line is shared: while CIA 2 holds it low there is no edge, and the
+// button waits, as RESTORE does.
+void CPUC64::takeFreeze() {
+    if ((cart == nullptr) || !cart->hasFreezer() || jammed) {
+        freezePressed.store(false, std::memory_order_relaxed);
+        return;
+    }
+    // Right after an interrupt sequence, the handler's first instruction runs
+    // before another can be taken.
+    if (cia2.irqLine || entered) {
+        return;
+    }
+    freezePressed.store(false, std::memory_order_relaxed);
+    cia2.edge  = false;
+    branchHold = false;
+    iHeld      = false;
+    cart->freeze();
+    if (cart->changed) {
+        cartridgeChanged();
+    }
+    interruptSequence(true);
+    entered = true;
+}
+
 // How many cycles the CPU has had to notice a line that went active at
 // `rise`, by `now`. VICE counts a stall as one cycle, however long it is, and
 // only if no cycle was counted before it (maincpu_steal_cycles()); only the
@@ -1800,6 +1854,10 @@ void IRAM_ATTR CPUC64::run() {
         // entered since, the raster IRQ just above included. Where the VIC
         // holds the CPU in the line is in baWord[], which setMem() keeps up to
         // date when a write to $d011 starts or cancels a bad line.
+
+        if (__builtin_expect(freezePressed.load(std::memory_order_relaxed), 0)) {
+            takeFreeze();
+        }
 
         // Stopping where the VIC raises a sprite-sprite collision interrupt,
         // if it is enabled and there is one in this line. A sprite register
@@ -1980,6 +2038,7 @@ void CPUC64::initMemAndRegs() {
     dflag         = false;
     bflag         = false;
     restorenmi    = false;
+    freezePressed.store(false, std::memory_order_relaxed);
     // Through the memory map rather than from the KERNAL, since an Ultimax
     // cartridge supplies its own vector.
     pc            = getMem(0xfffc) + (getMem(0xfffd) << 8);

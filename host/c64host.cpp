@@ -173,6 +173,77 @@ static void feedKeyboard()
     pendingKeys.erase(0, n);
 }
 
+// --at: something a person would do in the middle of the run.
+struct HostEvent {
+    long        frame;
+    std::string what;
+    std::string arg;
+};
+static std::vector<HostEvent> events;
+static long                   keyUpFrame = -1;
+static const long             KEY_FRAMES = 6;  // how long a key stays down
+
+static bool plugInCartridge(const char* path)
+{
+    CrtImage image;
+    if (!image.open(path)) {
+        fprintf(stderr, "%s is not a C64 cartridge image\n", path);
+        return false;
+    }
+    cpu.attachCartridge(nullptr);
+    if (!cartridge.load(image)) {
+        fprintf(stderr, "%s: hardware type %u (%s) is not supported, or its chips do not fit it\n", path,
+                (unsigned)image.hardwareType(), Cartridge::typeName(image.hardwareType()));
+        return false;
+    }
+    cpu.attachCartridge(&cartridge);
+    fprintf(stderr, "%s attached: \"%s\", type %u (%s), %zu chip(s), EXROM %s GAME %s\n", path,
+            cartridge.name().c_str(), (unsigned)cartridge.type(), Cartridge::typeName(cartridge.type()),
+            image.chips().size(), cartridge.exrom() ? "low" : "high", cartridge.game() ? "low" : "high");
+    return true;
+}
+
+// What ExternalCmds does for the menu after a cartridge went in or out.
+static void resetC64()
+{
+    vic.initVarsAndRegs();
+    cpu.initMemAndRegs();
+    cpu.cia1.init(true);
+    cpu.cia2.init(false);
+}
+
+static void writePPM(const char* path, HeadlessDisplay* d);
+
+static bool runEvent(const HostEvent& e, long frame)
+{
+    if (e.what == "freeze") {
+        fprintf(stderr, "frame %ld: freeze button%s\n", frame, cpu.pressFreeze() ? "" : ": there is none");
+    } else if (e.what == "key") {
+        int row = 0, col = 0;
+        if (sscanf(e.arg.c_str(), "%d,%d", &row, &col) != 2 || row < 0 || row > 7 || col < 0 || col > 7) return false;
+        emu.konsoolkb.press(row, col);
+        keyUpFrame = frame + KEY_FRAMES;
+    } else if (e.what == "restore") {
+        cpu.restorenmi = true;
+    } else if (e.what == "type") {
+        pendingKeys += e.arg;
+    } else if (e.what == "reset") {
+        resetC64();
+    } else if (e.what == "crt") {
+        if (!plugInCartridge(e.arg.c_str())) return false;
+        resetC64();
+    } else if (e.what == "eject") {
+        cpu.attachCartridge(nullptr);
+        cartridge.unload();
+        resetC64();
+    } else if (e.what == "shot") {
+        writePPM(e.arg.c_str(), static_cast<HeadlessDisplay*>(vic.getDriver()));
+    } else {
+        return false;
+    }
+    return true;
+}
+
 // Puts a .prg where its first two bytes say it goes, the way the menu does.
 static bool injectPrg(const char* path)
 {
@@ -278,6 +349,16 @@ int main(int argc, char** argv)
         else if (a == "--prg" && i + 1 < argc) prgPath = argv[++i];
         else if (a == "--tap" && i + 1 < argc) tapPath = argv[++i];
         else if (a == "--crt" && i + 1 < argc) crtPath = argv[++i];
+        else if (a == "--at" && i + 2 < argc) {
+            HostEvent   e;
+            std::string what = argv[i + 2];
+            size_t      sep  = what.find(':');
+            e.frame          = atol(argv[i + 1]);
+            e.what           = what.substr(0, sep);
+            e.arg            = (sep == std::string::npos) ? "" : what.substr(sep + 1);
+            events.push_back(e);
+            i += 2;
+        }
         else if (a == "--drive-rom" && i + 1 < argc) romPath = argv[++i];
         else if (a == "--truedrive") trueDrive = true;
         else if (a == "--type" && i + 1 < argc) pendingKeys = argv[++i];
@@ -301,6 +382,9 @@ int main(int argc, char** argv)
                     "          [--prg p.prg] [--type \"LOAD*,8,1\\rRUN\\r\"]\n"
                     "          [--tap t.tap]   (in the datasette with PLAY down; --type LOAD\\r)\n"
                     "          [--crt cart.crt]   (a cartridge in the port from power on)\n"
+                    "          [--at N what] ...   (at frame N; what is freeze, restore, reset, eject,\n"
+                    "                        crt:cart.crt, type:TEXT, shot:out.ppm, or key:ROW,COL\n"
+                    "                        for a key of the matrix, held for 6 frames)\n"
                     "          [--sys addr] [--autostart] [--dumpmem out.bin]\n"
                     "          [--debugcart]   (a write to $d7ff exits with that value, as in VICE)\n"
                     "          [--skip N]   (leave N frames in every N+1 undrawn, as the badge does\n"
@@ -344,21 +428,10 @@ int main(int argc, char** argv)
 
     // A cartridge is plugged in before power on, so the C64 starts from it.
     if (crtPath != nullptr) {
-        CrtImage image;
-        if (!image.open(crtPath)) {
-            fprintf(stderr, "%s is not a C64 cartridge image\n", crtPath);
+        if (!plugInCartridge(crtPath)) {
             return 2;
         }
-        if (!cartridge.load(image)) {
-            fprintf(stderr, "%s: hardware type %u (%s) is not supported, or its chips do not fit it\n", crtPath,
-                    (unsigned)image.hardwareType(), Cartridge::typeName(image.hardwareType()));
-            return 2;
-        }
-        cpu.attachCartridge(&cartridge);
         cpu.initMemAndRegs();
-        fprintf(stderr, "%s attached: \"%s\", type %u (%s), %zu chip(s), EXROM %s GAME %s\n", crtPath,
-                cartridge.name().c_str(), (unsigned)cartridge.type(), Cartridge::typeName(cartridge.type()),
-                image.chips().size(), cartridge.exrom() ? "low" : "high", cartridge.game() ? "low" : "high");
     }
 
     // Put a disk in the drive before anything starts running.
@@ -455,6 +528,7 @@ int main(int argc, char** argv)
             fprintf(stderr, "starting at $%04x\n", sysAddr);
             cpu.setPC(sysAddr);
         }
+        if (i == keyUpFrame) emu.konsoolkb.clear();
         // With a program injected, wait for it before typing: a RUN typed
         // before frame 150 runs an empty program.
         if (i > ((prgPath != nullptr) ? 155 : 100)) feedKeyboard();
@@ -472,6 +546,12 @@ int main(int argc, char** argv)
             cpu.drive.swapDisk(&swapDisks[s]);
         }
         vic.refresh(true);
+        for (const HostEvent& e : events) {
+            if ((e.frame == i) && !runEvent(e, i)) {
+                fprintf(stderr, "--at %ld %s:%s failed\n", i, e.what.c_str(), e.arg.c_str());
+                _exit(2);
+            }
+        }
         // A film of the run: shot.NNNNNN.ppm every so many frames, for an
         // effect that goes wrong part way through a demo.
         if ((shotEvery > 0) && (i > 0) && ((i % shotEvery) == 0)) {
