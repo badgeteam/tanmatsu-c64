@@ -606,7 +606,7 @@ void ExternalCmds::detachCartridge() {
 }
 
 bool ExternalCmds::pressFreeze() {
-    return c64emu->cpu.pressFreeze();
+    return (c64emu != nullptr) && c64emu->cpu.pressFreeze();
 }
 
 void ExternalCmds::reset() {
