@@ -351,6 +351,13 @@ public:
   // plugging one in needs. The cartridge must outlive its time in the port.
   void attachCartridge(Cartridge* cartridge);
   Cartridge* cartridge() const { return cart; }
+  // Presses the freeze button of the cartridge in the port. From any task;
+  // the emulation takes it at its next rasterline. False, and nothing
+  // happens, when there is no cartridge with a button.
+  bool pressFreeze();
+  // Set by pressFreeze(); run() calls takeFreeze() for it between rasterlines.
+  std::atomic<bool> freezePressed{false};
+  void takeFreeze() __attribute__((noinline, cold));
 
   uint32_t numofcyclespersecond;
   std::atomic<uint16_t> adjustcycles;

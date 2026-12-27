@@ -55,6 +55,7 @@ class CrtImage {
    public:
     // The hardware types the cartridge code knows (VICE's cartridge.h).
     static const uint16_t TYPE_NORMAL       = 0;
+    static const uint16_t TYPE_KCS_POWER    = 2;
     static const uint16_t TYPE_SIMONS_BASIC = 4;
     static const uint16_t TYPE_OCEAN        = 5;
     static const uint16_t TYPE_FUNPLAY      = 7;

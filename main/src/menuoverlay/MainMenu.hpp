@@ -15,6 +15,9 @@ class MainMenu : public MenuBaseClass {
     UsbLoadMenu*   usbLoadMenu;
     void           resetC64(MenuItem* item);
     void           exitToLauncher(MenuItem* item);
+    // Puts the freezer's row at the top of the list or takes it away, as a
+    // freezer cartridge goes in or out.
+    void           updateFreezeItem();
     MenuDataStore* menuDataStore = MenuDataStore::getInstance();
 
    public:

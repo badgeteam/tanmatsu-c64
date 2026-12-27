@@ -4,8 +4,8 @@
 
  The bank switching of each cartridge type follows VICE, src/c64/cart/
  (c64-generic.c, ocean.c, magicdesk.c, easyflash.c, funplay.c, gs.c,
- dinamic.c, simonsbasic.c), written by Marco van den Heuvel, Groepaz and the
- VICE team. VICE is distributed under the GNU General Public License,
+ dinamic.c, simonsbasic.c, kcs.c), written by Marco van den Heuvel, Groepaz,
+ Andreas Boose and the VICE team. VICE is distributed under the GNU General Public License,
  version 2 or later.
 
  This program is free software; you can redistribute it and/or modify it
@@ -25,8 +25,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
-
-class CrtImage;
+#include "images/CrtImage.hpp"
 
 // A cartridge in the expansion port: its ROM, the EXROM and GAME lines it
 // drives, and the registers it has in I/O 1 ($de00-$deff) and I/O 2
@@ -37,8 +36,8 @@ class CrtImage;
 // which lines are pulled low. Anything that changes either sets `changed`,
 // and the CPU rebuilds its page table before the next access.
 //
-// ROM only: the flash of an EasyFlash cannot be written, and a freezer's
-// button is not there.
+// A freezer's button is freeze(), which CPUC64 calls in the middle of the NMI
+// that goes with it. The flash of an EasyFlash cannot be written.
 class Cartridge {
    public:
     Cartridge()
@@ -97,16 +96,25 @@ class Cartridge {
         return romhNow;
     }
 
-    // An access to I/O 1 or I/O 2. A read returns false when the cartridge
-    // does not drive the bus, and the C64 then reads what the VIC left
-    // there. Some types switch banks on a read, so it is not side effect
-    // free.
-    bool ioRead(uint16_t addr, uint8_t* value);
-    void ioWrite(uint16_t addr, uint8_t value);
+    // An access to I/O 1 or I/O 2. A read returns which bits the cartridge
+    // drives, with their levels in `value`; the C64 reads what the VIC left
+    // on the bus in the others. Some types switch banks on a read, so it is
+    // not side effect free.
+    uint8_t ioRead(uint16_t addr, uint8_t* value);
+    void    ioWrite(uint16_t addr, uint8_t value);
 
-    // Set when the lines or a bank changed. The CPU clears it once it has
-    // remapped.
-    bool changed = false;
+    // Whether the cartridge has a freeze button, and what the button does to
+    // the memory map. The NMI is the CPU's side: see CPUC64::pressFreeze().
+    bool hasFreezer() const
+    {
+        return hwType == CrtImage::TYPE_KCS_POWER;
+    }
+    void freeze();
+
+    // Set when the lines or a bank changed, and bankMoved when it was (also)
+    // a bank. The CPU clears both once it has remapped.
+    bool changed   = false;
+    bool bankMoved = false;
 
    private:
     // The expansion port modes, in VICE's numbering (c64cartsystem.h).
@@ -138,12 +146,16 @@ class Cartridge {
     uint8_t bankMask   = 0x3f;
     // Ocean: a 512K cartridge is 8K, smaller ones 16K
     Mode    oceanMode  = MODE_16K;
-    // EasyFlash's 256 bytes of RAM at $df00
-    uint8_t efRam[256] = {};
+    // RAM at $df00: 256 bytes in an EasyFlash, 128 in a KCS Power Cartridge
+    uint8_t ram[256]   = {};
+    // KCS: the lines before the last switch as $df80 shows them, GAME high in
+    // bit 7 and EXROM high in bit 6
+    uint8_t kcsBefore  = 0;
 
     uint8_t* romlBank(unsigned bank) const;
     uint8_t* romhBank(unsigned bank) const;
     void     setBanks(unsigned roml, unsigned romh);
     void     setMode(Mode mode);
+    void     kcsSwitch(Mode mode);
     bool     place(const CrtImage& image);
 };

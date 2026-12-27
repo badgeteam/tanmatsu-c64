@@ -14,6 +14,7 @@
 //                           0 lets go
 //        sid 6581|8580      switch the SID, as the menu does
 //        shot <name>        the picture on show, to <name>.ppm in the same folder
+//        freeze             press the button of a freezer cartridge
 //        volume <0-100>     speaker volume; a run starts with the speaker on
 //                           at 15, quiet, as nobody may be at the badge
 //

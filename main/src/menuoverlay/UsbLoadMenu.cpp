@@ -148,6 +148,10 @@ void UsbLoadMenu::loadTap(const std::string& filename)
 void UsbLoadMenu::attachCartridge(const std::string& filename)
 {
     if (c64emu->externalCmds.attachCartridgeFromPath(usbPath(filename).c_str())) {
+        if (c64emu->externalCmds.freezerAttached()) {
+            // Its button is in the main menu, so that is what opens next.
+            menuController->gotoRootMenu();
+        }
         menuController->hide();
     }
 }

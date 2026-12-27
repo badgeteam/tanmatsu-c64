@@ -105,6 +105,10 @@ static std::string cartridgeTitle(bool attached)
     return attached ? "Remove cartridge and reset" : "Cartridge: none";
 }
 
+// Nor is this: the freezer cartridge's button, a row that is there only while
+// such a cartridge is.
+static const char* const FREEZE_VALUE_NAME = "freeze";
+
 // Not data store keys either: the datasette's state, and its rewind button.
 static const char* const TAPE_VALUE_NAME   = "tape";
 static const char* const REWIND_VALUE_NAME = "tape_rewind";
@@ -126,8 +130,38 @@ MainMenu::MainMenu(std::string title, MenuBaseClass* previousMenu, MenuControlle
 
 MainMenu::~MainMenu() {};
 
+void MainMenu::updateFreezeItem()
+{
+    bool shown  = !items.empty() && (items.front().value_name == FREEZE_VALUE_NAME);
+    bool wanted = c64emu->externalCmds.freezerAttached();
+    if (shown == wanted) {
+        return;
+    }
+    if (wanted) {
+        MenuItem freeze_item;
+        freeze_item.id         = 0;
+        freeze_item.title      = "Freeze (button on the cartridge)";
+        freeze_item.type       = MenuItemType::ACTION;
+        freeze_item.value_name = FREEZE_VALUE_NAME;
+        freeze_item.action     = [this](MenuItem* item) {
+            (void)item;
+            if (this->c64emu->externalCmds.pressFreeze()) {
+                this->menuController->hide();
+            }
+        };
+        items.insert(items.begin(), freeze_item);
+    } else {
+        items.erase(items.begin());
+    }
+    // Every row moved. The selection goes to the top, so with a freezer in
+    // the port the power button and ENTER press its button.
+    navigateBegin();
+    menuController->redrawAll();
+}
+
 void MainMenu::update()
 {
+    updateFreezeItem();
     // The port can also be switched with F5, so keep the title in sync with the data store
     for (auto& item : items) {
         if (item.value_name == JOYSTICK_PORT_VALUE_NAME) {

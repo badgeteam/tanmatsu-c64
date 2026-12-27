@@ -40,7 +40,7 @@ static const char* TAG = "autorun";
 
 namespace {
 
-enum class Command { TYPE, JOY2, SID, SHOT, VOLUME };
+enum class Command { TYPE, JOY2, SID, SHOT, VOLUME, FREEZE };
 
 // Quiet unless the file asks otherwise: a run with nobody at the badge may be
 // at night, and silence would hide whether the sound plays at all.
@@ -149,6 +149,10 @@ bool parseStep(const std::string& line, Step* step)
         step->value   = static_cast<int>(level);
         return e != arg && level >= 0 && level <= 100;
     }
+    if (command == "freeze") {
+        step->command = Command::FREEZE;
+        return true;
+    }
     if (command == "shot") {
         std::string name = trimmed(arg);
         step->command    = Command::SHOT;
@@ -218,6 +222,11 @@ void execute(C64Emu& emu, const Step& step)
             break;
         case Command::VOLUME:
             bsp_audio_set_volume(step.value);
+            break;
+        case Command::FREEZE:
+            if (!emu.externalCmds.pressFreeze()) {
+                ESP_LOGW(TAG, "no cartridge with a freeze button in the port");
+            }
             break;
     }
 }

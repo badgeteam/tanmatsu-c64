@@ -35,6 +35,7 @@ The following keys are used:
 | Enter          | Activate a menu item        |
 | ESC            | Go back one menu up         |
 | Fn+F1          | Type `LOAD"*",8,1` and `RUN` |
+| Fn+F2          | Press a freezer cartridge's button. See [Freezing](#freezing). |
 
 
 Since the menu structure is still being developed, I'm going to not document more details at this time.
@@ -84,6 +85,7 @@ These cartridge types work:
 | Type | Number | Examples |
 | --- | --- | --- |
 | Normal 8K, 16K and Ultimax | 0 | Most early game cartridges, MAX Machine games |
+| KCS Power Cartridge | 2 | Freezer, BASIC toolkit, monitor and fast loader |
 | Simons' BASIC | 4 | Simons' BASIC |
 | Ocean | 5 | Batman, Robocop 2, Shadow of the Beast, Terminator 2 |
 | Fun Play, Power Play | 7 | Fun Play, Power Play compilations |
@@ -96,14 +98,36 @@ The number is the hardware type in the .crt header. Other types are refused
 with a message in the log, and the C64 keeps the cartridge it had. These do
 not work:
 
-- **Freezers** (Action Replay, Final Cartridge, Retro Replay and the like):
-  they need the freeze button, their own RAM and NMI logic.
+- **Other freezers** (Action Replay, Final Cartridge, Retro Replay and the
+  like). The freeze button is there, but each of them switches its ROM and RAM
+  in its own way.
 - **Writing to an EasyFlash.** The flash is read only here, so a game that
   saves to its cartridge cannot.
 - **REU, GeoRAM** and other RAM expansions.
 - **Ultimax bitmaps from ROM.** In Ultimax mode the VIC takes the character
   set, the screen and sprites from the cartridge's upper 4K as it should, but
   a bitmap there still comes from RAM.
+
+#### Freezing
+
+With a KCS Power Cartridge in the port, the menu starts with 'Freeze (button on
+the cartridge)'. That presses the button on the back of the cartridge, and so
+does Fn+F2. The running program stops and the cartridge shows its RESET menu:
+
+| Key on the badge | In the RESET menu |
+| --- | --- |
+| F4 (F7 on the C64) | Move the hand down |
+| F1 | Move the hand up |
+| Enter | Choose |
+
+CONTINUE goes on with the program where it was. Do not freeze while a program
+is loading: the cartridge's manual warns that the load may have to start again.
+
+BACKUP DISK and BACKUP TAPE do not work here: a .d64 is mounted write protected
+and the datasette does not record. BACKUP DISK ends in a reset, so the frozen
+program is lost. BACKUP TAPE waits for a recorder; F1 goes back. A backup that
+was made elsewhere does load, with `BLOAD"BACKUP#",8` and 1541 emulation on.
+HARDCOPY needs a printer, which is not emulated.
 
 ### Two ways to use a .d64
 
@@ -408,6 +432,14 @@ VICE's `-debugcart` does, so a cartridge test can report pass or fail:
 
 ```bash
 ./host/c64host --frames 400 --debugcart --crt 8kgame.crt --screenshot out.ppm
+```
+
+`--at FRAME ACTION` does something at a given frame: `freeze`, `restore`,
+`reset`, `eject`, `crt:FILE`, `type:TEXT`, `key:ROW,COL` (a key of the C64's
+matrix, held for six frames) or `shot:FILE`. It can be given more than once:
+
+```bash
+./host/c64host --frames 600 --crt kcs.crt --at 300 freeze --screenshot menu.ppm
 ```
 
 ## Upload to the Tanmatsu
