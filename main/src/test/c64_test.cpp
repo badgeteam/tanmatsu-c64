@@ -1358,6 +1358,160 @@ static void testBankSwitching()
     cpu.initMemAndRegs();
 }
 
+// ---------------------------------------------------- the KCS Power Cartridge
+
+// A made-up ROM of the cartridge's shape, not its code: every byte tells its
+// page, the I/O page's bytes their offset, and the vectors at the end of ROMH
+// point at $e123. ROML's fill is $11 and ROMH's $22 as the PLA test has them.
+static bool attachKcs(Cartridge& cart)
+{
+    std::string path = writeCrt("kcs", CrtImage::TYPE_KCS_POWER, true, true,
+                                {{0, 0x8000, 0x2000, 0x11}, {0, 0xa000, 0x2000, 0x22}});
+    if (!attach(cart, path)) {
+        return false;
+    }
+    for (unsigned i = 0; i < 0x100; i++) {
+        cart.roml()[0x1e00 + i] = static_cast<uint8_t>(i);
+    }
+    // NMI, reset and IRQ in Ultimax mode
+    const uint8_t vectors[6] = {0x00, 0xf0, 0x23, 0xe1, 0x00, 0xf1};
+    memcpy(cart.romh() + 0x1ffa, vectors, sizeof(vectors));
+    return true;
+}
+
+// 8, 6, 0 or U for 8K, 16K, off and Ultimax, by what the CPU reads.
+static char kcsMode()
+{
+    bool l = cpu.getMem(0x8000 + 1) == 0x11;
+    bool u = cpu.getMem(0xe000 + 1) == 0x22;
+    bool h = cpu.getMem(0xa000 + 1) == 0x22;
+    return u ? 'U' : (h && l) ? '6' : l ? '8' : '0';
+}
+
+static void testKcsModes()
+{
+    printf("KCS Power Cartridge: the mode from the access, its RAM, and $df80\n");
+    memset(basic, 0xba, sizeof(basic));
+    memset(kernal, 0xea, sizeof(kernal));
+    Cartridge cart;
+    CHECK(attachKcs(cart), "KCS not attached");
+    cpu.initMemAndRegs();
+    memset(ram + 0x8000, 0x5a, 0x8000);
+    CHECK(cart.hasFreezer(), "KCS has no button");
+    CHECK(kcsMode() == '6', "KCS starts in mode %c, want 16K", kcsMode());
+
+    // Each access sets its own mode, from any other, and $df80 shows GAME and
+    // EXROM as they were before it.
+    struct {
+        char     mode;
+        bool     write;
+        uint16_t addr;
+        uint8_t  lines;
+    } const ways[4] = {{'8', false, 0xde00, 0x80}, {'0', false, 0xde02, 0xc0}, {'6', true, 0xde80, 0x00}, {'U', true, 0xdefe, 0x40}};
+    for (const auto& from : ways) {
+        for (const auto& to : ways) {
+            from.write ? cpu.setMem(from.addr, 0xff) : (void)cpu.getMem(from.addr);
+            if (to.write) {
+                cpu.setMem(to.addr, 0x00);
+            } else {
+                uint8_t got = cpu.getMem(to.addr);
+                CHECK(got == (to.addr & 0xff), "$%04x reads $%02x, want ROML's page $9e", to.addr, got);
+            }
+            CHECK(kcsMode() == to.mode, "from %c the access for %c gives %c", from.mode, to.mode, kcsMode());
+            uint8_t lines = cpu.getMem(0xdf80) & 0xc0;
+            CHECK(lines == from.lines, "%c to %c: $df80 shows $%02x, want $%02x", from.mode, to.mode, lines, from.lines);
+            // A write under ROM reaches RAM, except in Ultimax mode.
+            ram[0x8003] = 0x5a;
+            cpu.setMem(0x8003, 0x77);
+            CHECK(ram[0x8003] == (to.mode == 'U' ? 0x5a : 0x77), "%c to %c: write to $8003 left $%02x", from.mode,
+                  to.mode, ram[0x8003]);
+        }
+    }
+
+    // 128 bytes, and nothing to write above them
+    for (unsigned i = 0; i < 0x80; i++) {
+        cpu.setMem(0xdf00 + i, static_cast<uint8_t>(i ^ 0xa5));
+    }
+    cpu.setMem(0xdf80, 0x00);
+    for (unsigned i = 0; i < 0x80; i++) {
+        CHECK(cpu.getMem(0xdf00 + i) == (i ^ 0xa5), "RAM at $%04x lost its byte", 0xdf00 + i);
+    }
+    // A reset sets 16K again and leaves the RAM.
+    cpu.getMem(0xde02);
+    cpu.initMemAndRegs();
+    CHECK(kcsMode() == '6', "after a reset the mode is %c", kcsMode());
+    CHECK((cpu.getMem(0xdf80) & 0xc0) == 0, "after a reset $df80 shows $%02x", cpu.getMem(0xdf80));
+    CHECK(cpu.getMem(0xdf10) == (0x10 ^ 0xa5), "a reset cleared the cartridge's RAM");
+    cpu.attachCartridge(nullptr);
+    cpu.initMemAndRegs();
+}
+
+static void testKcsFreeze()
+{
+    printf("KCS Power Cartridge: the button\n");
+    memset(kernal, 0xea, sizeof(kernal));
+    CHECK(!cpu.pressFreeze(), "a freeze button without a cartridge");
+    Cartridge cart;
+    CHECK(attachKcs(cart), "KCS not attached");
+    cpu.initMemAndRegs();
+    cpu.cia1.init(true);
+    cpu.cia2.init(false);
+    vic.vicreg[0x1a] = 0;
+    // A program with the cartridge off, in RAM that Ultimax mode has not. Its
+    // NOP also ends whatever interrupt sequence the last test left.
+    cpu.getMem(0xde02);
+    ram[0x4320] = 0xea;
+    cpu.setPC(0x4320);
+    vic.badlinesenabled = false;
+    cpu.numofcycles     = 0;
+    cpu.executeUntilCycle(1);
+    CHECK((cpu.getPC() == 0x4321) && (cpu.numofcycles == 2), "the NOP ended at $%04x, cycle %d", cpu.getPC(),
+          cpu.numofcycles);
+
+    CHECK(cpu.pressFreeze(), "the button was not taken");
+    CHECK(kcsMode() == '0', "the map changed before the interrupt");
+    // CIA 2 has the line: no edge, so nothing yet.
+    cpu.cia2.irqLine = true;
+    cpu.takeFreeze();
+    CHECK((cpu.getPC() == 0x4321) && (kcsMode() == '0'), "frozen while CIA 2 held the NMI line");
+    cpu.cia2.irqLine = false;
+
+    uint8_t sp = cpu.getSP();
+    cpu.takeFreeze();
+    CHECK(cpu.getPC() == 0xf000, "the button went to $%04x, want ROMH's NMI vector $f000", cpu.getPC());
+    CHECK(kcsMode() == 'U', "frozen in mode %c, want Ultimax", kcsMode());
+    CHECK(cpu.numofcycles == 9, "the sequence ended at cycle %d, want 9", cpu.numofcycles);
+    CHECK((cpu.getSP() == static_cast<uint8_t>(sp - 3)) && (ram[0x100 + sp] == 0x43) && (ram[0x0ff + sp] == 0x21),
+          "the return address is $%02x%02x", ram[0x100 + sp], ram[0x0ff + sp]);
+    CHECK((cpu.getMem(0xdf80) & 0xc0) == 0xc0, "$df80 shows $%02x, want the cartridge off as before",
+          cpu.getMem(0xdf80) & 0xc0);
+    CHECK(vic.ultimaxRom == cart.romh() + 0x1000, "the VIC does not see the freezer's sprites");
+    CHECK(!cpu.freezePressed.load(), "the button is still down");
+    // Again at once: the handler's first instruction comes before it.
+    cpu.pressFreeze();
+    cpu.takeFreeze();
+    CHECK((cpu.getSP() == static_cast<uint8_t>(sp - 3)) && cpu.freezePressed.load(),
+          "frozen again before the handler's first instruction");
+
+    // A reset lets the button up; so does taking the cartridge out.
+    cpu.pressFreeze();
+    cpu.initMemAndRegs();
+    CHECK(!cpu.freezePressed.load(), "a reset left the button down");
+    CHECK(kcsMode() == '6', "a reset in the freezer left mode %c", kcsMode());
+    cpu.pressFreeze();
+    cpu.attachCartridge(nullptr);
+    cpu.takeFreeze();
+    CHECK(!cpu.freezePressed.load() && (vic.ultimaxRom == nullptr), "the button outlived the cartridge");
+
+    // Another cartridge after it has no button and its own map.
+    std::string normal8 = writeCrt("8k", CrtImage::TYPE_NORMAL, true, false, {{0, 0x8000, 0x2000, 0x33}});
+    CHECK(attach(cart, normal8), "8K cartridge not attached");
+    CHECK(!cpu.pressFreeze(), "a plain cartridge has a freeze button");
+    CHECK(cpu.getMem(0x8001) == 0x33, "8K cartridge after the KCS reads $%02x", cpu.getMem(0x8001));
+    cpu.attachCartridge(nullptr);
+    cpu.initMemAndRegs();
+}
+
 int main()
 {
     printf("the C64's view of the VIC registers\n\n");
@@ -1397,6 +1551,8 @@ int main()
     testStalledSeiDelaysOnlyIrq();
     testPla();
     testBankSwitching();
+    testKcsModes();
+    testKcsFreeze();
     testDriveClock();
     testDriveSeesWriteAfterItsCycle();
 

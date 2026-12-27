@@ -219,9 +219,6 @@ private:
   bool       ultimax   = false;
   // Takes the cartridge's lines and banks into the page table.
   void cartridgeChanged();
-  // Set by pressFreeze(), taken by run() between rasterlines.
-  std::atomic<bool> freezePressed{false};
-  void takeFreeze() __attribute__((noinline, cold));
   // The 6510's port; see readPort().
   uint8_t  portDir       = 0;
   uint8_t  portData      = 0;
@@ -358,6 +355,9 @@ public:
   // the emulation takes it at its next rasterline. False, and nothing
   // happens, when there is no cartridge with a button.
   bool pressFreeze();
+  // Set by pressFreeze(); run() calls takeFreeze() for it between rasterlines.
+  std::atomic<bool> freezePressed{false};
+  void takeFreeze() __attribute__((noinline, cold));
 
   uint32_t numofcyclespersecond;
   std::atomic<uint16_t> adjustcycles;
