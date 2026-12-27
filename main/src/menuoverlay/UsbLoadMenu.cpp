@@ -171,12 +171,11 @@ void UsbLoadMenu::openImage(const std::string& filename)
     menuController->setCurrentMenu(imageMenu);
 }
 
-// Entering the menu starts again at the first page and rereads the directory,
-// so a disk plugged in while the menu was closed shows up.
+// Entering the menu rereads the directory, so a disk plugged in while the menu
+// was closed shows up. The choice stays on the file it was on.
 void UsbLoadMenu::navigateBegin()
 {
     needsRefresh = true;
-    MenuBaseClass::navigateBegin();
 }
 
 // The drive was mounted or unmounted since the listing was read.
@@ -188,15 +187,11 @@ bool UsbLoadMenu::isStale()
 void UsbLoadMenu::update()
 {
     if (needsRefresh || isStale()) {
-        // A drive that came or went while the menu was up replaces every row,
-        // and the old selection may point past the end of the new list.
-        if (!needsRefresh) {
-            MenuBaseClass::navigateBegin();
-            menuController->redrawAll();
-        }
-        needsRefresh = false;
+        needsRefresh          = false;
+        const std::string was = row();
         refreshEntries();
         displayMenu();
+        chooseRow(was);
     }
 }
 

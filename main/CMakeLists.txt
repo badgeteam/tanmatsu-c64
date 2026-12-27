@@ -28,6 +28,7 @@ idf_component_register(
 		"src/drive/Drive1541.cpp"
 		"src/VIC.cpp"
 		"src/menuoverlay/MenuController.cpp"
+		"src/menuoverlay/MenuList.cpp"
 		"src/menuoverlay/MenuBaseClass.cpp"
 		"src/menuoverlay/mainMenu.cpp"
 		"src/menuoverlay/LoadMenu.cpp"

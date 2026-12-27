@@ -31,12 +31,16 @@ The following keys are used:
 | -------------- | --------------------------- |
 | Purple diamond | Show or hide menu           |
 | Power button   | Show menu; in the menu, or twice, back to the launcher |
-| Up/Down        | Move up and down the menus. |
+| Up/Down        | Move up and down the menus. Hold to go on, faster after a second. |
+| Left/Right     | One screen up or down       |
+| A-Z, 0-9       | In the menu: to the next name that starts with it |
 | Enter          | Activate a menu item        |
 | ESC            | Go back one menu up         |
 | Fn+F1          | Type `LOAD"*",8,1` and `RUN` |
 | Fn+F2          | Press a freezer cartridge's button. See [Freezing](#freezing). |
 
+
+A gamepad's directions and fire button do the same as the arrow keys and Enter.
 
 Since the menu structure is still being developed, I'm going to not document more details at this time.
 
@@ -60,8 +64,8 @@ Since the menu structure is still being developed, I'm going to not document mor
 
 - Open the menu, select 'Load file', and pick a file. Choosing a .t64 or .d64
   opens a second menu listing the programs inside it; press ESC to go back. The
-  listing is sorted and paged; the page markers say which page you are on and
-  wrap around, so the end of a long listing is one step back from the first page.
+  listing is sorted, and Up on the first file goes to the last. It stays on the
+  file you were on, also when you come back from a disk or close the menu.
 
 - A USB disk works the same way, through 'Load file from USB disk', which reads
   the root of the disk rather than a `c64prg` directory.

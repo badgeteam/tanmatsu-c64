@@ -42,4 +42,5 @@ class ImageMenu : public MenuBaseClass {
 
     bool init() override;
     void update() override;
+    void navigateBegin() override;
 };

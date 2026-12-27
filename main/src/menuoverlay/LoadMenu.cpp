@@ -156,20 +156,21 @@ void LoadMenu::openImage(const std::string& filename)
     menuController->setCurrentMenu(imageMenu);
 }
 
-// Entering the menu starts again at the first page and rereads the directory,
-// so a card swapped while the menu was closed shows up.
+// Entering the menu rereads the directory, so a card swapped while the menu
+// was closed shows up. The choice stays on the file it was on.
 void LoadMenu::navigateBegin()
 {
     needsRefresh = true;
-    MenuBaseClass::navigateBegin();
 }
 
 void LoadMenu::update()
 {
     if (needsRefresh) {
-        needsRefresh = false;
+        needsRefresh          = false;
+        const std::string was = row();
         refreshEntries();
         displayMenu();
+        chooseRow(was);
     }
 }
 

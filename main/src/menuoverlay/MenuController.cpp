@@ -2,13 +2,16 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <utility>
 #include "C64Emu.hpp"
 #include "DisplayDriver.hpp"
 #include "MainMenu.hpp"
 // #include "esp_log.h"
 #include "esp_lcd_panel_ops.h"
 #include "icons.h"
+#include "menuoverlay/MenuBaseClass.hpp"
 #include "menuoverlay/MenuDataStore.hpp"
+#include "menuoverlay/MenuList.hpp"
 #include "menuoverlay/MenuTypes.hpp"
 #include "menuoverlay/PetsciiText.hpp"
 #include "pax_fonts.h"
@@ -53,28 +56,83 @@ void MenuController::init(C64Emu* c64emu)
     render();
 }
 
+// Everything that shows in a row, for listChange(): a row that has the same
+// needs no drawing.
+static std::string rowLook(const MenuItem& item, bool selected, const MenuDataStore* store)
+{
+    std::string look = {static_cast<char>('0' + static_cast<int>(item.type)), selected ? '1' : '0'};
+    if (item.type == MenuItemType::TOGGLE) {
+        look += store->getBool(item.value_name, false) ? '1' : '0';
+    }
+    return look + item.petscii + '\n' + item.title;
+}
+
 void MenuController::render()
 {
+    dirty = false;
+
     // Allow the current menu to update itself
     currentMenu->update();
 
-    bool full_update = false;
+    int        currentJoystick = menuDataStore->getInt("kb_joystick_port", 1);
+    const bool full_update     = (previousMenu != currentMenu) || (prevJoystick != currentJoystick);
+    previousMenu               = currentMenu;
+    prevJoystick               = currentJoystick;
 
-    if (previousMenu != currentMenu) {
-        previousMenu = currentMenu;
-        full_update  = true;
+    const auto&     items = currentMenu->getItems();
+    const MenuList& list  = currentMenu->getList();
+    const size_t    rows  = currentMenu->rowsOnScreen();
+    const size_t    first = list.firstRow();
+
+    std::vector<std::string> looks(rows);
+    for (size_t row = 0; (row < rows) && (first + row < items.size()); row++) {
+        looks[row] = rowLook(items[first + row], first + row == list.choice(), menuDataStore);
     }
 
-    int currentJoystick = menuDataStore->getInt("kb_joystick_port", 1);
+    DisplayDriver* driver = c64emu->cpu.vic->getDriver();
+    driver->lockMenuFb();
+    if (full_update) {
+        drawChrome(currentJoystick);
+        drawScrollbar(first, rows, items.size(), rows);
+        shownRows.clear();
+    }
+    ListChange change = listChange(shownRows, shownFirst, looks, first);
+    scrollRows(change.scroll, rows);
+    for (size_t row : change.draw) {
+        const size_t index = first + row;
+        drawRow(row, (index < items.size()) ? &items[index] : nullptr, index == list.choice());
+    }
+    driver->unlockMenuFb();
 
-    const auto& items = currentMenu->getItems();
+    shownRows  = std::move(looks);
+    shownFirst = first;
+}
 
+// Moves what the rows show up by `count` rows, or down, without drawing it
+// again: that is a copy, where a row of text is a few hundred small shapes.
+void MenuController::scrollRows(int count, size_t rows)
+{
+    if (count == 0) {
+        return;
+    }
+    const size_t rowBytes = static_cast<size_t>(currentMenu->rowHeight()) * Theme::SCREEN_W * 2;
+    const size_t moved    = static_cast<size_t>(count < 0 ? -count : count) * rowBytes;
+    uint8_t*     top      = fb_memory + static_cast<size_t>(Theme::CONTENT_Y) * Theme::SCREEN_W * 2;
+    if (count > 0) {
+        memmove(top, top + moved, rows * rowBytes - moved);
+    } else {
+        memmove(top + moved, top, rows * rowBytes - moved);
+    }
+}
+
+// Draws one row of the list, or the bare ground where the list has ended.
+void MenuController::drawRow(size_t row, const MenuItem* shown, bool selected)
+{
     // Each screen chooses its own row height, so a short settings list can
     // breathe while a directory of a hundred and forty entries stays
     // browsable. Everything below is derived from it rather than assumed.
-    const int    rowH      = currentMenu->rowHeight();
-    const size_t MENU_ROWS = static_cast<size_t>(Theme::CONTENT_H / rowH);
-    const int    bodySize  = rowH >= Theme::BODY_SIZE + 6 ? Theme::BODY_SIZE : Theme::BODY_SIZE_DENSE;
+    const int rowH     = currentMenu->rowHeight();
+    const int bodySize = rowH >= Theme::BODY_SIZE + 6 ? Theme::BODY_SIZE : Theme::BODY_SIZE_DENSE;
 
     // The glyphs are scaled to fill the row exactly. A disk draws its title
     // box out of characters that are meant to touch, so any leading above or
@@ -86,98 +144,65 @@ void MenuController::render()
     const float PETSCII_COL_X = Theme::SIDE_PAD;
     const float BLOCKS_X      = PETSCII_COL_X + 17 * PETSCII_CELL * PETSCII_SCALE + 12;
 
-    size_t total = items.size();
-    size_t rows  = total < MENU_ROWS ? total : MENU_ROWS;
-    size_t first = currentMenu->getFirstVisibleItem();
-    size_t sel   = currentMenu->getSelectedItemIndex();
-
-    // Keep the selection on screen, moving the window by as little as possible.
-    if (sel < first) first = sel;
-    if (sel >= first + MENU_ROWS) first = sel - MENU_ROWS + 1;
-    if (total <= MENU_ROWS) {
-        first = 0;
-    } else if (first + MENU_ROWS > total) {
-        first = total - MENU_ROWS;
+    const float rowY = static_cast<float>(Theme::CONTENT_Y + static_cast<int>(row) * rowH);
+    if (shown == nullptr) {
+        pax_draw_rect(fb, Theme::BACKGROUND, 0, rowY, Theme::SCREEN_W, static_cast<float>(rowH));
+        return;
     }
-    if (first != currentMenu->getFirstVisibleItem()) {
-        // Everything moved, so the rows that were on screen are all stale.
-        currentMenu->setFirstVisibleItem(first);
-        full_update = true;
+    const MenuItem& item  = *shown;
+    const bool      inert = item.type == MenuItemType::SPACER;
+
+    // Rows sit on the ground; only the selected one is raised, with a bar
+    // down its left edge. That reads at a glance without painting every
+    // row a slab of its own.
+    pax_draw_rect(fb, (selected && !inert) ? Theme::SURFACE_RAISE : Theme::BACKGROUND, 0, rowY,
+                  Theme::SCREEN_W, static_cast<float>(rowH));
+    if (selected && !inert) {
+        pax_draw_rect(fb, Theme::ACCENT, 0, rowY, Theme::SEL_BAR_W, static_cast<float>(rowH));
     }
 
-    if (full_update) {
-        drawChrome(currentJoystick);
-        drawScrollbar(first, rows, total, MENU_ROWS);
+    float textY = rowY + static_cast<float>(rowH - bodySize) / 2.0f;
+
+    // A CBM name is PETSCII, and the menu font has no graphics characters
+    // in it, so a directory row is drawn from the C64 character ROM. The
+    // block count beside it is ASCII and stays in the menu font. Rows that
+    // cannot be loaded are the disk's own artwork: they are drawn, but
+    // never marked as selected.
+    if (!item.petscii.empty()) {
+        float glyphY = rowY + static_cast<float>(rowH - 8 * PETSCII_SCALE) / 2.0f;
+        pax_draw_petscii(fb, Theme::TEXT_PRIMARY, PETSCII_COL_X, glyphY, item.petscii, PETSCII_SCALE);
+        if (!inert && !item.title.empty()) {
+            pax_draw_text(fb, Theme::TEXT_MUTED, pax_font_saira_regular, bodySize, BLOCKS_X, textY,
+                          item.title.c_str());
+        }
+        return;
     }
 
-    for (size_t row = 0; row < rows; row++) {
-        size_t idx = first + row;
-        if (idx >= total) break;
-        const MenuItem& item = items[idx];
-
-        if (!(full_update || idx == currentMenu->getPreviousSelectedIndex() ||
-              idx == currentMenu->getCurrentSelectedIndex())) {
-            continue;
+    if (inert) {
+        // A separator with nothing to say is a hairline, not a blank gap.
+        if (item.title.empty()) {
+            pax_draw_rect(fb, Theme::HAIRLINE, Theme::SIDE_PAD, rowY + static_cast<float>(rowH) / 2.0f,
+                          Theme::SCREEN_W - 2 * Theme::SIDE_PAD, 1);
+        } else {
+            pax_draw_text(fb, Theme::TEXT_MUTED, pax_font_saira_regular, bodySize, Theme::SIDE_PAD,
+                          textY, item.title.c_str());
         }
-
-        bool  selected = currentMenu->getSelectedItemIndex() == idx;
-        bool  inert    = item.type == MenuItemType::SPACER;
-        float rowY     = static_cast<float>(Theme::CONTENT_Y + static_cast<int>(row) * rowH);
-
-        // Rows sit on the ground; only the selected one is raised, with a bar
-        // down its left edge. That reads at a glance without painting every
-        // row a slab of its own.
-        pax_draw_rect(fb, (selected && !inert) ? Theme::SURFACE_RAISE : Theme::BACKGROUND, 0, rowY,
-                      Theme::SCREEN_W, static_cast<float>(rowH));
-        if (selected && !inert) {
-            pax_draw_rect(fb, Theme::ACCENT, 0, rowY, Theme::SEL_BAR_W, static_cast<float>(rowH));
-        }
-
-        float textY = rowY + static_cast<float>(rowH - bodySize) / 2.0f;
-
-        // A CBM name is PETSCII, and the menu font has no graphics characters
-        // in it, so a directory row is drawn from the C64 character ROM. The
-        // block count beside it is ASCII and stays in the menu font. Rows that
-        // cannot be loaded are the disk's own artwork: they are drawn, but
-        // never marked as selected.
-        if (!item.petscii.empty()) {
-            float glyphY = rowY + static_cast<float>(rowH - 8 * PETSCII_SCALE) / 2.0f;
-            pax_draw_petscii(fb, Theme::TEXT_PRIMARY, PETSCII_COL_X, glyphY, item.petscii, PETSCII_SCALE);
-            if (!inert && !item.title.empty()) {
-                pax_draw_text(fb, Theme::TEXT_MUTED, pax_font_saira_regular, bodySize, BLOCKS_X, textY,
-                              item.title.c_str());
-            }
-            continue;
-        }
-
-        if (inert) {
-            // A separator with nothing to say is a hairline, not a blank gap.
-            if (item.title.empty()) {
-                pax_draw_rect(fb, Theme::HAIRLINE, Theme::SIDE_PAD, rowY + static_cast<float>(rowH) / 2.0f,
-                              Theme::SCREEN_W - 2 * Theme::SIDE_PAD, 1);
-            } else {
-                pax_draw_text(fb, Theme::TEXT_MUTED, pax_font_saira_regular, bodySize, Theme::SIDE_PAD,
-                              textY, item.title.c_str());
-            }
-            continue;
-        }
-
-        // The titles carry a trailing ": " from when the value was glued onto
-        // the end of them. The value has a column of its own now, so drop it.
-        std::string title = item.title;
-        while (!title.empty() && (title.back() == ' ' || title.back() == ':')) title.pop_back();
-
-        pax_draw_text(fb, Theme::TEXT_PRIMARY, pax_font_saira_regular, bodySize, Theme::SIDE_PAD, textY,
-                      title.c_str());
-
-        if (item.type == MenuItemType::TOGGLE) {
-            bool checked = menuDataStore->getBool(item.value_name, false);
-            pax_draw_text(fb, checked ? Theme::ACCENT : Theme::TEXT_MUTED, pax_font_saira_regular, bodySize,
-                          Theme::VALUE_COL, textY, checked ? "On" : "Off");
-        }
+        return;
     }
 
-    prevJoystick = currentJoystick;
+    // The titles carry a trailing ": " from when the value was glued onto
+    // the end of them. The value has a column of its own now, so drop it.
+    std::string title = item.title;
+    while (!title.empty() && (title.back() == ' ' || title.back() == ':')) title.pop_back();
+
+    pax_draw_text(fb, Theme::TEXT_PRIMARY, pax_font_saira_regular, bodySize, Theme::SIDE_PAD, textY,
+                  title.c_str());
+
+    if (item.type == MenuItemType::TOGGLE) {
+        bool checked = menuDataStore->getBool(item.value_name, false);
+        pax_draw_text(fb, checked ? Theme::ACCENT : Theme::TEXT_MUTED, pax_font_saira_regular, bodySize,
+                      Theme::VALUE_COL, textY, checked ? "On" : "Off");
+    }
 }
 
 // The frame around the list: the ground, the bar with the screen's name, and
@@ -202,6 +227,11 @@ void MenuController::drawChrome(int currentJoystick)
     pax_draw_image(fb, get_icon(ICON_F6), Theme::SIDE_PAD, iconY);
     pax_draw_text(fb, Theme::TEXT_MUTED, pax_font_saira_regular, Theme::BODY_SIZE, Theme::SIDE_PAD + 40, textY,
                   "Back to the Commodore 64");
+
+    if (currentMenu != rootMenu) {
+        pax_draw_text(fb, Theme::TEXT_MUTED, pax_font_saira_regular, Theme::BODY_SIZE, 360, textY,
+                      "Left / Right: page     A-Z, 0-9: jump to a name");
+    }
 
     if (currentMenu == rootMenu) {
         char port[40];
@@ -240,7 +270,7 @@ void MenuController::setCurrentMenu(MenuBaseClass* menu)
 
 void MenuController::poll()
 {
-    if (visible && currentMenu->isStale()) {
+    if (dirty || (visible && currentMenu->isStale())) {
         render();
     }
 }
@@ -265,18 +295,25 @@ bool MenuController::getVisible() const
     return visible;
 }
 
-void MenuController::handleInput(menu_overlay_input_type_t input)
+void MenuController::handleInput(menu_overlay_input_type_t input, bool held)
 {
     // Handle user input for menu navigation and selection
     switch (input) {
         case MENU_OVERLAY_INPUT_TYPE_UP:
-            currentMenu->navigateUp();
-            break;
         case MENU_OVERLAY_INPUT_TYPE_DOWN:
-            currentMenu->navigateDown();
+        case MENU_OVERLAY_INPUT_TYPE_LEFT:
+        case MENU_OVERLAY_INPUT_TYPE_RIGHT:
+            currentMenu->navigate(input, held);
             break;
         case MENU_OVERLAY_INPUT_TYPE_SELECT:
-            currentMenu->activateItem(currentMenu->getSelectedItemIndex());
+            // Loading takes a while, so show what was chosen before it.
+            if (dirty) {
+                render();
+            }
+            // Not an item that nobody sees: that one is shown first.
+            if (!currentMenu->showChoice()) {
+                currentMenu->activateItem(static_cast<uint16_t>(currentMenu->getList().choice()));
+            }
             break;
         case MENU_OVERLAY_INPUT_TYPE_LAST:
             if (currentMenu->getParentMenu() != nullptr) {
@@ -285,7 +322,13 @@ void MenuController::handleInput(menu_overlay_input_type_t input)
         default:
             break;
     }
-    render();
+    dirty = true;
+}
+
+void MenuController::jumpTo(char letter)
+{
+    currentMenu->navigateTo(letter);
+    dirty = true;
 }
 
 // Implement other methods defined in MenuController.hpp

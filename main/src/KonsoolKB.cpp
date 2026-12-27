@@ -35,6 +35,7 @@ extern "C" {
 static const char* TAG = "KonsoolKB";
 
 static bool fn_pressed = false;
+static bool keys_pressed[128];
 
 KonsoolKB::KonsoolKB()
 {
@@ -71,7 +72,6 @@ void KonsoolKB::handleKeyPress()
 {
     bsp_input_event_t event;
     uint8_t           key_code;
-    static bool       keys_pressed[128];
 
     // Reset C64 key matrix
     for (int i = 0; i < 8; i++) {
@@ -135,29 +135,9 @@ void KonsoolKB::handleKeyPress()
                 }
                 // Handle C64 keyboard matrix based on pressed keys
                 if (menuController->getVisible()) {
-                    if (keys_pressed[BSP_INPUT_SCANCODE_KP8]) {  // UP key code
-                        ESP_LOGD(TAG, "Handling UP key press");
-                        menuController->handleInput(MENU_OVERLAY_INPUT_TYPE_UP);
-                    } else if (keys_pressed[BSP_INPUT_SCANCODE_KP2]) {  // DOWN key code
-                        ESP_LOGD(TAG, "Handling DOWN key press");
-                        menuController->handleInput(MENU_OVERLAY_INPUT_TYPE_DOWN);
-                    } else if (keys_pressed[BSP_INPUT_SCANCODE_KP4]) {  // LEFT key code
-                        ESP_LOGD(TAG, "Handling LEFT key press");
-                        menuController->handleInput(MENU_OVERLAY_INPUT_TYPE_LEFT);
-                    } else if (keys_pressed[BSP_INPUT_SCANCODE_KP6]) {  // RIGHT key code
-                        ESP_LOGD(TAG, "Handling RIGHT key press");
-                        menuController->handleInput(MENU_OVERLAY_INPUT_TYPE_RIGHT);
-                    } else if (keys_pressed[BSP_INPUT_SCANCODE_ESC]) {
-                        ESP_LOGD(TAG, "Handling ESC key press");
-                        menuController->handleInput(MENU_OVERLAY_INPUT_TYPE_LAST);
-                    } else if (keys_pressed[BSP_INPUT_SCANCODE_ENTER]) {
-                        ESP_LOGD(TAG, "Handling ENTER key press");
-                        menuController->handleInput(MENU_OVERLAY_INPUT_TYPE_SELECT);
-                        // Where that closed the menu, the C64 must not see the
-                        // key: RETURN in a freezer's menu picks its first line.
-                        if (!menuController->getVisible()) {
-                            keys_pressed[BSP_INPUT_SCANCODE_ENTER] = false;
-                        }
+                    // Only as it goes down: repeatInMenu() does the rest.
+                    if (!(key_code & 0x80)) {
+                        handleMenuKey(key_code);
                     }
                 } else if (menuDataStore->getBool("kb_joystick_emu")) {
                     // TODO: Handle joystick input
@@ -252,9 +232,101 @@ void KonsoolKB::handleKeyPress()
     }
 
     handleGamepadMenuInput();
+    repeatInMenu();
 
-    // A USB drive can come or go while its listing is on screen.
+    // Shows what all of that did to the menu. A USB drive can also come or go
+    // while its listing is on screen.
     menuController->poll();
+}
+
+// The letter or digit on a key, or 0.
+static char keyLetter(uint8_t key)
+{
+    static const struct {
+        uint8_t     from;
+        const char* keys;
+    } keyRows[] = {{BSP_INPUT_SCANCODE_1, "1234567890"},
+                   {BSP_INPUT_SCANCODE_Q, "qwertyuiop"},
+                   {BSP_INPUT_SCANCODE_A, "asdfghjkl"},
+                   {BSP_INPUT_SCANCODE_Z, "zxcvbnm"}};
+    for (const auto& keyRow : keyRows) {
+        if ((key >= keyRow.from) && (key < keyRow.from + strlen(keyRow.keys))) {
+            return keyRow.keys[key - keyRow.from];
+        }
+    }
+    return 0;
+}
+
+// A key that goes down while the menu is on screen.
+void KonsoolKB::handleMenuKey(uint8_t key)
+{
+    switch (key) {
+        case BSP_INPUT_SCANCODE_KP8:  // the arrow keys, without their prefix
+            moveInMenu(MENU_OVERLAY_INPUT_TYPE_UP);
+            break;
+        case BSP_INPUT_SCANCODE_KP2:
+            moveInMenu(MENU_OVERLAY_INPUT_TYPE_DOWN);
+            break;
+        case BSP_INPUT_SCANCODE_KP4:
+            moveInMenu(MENU_OVERLAY_INPUT_TYPE_LEFT);
+            break;
+        case BSP_INPUT_SCANCODE_KP6:
+            moveInMenu(MENU_OVERLAY_INPUT_TYPE_RIGHT);
+            break;
+        case BSP_INPUT_SCANCODE_ESC:
+            menuRepeat.stop();
+            menuController->handleInput(MENU_OVERLAY_INPUT_TYPE_LAST);
+            break;
+        case BSP_INPUT_SCANCODE_ENTER:
+            menuRepeat.stop();
+            menuController->handleInput(MENU_OVERLAY_INPUT_TYPE_SELECT);
+            // Where that closed the menu, the C64 must not see the key: RETURN
+            // in a freezer's menu picks its first line.
+            if (!menuController->getVisible()) {
+                keys_pressed[BSP_INPUT_SCANCODE_ENTER] = false;
+            }
+            break;
+        default:
+            if (char letter = keyLetter(key)) {
+                menuRepeat.stop();
+                menuController->jumpTo(letter);
+            }
+            break;
+    }
+}
+
+void KonsoolKB::moveInMenu(menu_overlay_input_type_t direction)
+{
+    menuRepeat.press(direction, static_cast<uint32_t>(esp_timer_get_time() / 1000));
+    menuController->handleInput(direction);
+}
+
+bool KonsoolKB::menuDirectionHeld(int direction) const
+{
+    const uint8_t joy = hid_gamepad_get_c64_joy();  // a line is low when pressed
+    switch (direction) {
+        case MENU_OVERLAY_INPUT_TYPE_UP:
+            return keys_pressed[BSP_INPUT_SCANCODE_KP8] || !(joy & HID_GAMEPAD_C64_UP);
+        case MENU_OVERLAY_INPUT_TYPE_DOWN:
+            return keys_pressed[BSP_INPUT_SCANCODE_KP2] || !(joy & HID_GAMEPAD_C64_DOWN);
+        case MENU_OVERLAY_INPUT_TYPE_LEFT:
+            return keys_pressed[BSP_INPUT_SCANCODE_KP4] || !(joy & HID_GAMEPAD_C64_LEFT);
+        case MENU_OVERLAY_INPUT_TYPE_RIGHT:
+            return keys_pressed[BSP_INPUT_SCANCODE_KP6] || !(joy & HID_GAMEPAD_C64_RIGHT);
+        default:
+            return false;
+    }
+}
+
+// Goes on in the direction that is held down. All events are in by now, so a
+// key that was let go makes no more steps.
+void KonsoolKB::repeatInMenu()
+{
+    const int  direction = menuRepeat.direction();
+    const bool held      = menuController->getVisible() && menuDirectionHeld(direction);
+    if (menuRepeat.due(held, static_cast<uint32_t>(esp_timer_get_time() / 1000))) {
+        menuController->handleInput(static_cast<menu_overlay_input_type_t>(direction), true);
+    }
 }
 
 // The power button opens the menu, as on the Amiga port. Pressed while the
@@ -289,14 +361,15 @@ void KonsoolKB::handleGamepadMenuInput()
     }
 
     if (pressed & HID_GAMEPAD_C64_UP) {
-        menuController->handleInput(MENU_OVERLAY_INPUT_TYPE_UP);
+        moveInMenu(MENU_OVERLAY_INPUT_TYPE_UP);
     } else if (pressed & HID_GAMEPAD_C64_DOWN) {
-        menuController->handleInput(MENU_OVERLAY_INPUT_TYPE_DOWN);
+        moveInMenu(MENU_OVERLAY_INPUT_TYPE_DOWN);
     } else if (pressed & HID_GAMEPAD_C64_LEFT) {
-        menuController->handleInput(MENU_OVERLAY_INPUT_TYPE_LEFT);
+        moveInMenu(MENU_OVERLAY_INPUT_TYPE_LEFT);
     } else if (pressed & HID_GAMEPAD_C64_RIGHT) {
-        menuController->handleInput(MENU_OVERLAY_INPUT_TYPE_RIGHT);
+        moveInMenu(MENU_OVERLAY_INPUT_TYPE_RIGHT);
     } else if (pressed & HID_GAMEPAD_C64_FIRE) {
+        menuRepeat.stop();
         menuController->handleInput(MENU_OVERLAY_INPUT_TYPE_SELECT);
     }
 }

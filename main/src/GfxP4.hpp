@@ -94,6 +94,8 @@ class GfxP4 : public DisplayDriver {
                                     c64_grey2, c64_lightgreen, c64_lightblue, c64_grey3};
 
     bool menu_overlay_enabled = true;
+    // Held while the menu's framebuffer is drawn in or read.
+    SemaphoreHandle_t menuFbMutex = xSemaphoreCreateMutex();
 
     inline static void writeCmd(uint8_t cmd) __attribute__((always_inline));
     inline static void writeData(uint8_t data) __attribute__((always_inline));
@@ -114,4 +116,6 @@ class GfxP4 : public DisplayDriver {
     const uint16_t*    getC64Colors() const override;
     void               enableMenuOverlay(bool enable) override;
     virtual pax_buf_t* getMenuFb() override;
+    void               lockMenuFb() override;
+    void               unlockMenuFb() override;
 };

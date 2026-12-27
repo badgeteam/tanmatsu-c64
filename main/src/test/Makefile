@@ -13,9 +13,10 @@
 # and when a write raises the raster interrupt. sid_test checks what a program
 # reads back from the SID, and the filter. tape_test checks the datasette:
 # its edges on CIA 1's FLAG to the cycle, the motor and PLAY, and with a VICE
-# install's ROMs a whole kernal LOAD from tape.
+# install's ROMs a whole kernal LOAD from tape. menu_test checks how one moves
+# through the menu's lists, and what is drawn for it.
 # Run just one with `make klaus`, `make cycles`, `make vic`, `make mouse`,
-# `make c64`, `make sid` or `make tape`.
+# `make c64`, `make sid`, `make tape` or `make menu`.
 
 CXX      ?= g++
 CXXFLAGS ?= -std=gnu++26 -Wall -Wextra -O2 -g
@@ -43,8 +44,11 @@ C64_FLAGS   = $(VIC_FLAGS) -I../drive -pthread
 
 TAPE_SRCS   = tape_test.cpp $(filter-out c64_test.cpp,$(C64_SRCS))
 
-.PHONY: run klaus cycles vic mouse c64 sid tape clean
-run: klaus cycles vic mouse c64 sid tape
+MENU_SRCS   = menu_test.cpp ../menuoverlay/MenuList.cpp ../menuoverlay/MenuBaseClass.cpp \
+              ../menuoverlay/MenuDataStore.cpp
+
+.PHONY: run klaus cycles vic mouse c64 sid tape menu clean
+run: klaus cycles vic mouse c64 sid tape menu
 
 klaus: cpu_test
 	./cpu_test 6502_functional_test.bin
@@ -88,5 +92,11 @@ tape: tape_test
 tape_test: $(TAPE_SRCS) ../CPUC64.hpp ../CIA.hpp ../Datasette.hpp ../images/TapImage.hpp
 	$(CXX) $(C64_FLAGS) -o $@ $(TAPE_SRCS)
 
+menu: menu_test
+	./menu_test
+
+menu_test: $(MENU_SRCS) ../menuoverlay/MenuList.hpp ../menuoverlay/MenuBaseClass.hpp
+	$(CXX) $(VIC_FLAGS) -o $@ $(MENU_SRCS)
+
 clean:
-	rm -f cpu_test cycle_test vic_test mouse_test c64_test sid_test tape_test
+	rm -f cpu_test cycle_test vic_test mouse_test c64_test sid_test tape_test menu_test

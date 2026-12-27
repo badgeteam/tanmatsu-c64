@@ -23,6 +23,7 @@
 #include "freertos/idf_additions.h"
 #include "menuoverlay/MenuController.hpp"
 #include "menuoverlay/MenuDataStore.hpp"
+#include "menuoverlay/MenuList.hpp"
 
 class C64Emu;
 class ExternalCmds;
@@ -45,6 +46,14 @@ class KonsoolKB {
 
     bool    menu_overlay_active = false;
     uint8_t audio_volume        = 60;
+
+    // The direction held down in the menu, on the keyboard or a gamepad
+    KeyRepeat menuRepeat;
+
+    void handleMenuKey(uint8_t key);
+    void moveInMenu(menu_overlay_input_type_t direction);
+    bool menuDirectionHeld(int direction) const;
+    void repeatInMenu();
 
    public:
     bool     deviceConnected;

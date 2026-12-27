@@ -156,7 +156,6 @@ void MainMenu::updateFreezeItem()
     // Every row moved. The selection goes to the top, so with a freezer in
     // the port the power button and ENTER press its button.
     navigateBegin();
-    menuController->redrawAll();
 }
 
 void MainMenu::update()
