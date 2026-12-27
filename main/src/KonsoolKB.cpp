@@ -90,8 +90,10 @@ void KonsoolKB::handleKeyPress()
             case INPUT_EVENT_TYPE_SCANCODE: {
                 // use Keycodes to keep track of pressed keys
                 key_code = event.args_scancode.scancode;
-                if (key_code == BSP_INPUT_SCANCODE_ESCAPED_VOLUME_UP ||
-                    key_code == BSP_INPUT_SCANCODE_ESCAPED_VOLUME_DOWN) {
+                // Without the prefix these are B and C
+                const unsigned pressed_key = event.args_scancode.scancode & ~0x80u;
+                if (pressed_key == BSP_INPUT_SCANCODE_ESCAPED_VOLUME_UP ||
+                    pressed_key == BSP_INPUT_SCANCODE_ESCAPED_VOLUME_DOWN) {
                     continue;  // Ignore keys
                 }
                 keys_pressed[key_code & 0x7f] = (key_code & 0x80) ? false : true;
