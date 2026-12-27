@@ -122,6 +122,12 @@ void KonsoolKB::handleKeyPress()
                     keys_pressed[BSP_INPUT_SCANCODE_F1] = false;
                     c64emu->cpu.typeText("LOAD\"*\",8,1\rRUN\r");
                 }
+                // Fn+F2 is the button of a freezer cartridge. Without one, F2
+                // stays the C64's F3.
+                if ((key_code == BSP_INPUT_SCANCODE_F2) && fn_pressed && !menuController->getVisible() &&
+                    c64emu->externalCmds.pressFreeze()) {
+                    keys_pressed[BSP_INPUT_SCANCODE_F2] = false;
+                }
                 if (key_code == BSP_INPUT_SCANCODE_TAB) {
                     c64emu->cpu.restorenmi = true;
                 }
@@ -145,6 +151,11 @@ void KonsoolKB::handleKeyPress()
                     } else if (keys_pressed[BSP_INPUT_SCANCODE_ENTER]) {
                         ESP_LOGD(TAG, "Handling ENTER key press");
                         menuController->handleInput(MENU_OVERLAY_INPUT_TYPE_SELECT);
+                        // Where that closed the menu, the C64 must not see the
+                        // key: RETURN in a freezer's menu picks its first line.
+                        if (!menuController->getVisible()) {
+                            keys_pressed[BSP_INPUT_SCANCODE_ENTER] = false;
+                        }
                     }
                 } else if (menuDataStore->getBool("kb_joystick_emu")) {
                     // TODO: Handle joystick input

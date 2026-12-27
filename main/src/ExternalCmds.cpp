@@ -605,6 +605,10 @@ void ExternalCmds::detachCartridge() {
     c64emu->cpu.cpuhalted = false;
 }
 
+bool ExternalCmds::pressFreeze() {
+    return c64emu->cpu.pressFreeze();
+}
+
 void ExternalCmds::reset() {
     if (c64emu != nullptr) {
             c64emu->cpu.cpuhalted = true;

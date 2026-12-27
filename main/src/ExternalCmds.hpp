@@ -198,6 +198,12 @@ class ExternalCmds {
     bool    cartridgeAttached() const {
         return cartridge.loaded();
     }
+    // The button on the cartridge. Whether there is one, and a press of it:
+    // from any task, false when there is no button to press.
+    bool    freezerAttached() const {
+        return cartridge.loaded() && cartridge.hasFreezer();
+    }
+    bool    pressFreeze();
 
     void    reset();
     // After reset(): waits until BASIC sits at READY, or timeoutMs at most.
