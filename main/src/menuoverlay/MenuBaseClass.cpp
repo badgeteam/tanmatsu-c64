@@ -1,5 +1,7 @@
 
 #include "MenuBaseClass.hpp"
+#include <cctype>
+#include <utility>
 #include "esp_log.h"
 #include "menuoverlay/MenuController.hpp"
 #include "menuoverlay/MenuDataStore.hpp"
@@ -36,53 +38,124 @@ MenuBaseClass* MenuBaseClass::getParentMenu() const
     return parentMenu;
 };
 
-std::vector<MenuItem> MenuBaseClass::getItems() const
+const std::vector<MenuItem>& MenuBaseClass::getItems() const
 {
     return items;
 };
 
-size_t MenuBaseClass::getCurrentSelectedIndex(void)
+size_t MenuBaseClass::rowsOnScreen() const
 {
-    return selectedItemIndex;
+    return static_cast<size_t>(Theme::CONTENT_H / rowHeight());
 }
 
-size_t MenuBaseClass::getPreviousSelectedIndex(void)
+void MenuBaseClass::syncList()
 {
-    return prevSelectedItemIndex;
+    std::vector<bool> selectable;
+    selectable.reserve(items.size());
+    for (const MenuItem& item : items) {
+        selectable.push_back(item.type != MenuItemType::SPACER);
+    }
+    list.setItems(std::move(selectable), rowsOnScreen());
+}
+
+const MenuList& MenuBaseClass::getList()
+{
+    syncList();
+    return list;
 }
 
 void MenuBaseClass::navigateBegin()
 {
-    prevSelectedItemIndex = selectedItemIndex;
-    selectedItemIndex     = 0;
-    firstVisibleItem      = 0;
+    syncList();
+    list.reset();
 }
 
-void MenuBaseClass::navigateUp()
+void MenuBaseClass::navigate(menu_overlay_input_type_t direction, bool held)
 {
-    prevSelectedItemIndex = selectedItemIndex;
-    if (selectedItemIndex > 0) {
-        selectedItemIndex--;
-    } else {
-        selectedItemIndex = items.size() - 1;
+    syncList();
+    switch (direction) {
+        case MENU_OVERLAY_INPUT_TYPE_UP:
+            list.up(held);
+            break;
+        case MENU_OVERLAY_INPUT_TYPE_DOWN:
+            list.down(held);
+            break;
+        case MENU_OVERLAY_INPUT_TYPE_LEFT:
+            list.pageUp();
+            break;
+        case MENU_OVERLAY_INPUT_TYPE_RIGHT:
+            list.pageDown();
+            break;
+        default:
+            break;
     }
-    // menuController->render();
 }
 
-void MenuBaseClass::navigateDown()
+// The first letter or digit of an item's name, in lower case, or 0. A disk's
+// names often start with a space or a dash that is not on this keyboard.
+static char initial(const MenuItem& item)
 {
-    prevSelectedItemIndex = selectedItemIndex;
-    if (selectedItemIndex < items.size() - 1) {
-        selectedItemIndex++;
-    } else {
-        selectedItemIndex = 0;
+    const bool petscii = !item.petscii.empty();
+    for (char c : petscii ? item.petscii : item.title) {
+        uint8_t code = static_cast<uint8_t>(c);
+        if (petscii && (code >= 0xc1) && (code <= 0xda)) {
+            code &= 0x7f;  // a shifted letter
+        }
+        if ((code < 0x80) && isalnum(code)) {
+            return static_cast<char>(tolower(code));
+        }
     }
-    // menuController->render();
+    return 0;
 }
 
-size_t MenuBaseClass::getSelectedItemIndex() const
+void MenuBaseClass::navigateTo(char letter)
 {
-    return selectedItemIndex;
+    syncList();
+    for (size_t i = 1; i <= items.size(); i++) {
+        size_t index = (list.choice() + i) % items.size();
+        if ((items[index].type != MenuItemType::SPACER) && (initial(items[index]) == tolower(letter))) {
+            list.select(index);
+            return;
+        }
+    }
+}
+
+bool MenuBaseClass::showChoice()
+{
+    syncList();
+    if (list.choiceOnScreen()) {
+        return false;
+    }
+    list.showChoice();
+    return true;
+}
+
+static std::string rowOf(const MenuItem& item)
+{
+    return item.petscii + '\n' + item.title;
+}
+
+std::string MenuBaseClass::row()
+{
+    syncList();
+    return (list.choice() < items.size()) ? rowOf(items[list.choice()]) : "";
+}
+
+void MenuBaseClass::chooseRow(const std::string& row)
+{
+    syncList();
+    // From where it was on, since a disk's directory can have the same row
+    // twice.
+    for (size_t i = 0; i < items.size(); i++) {
+        size_t index = (list.choice() + i) % items.size();
+        if ((items[index].type != MenuItemType::SPACER) && (rowOf(items[index]) == row)) {
+            if (i != 0) {
+                list.select(index);
+            }
+            return;
+        }
+    }
+    list.reset();
 }
 
 void MenuBaseClass::activateItem(uint16_t id)
@@ -92,7 +165,7 @@ void MenuBaseClass::activateItem(uint16_t id)
         ESP_LOGI(TAG, "Invalid menu item ID: %d", id);
         return;
     }
-    MenuItem* item = &items[selectedItemIndex];
+    MenuItem* item = &items[id];
     if (item->disabled) {
         return;
     }

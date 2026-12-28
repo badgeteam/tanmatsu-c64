@@ -261,7 +261,9 @@ void GfxP4::drawMenuOverlay()
     GfxP4::active_config.scale_y            = 1.0;
     GfxP4::active_config.rotation_angle     = PPA_SRM_ROTATION_ANGLE_270;
 
+    lockMenuFb();
     ESP_ERROR_CHECK(ppa_do_scale_rotate_mirror(ppa_srm_handle, &active_config));
+    unlockMenuFb();
 }
 
 // Waits until the DMA is off the buffer about to be drawn into. That one
@@ -333,6 +335,16 @@ void GfxP4::enableMenuOverlay(bool enable)
 pax_buf_t* GfxP4::getMenuFb()
 {
     return &fb;
+}
+
+void GfxP4::lockMenuFb()
+{
+    xSemaphoreTake(menuFbMutex, portMAX_DELAY);
+}
+
+void GfxP4::unlockMenuFb()
+{
+    xSemaphoreGive(menuFbMutex);
 }
 
 const uint16_t* GfxP4::getC64Colors() const

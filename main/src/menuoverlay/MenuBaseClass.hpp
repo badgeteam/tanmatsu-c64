@@ -5,23 +5,31 @@
 #include <string>
 #include <vector>
 #include "MenuDataStore.hpp"
+#include "MenuList.hpp"
 #include "MenuTypes.hpp"
 #include "menuoverlay/MenuController.hpp"
 
 class MenuBaseClass {
    private:
     MenuBaseClass*       parentMenu;
-    MenuDataStore* const menuDataStore         = MenuDataStore::getInstance();
-    size_t               selectedItemIndex     = 0;
-    size_t               prevSelectedItemIndex = 0;
-    // The list scrolls rather than paging, so a menu may hold far more items
-    // than fit on screen. This is the first one drawn.
-    size_t               firstVisibleItem      = 0;
+    MenuDataStore* const menuDataStore = MenuDataStore::getInstance();
+    // The choice, and which part of the items is on screen. A menu may hold
+    // far more of them than fit.
+    MenuList             list;
+
+    // Tells the list what `items` holds now: the menus change it as they like.
+    void syncList();
 
    protected:
     std::string           title;
     MenuController*       menuController;
     std::vector<MenuItem> items;
+
+    // For a menu that builds its items anew and wants the choice to stay on
+    // the same one: what row() gave before, handed to chooseRow() after. An
+    // item that has gone puts the choice at the top.
+    std::string row();
+    void        chooseRow(const std::string& row);
 
    public:
     MenuBaseClass(std::string title, MenuBaseClass* previousMenu = nullptr, MenuController* menuController = nullptr);
@@ -47,28 +55,25 @@ class MenuBaseClass {
 
     // Menu structure
     MenuBaseClass*        getParentMenu() const;
-    std::vector<MenuItem> getItems() const;
+    const std::vector<MenuItem>& getItems() const;
 
-    size_t getFirstVisibleItem() const
-    {
-        return firstVisibleItem;
-    }
-    void setFirstVisibleItem(size_t first)
-    {
-        firstVisibleItem = first;
-    }
-
-    // Navigation
-    size_t       getCurrentSelectedIndex(void);
-    size_t       getPreviousSelectedIndex(void);
     // How tall a row is on this screen. A settings list is short and can
     // afford to breathe; a directory of a hundred entries cannot.
     virtual int rowHeight() const;
+    size_t      rowsOnScreen() const;
 
+    // Where the choice is and what is on screen, for the items as they are now.
+    const MenuList& getList();
+
+    // Called as the menu is entered.
     virtual void navigateBegin();
-    void         navigateUp();
-    void         navigateDown();
-    size_t       getSelectedItemIndex() const;
+    // One step, by a key, or by one that is held down.
+    void         navigate(menu_overlay_input_type_t direction, bool held);
+    // To the next item whose name starts with this letter or digit.
+    void         navigateTo(char letter);
+    // Brings a choice that was scrolled off the screen back; false if it was
+    // there already.
+    bool         showChoice();
 
     // Activate a menu item
     void activateItem(uint16_t id);

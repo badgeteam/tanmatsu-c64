@@ -1,5 +1,7 @@
 #pragma once
 
+#include <string>
+#include <vector>
 #include "MenuTypes.hpp"
 #include "menuoverlay/MenuDataStore.hpp"
 #include "pax_types.h"
@@ -12,9 +14,17 @@ class MenuController {
 
     MenuBaseClass* rootMenu;
     MenuBaseClass* currentMenu;
-    MenuBaseClass* previousMenu;
+    MenuBaseClass* previousMenu = nullptr;  // the one on screen
 
     int prevJoystick;
+
+    // Something was put in since the last render().
+    bool dirty = false;
+
+    // What the rows on screen show, so render() draws only what changes: see
+    // listChange(). Empty when nothing of it can stay.
+    std::vector<std::string> shownRows;
+    size_t                   shownFirst = 0;
 
     MenuBaseClass*       menusList;
     const MenuDataStore* menuDataStore = MenuDataStore::getInstance();
@@ -23,6 +33,9 @@ class MenuController {
 
     static void drawMenu();
     pax_buf_t*  fb;
+
+    void drawRow(size_t row, const MenuItem* item, bool selected);
+    void scrollRows(int count, size_t rows);
 
    public:
     MenuController();
@@ -33,19 +46,18 @@ class MenuController {
     }
 
     void init(C64Emu* c64emu);
-    void handleInput(menu_overlay_input_type_t type);
+    // What a key does to the menu. It shows at the next poll(), so that keys
+    // that came while the last screen was drawn need one drawing, not one
+    // each. `held` is for the repeats of a key that is held down.
+    void handleInput(menu_overlay_input_type_t type, bool held = false);
+    // A letter or digit: to the next item whose name starts with it.
+    void jumpTo(char letter);
 
     // Render the current menu to the framebuffer and update the display
     void render();
     void drawChrome(int currentJoystick);
     void drawScrollbar(size_t first, size_t rows, size_t total, size_t visible);
-    // Draw the whole screen on the next render rather than only the rows
-    // whose selection changed, for when the items themselves were replaced.
-    void redrawAll()
-    {
-        previousMenu = nullptr;
-    }
-    // Called regularly while the overlay is up; renders only when the menu on
+    // Called regularly; renders when there was input, or when the menu on
     // screen says it has gone stale.
     void poll();
 

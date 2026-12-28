@@ -66,9 +66,10 @@ void IRAM_ATTR C64Emu::interruptProfilingBatteryCheckFunc()
 
 void C64Emu::handleKeyboardFunc()
 {
-    // check for keyboard inputs ca. each 8 ms
+    // Every eighth call, each 10 ms or more, since a key reaches the C64 for
+    // one such round only. The menu has no use for that, and feels it.
     checkForKeyboardCnt++;
-    if (checkForKeyboardCnt == 8) {
+    if ((checkForKeyboardCnt >= 8) || menuController.getVisible()) {
         konsoolkb.handleKeyPress();
         checkForKeyboardCnt = 0;
     }

@@ -27,6 +27,10 @@ class DisplayDriver {
     virtual void            drawBitmap(uint16_t* bitmap)     = 0;
     virtual void            enableMenuOverlay(bool enable) {}
     virtual pax_buf_t*      getMenuFb() { return nullptr; }
+    // Around drawing in the menu's framebuffer, so that the display does not
+    // take it half drawn.
+    virtual void            lockMenuFb() {}
+    virtual void            unlockMenuFb() {}
     virtual const uint16_t* getC64Colors() const = 0;
     virtual ~DisplayDriver() {
     }

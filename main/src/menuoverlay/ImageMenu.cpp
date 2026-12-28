@@ -29,6 +29,10 @@ bool ImageMenu::init()
 
 bool ImageMenu::openImage(const std::string& path)
 {
+    // The same disk again: the choice stays where it was on it.
+    const bool        same = (path == imagePath);
+    const std::string was  = row();
+
     imagePath = path;
     size_t slash = path.find_last_of('/');
     imageName    = (slash == std::string::npos) ? path : path.substr(slash + 1);
@@ -66,8 +70,17 @@ bool ImageMenu::openImage(const std::string& path)
     // nothing extractable on it can still be mounted.
     title = imageName;
     displayMenu();
-    navigateBegin();
+    if (same) {
+        chooseRow(was);
+    } else {
+        MenuBaseClass::navigateBegin();
+    }
     return ok;
+}
+
+// openImage() has put the choice in its place.
+void ImageMenu::navigateBegin()
+{
 }
 
 void ImageMenu::displayMenu()
